@@ -1,0 +1,545 @@
+// Package cli dispatches hop's few commands.
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mattn/go-isatty"
+
+	"github.com/liliumapps/hop/internal/config"
+	"github.com/liliumapps/hop/internal/discover"
+	"github.com/liliumapps/hop/internal/place"
+	"github.com/liliumapps/hop/internal/rank"
+	"github.com/liliumapps/hop/internal/session"
+	"github.com/liliumapps/hop/internal/shell"
+	"github.com/liliumapps/hop/internal/tui"
+)
+
+var version = "dev"
+
+// The cached index is refreshed in the background once it is this old.
+const staleAfter = 6 * time.Hour
+
+const usageText = `hop - jump between git repos
+
+  hop              recent places and projects, with git status and diffs
+  hop <words>      jump to the best match (opens the list when nothing matches)
+  hop -  /  hop +  back / forward in this shell
+  hop .            the list scoped to this folder (hop -s <dir> for another)
+
+Setup (once): add to ~/.zshrc    eval "$(hop init zsh)"
+              or ~/.bashrc        eval "$(hop init bash)"
+              or config.fish      hop init fish | source
+
+hop finds repos in common code folders (~/code, ~/src, ~/projects, ...) and
+learns the folder of every repo you cd into. Optional settings live in
+~/.config/hop/config.toml.
+`
+
+// Main runs hop and returns its exit code.
+func Main(args []string) int {
+	if err := run(args); err != nil {
+		var ee exitErr
+		if errors.As(err, &ee) {
+			return int(ee)
+		}
+		fmt.Fprintln(os.Stderr, "hop:", err)
+		return 1
+	}
+	return 0
+}
+
+type exitErr int
+
+func (e exitErr) Error() string { return "exit " + strconv.Itoa(int(e)) }
+
+func run(args []string) error {
+	if len(args) == 0 {
+		return interactive("")
+	}
+	switch args[0] {
+	case "-h", "--help", "help":
+		fmt.Print(usageText)
+		return nil
+	case ".", "-s", "--scope":
+		dir := "."
+		rest := args[1:]
+		if args[0] != "." {
+			if len(rest) == 0 {
+				return errors.New("-s needs a folder")
+			}
+			dir, rest = rest[0], rest[1:]
+		}
+		return interactiveIn(dir, strings.Join(rest, " "))
+	case "-v", "--version", "version":
+		fmt.Println("hop", version)
+		return nil
+	case "init":
+		return initShell(args[1:])
+	case "-", "+":
+		n := 1
+		if len(args) > 1 {
+			v, err := strconv.Atoi(args[1])
+			if err != nil || v < 1 {
+				return fmt.Errorf("%s takes a positive count", args[0])
+			}
+			n = v
+		}
+		if args[0] == "-" {
+			n = -n
+		}
+		return move(n)
+	// Internal: used by the shell hook and background refresh.
+	case "__record":
+		return record(args[1:])
+	case "__index":
+		return reindex()
+	case "__complete":
+		return complete(args[1:])
+	case "--":
+		args = args[1:]
+	}
+	return jump(args)
+}
+
+// ---- state ----
+
+type state struct {
+	cfg   config.Config
+	ix    *place.Index
+	usage place.Usage
+	cwd   string
+}
+
+func indexPath() string { return filepath.Join(config.DataDir(), "index.json") }
+func usagePath() string { return filepath.Join(config.DataDir(), "usage.json") }
+
+func load() (*state, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, err
+	}
+	ix, _ := place.LoadIndex(indexPath()) // unreadable cache: start empty and rescan
+	usage, _ := place.LoadUsage(usagePath())
+	return &state{cfg: cfg, ix: ix, usage: usage, cwd: cwd()}, nil
+}
+
+func cwd() string {
+	d, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	if r, err := filepath.EvalSymlinks(d); err == nil {
+		return r
+	}
+	return d
+}
+
+func (s *state) workers() int {
+	if s.cfg.Workers > 0 {
+		return s.cfg.Workers
+	}
+	return max(2, runtime.NumCPU())
+}
+
+func (s *state) current() (place.Place, bool) {
+	p, _, ok := discover.Locate(s.cwd, s.ix)
+	return p, ok
+}
+
+func (s *state) stale() bool {
+	return time.Since(time.Unix(s.ix.Scanned, 0)) > staleAfter
+}
+
+// rescan scans every root, keeps learned places that still exist, and saves.
+func (s *state) rescan() (*place.Index, error) {
+	scanned := discover.Scan(s.cfg.AllRoots(s.ix.LearnedRoots), s.cfg.IgnoreSet())
+	have := make(map[string]bool, len(scanned))
+	for _, p := range scanned {
+		have[p.Path] = true
+	}
+	for _, p := range s.ix.Places {
+		if !p.Learned || have[p.Path] {
+			continue
+		}
+		if fi, err := os.Stat(p.Path); err == nil && fi.IsDir() && (p.Kind != place.Repo || discover.IsRepo(p.Path)) {
+			scanned = append(scanned, p)
+		}
+	}
+	var roots []string
+	for _, r := range s.ix.LearnedRoots {
+		if fi, err := os.Stat(r); err == nil && fi.IsDir() {
+			roots = append(roots, r)
+		}
+	}
+	ix := place.NewIndex(scanned, time.Now().Unix(), roots)
+	s.ix = ix
+	return ix, ix.Save(indexPath())
+}
+
+// refreshInBackground starts a detached rescan.
+func refreshInBackground() {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	cmd := exec.Command(exe, "__index")
+	if cmd.Start() == nil {
+		_ = cmd.Process.Release()
+	}
+}
+
+// emit hands the chosen directory to the shell function (via $HOP_OUT) or
+// prints it.
+func emit(dir string) error {
+	if out := os.Getenv("HOP_OUT"); out != "" {
+		return os.WriteFile(out, []byte(dir), 0o600)
+	}
+	fmt.Println(dir)
+	return nil
+}
+
+// ---- commands ----
+
+func jump(words []string) error {
+	// A completed path (from Tab) is the last word: go there.
+	if n := len(words); n > 1 && filepath.IsAbs(words[n-1]) {
+		if fi, err := os.Stat(words[n-1]); err == nil && fi.IsDir() {
+			return emit(words[n-1])
+		}
+	}
+	if len(words) == 1 {
+		// A real directory path just works, like cd.
+		w := config.ExpandHome(words[0])
+		if strings.ContainsRune(words[0], filepath.Separator) || words[0] == "~" || words[0] == ".." {
+			if fi, err := os.Stat(w); err == nil && fi.IsDir() {
+				abs, _ := filepath.Abs(w)
+				return emit(abs)
+			}
+		}
+	}
+	s, err := load()
+	if err != nil {
+		return err
+	}
+	if s.ix.Scanned == 0 {
+		if _, err := s.rescan(); err != nil {
+			return err
+		}
+	} else if s.stale() {
+		refreshInBackground()
+	}
+	if best, ok := s.best(words); ok {
+		return emit(best.Path)
+	}
+	if tty, err := os.Open("/dev/tty"); err == nil {
+		tty.Close()
+		return interactive(strings.Join(words, " "))
+	}
+	fmt.Fprintf(os.Stderr, "hop: no match for %q\n", strings.Join(words, " "))
+	return exitErr(1)
+}
+
+// best ranks places for words, skipping the place the shell is already at.
+func (s *state) best(words []string) (place.Place, bool) {
+	opt := rank.Options{Usage: s.usage, Now: time.Now().Unix(), Cwd: s.cwd}
+	if cur, ok := s.current(); ok {
+		opt.Here = &cur
+	}
+	cands := rank.Rank(s.ix.Places, words, opt)
+	for _, c := range cands {
+		if c.Place.Path == s.cwd {
+			continue
+		}
+		return c.Place, true
+	}
+	return place.Place{}, false
+}
+
+func interactive(query string) error { return runList(query, "") }
+
+// interactiveIn opens the list scoped to dir.
+func interactiveIn(dir, query string) error {
+	abs, err := filepath.Abs(config.ExpandHome(dir))
+	if err != nil {
+		return err
+	}
+	if r, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = r
+	}
+	if fi, err := os.Stat(abs); err != nil || !fi.IsDir() {
+		return fmt.Errorf("%s is not a folder", dir)
+	}
+	return runList(query, abs)
+}
+
+func runList(query, scope string) error {
+	s, err := load()
+	if err != nil {
+		return err
+	}
+	env := tui.Env{
+		Index:      s.ix,
+		Usage:      s.usage,
+		Workers:    s.workers(),
+		Handoff:    s.cfg.Handoff,
+		Editor:     s.cfg.Editor,
+		Opener:     s.cfg.Opener,
+		Diff:       s.cfg.Diff,
+		DiffWide:   s.cfg.DiffWide,
+		WideAt:     s.cfg.WideAt,
+		AutoRescan: s.ix.Scanned == 0 || s.stale(),
+		Query:      query,
+		Full:       s.cfg.Screen != "inline",
+		Cwd:        s.cwd,
+		Links:      s.cfg.Links(),
+		Rescan: func() *place.Index {
+			ix, _ := s.rescan()
+			return ix
+		},
+	}
+	if cur, ok := s.current(); ok {
+		env.Current = &cur
+	}
+	if scope != "" {
+		p, ok := s.ix.Get(scope)
+		if !ok {
+			p = place.Place{Path: scope, Name: filepath.Base(scope), Kind: place.Group}
+		}
+		env.Scope = &p
+	}
+
+	var opts []tea.ProgramOption
+	if !isatty.IsTerminal(os.Stdout.Fd()) || !isatty.IsTerminal(os.Stdin.Fd()) {
+		tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+		if err != nil {
+			return fmt.Errorf("no terminal: %w", err)
+		}
+		defer tty.Close()
+		opts = append(opts, tea.WithInput(tty), tea.WithOutput(tty))
+	}
+	dir, err := tui.Run(env, opts...)
+	if err != nil || dir == "" {
+		return err
+	}
+	return emit(dir)
+}
+
+func move(delta int) error {
+	id := os.Getenv("HOP_SESSION")
+	if !session.ValidID(id) {
+		return errors.New(`back/forward needs the shell setup: eval "$(hop init zsh)"`)
+	}
+	sess, err := session.Load(config.StateDir(), id)
+	if err != nil {
+		return err
+	}
+	exists := func(p string) bool {
+		fi, err := os.Stat(p)
+		return err == nil && fi.IsDir()
+	}
+	p, ok := sess.Move(delta, exists)
+	if !ok {
+		if delta < 0 {
+			fmt.Fprintln(os.Stderr, "hop: nothing further back")
+		} else {
+			fmt.Fprintln(os.Stderr, "hop: nothing further forward")
+		}
+		return exitErr(1)
+	}
+	if err := sess.Save(); err != nil {
+		return err
+	}
+	return emit(p)
+}
+
+// record is the shell hook: it maps the directory to a place, learns new repos
+// and their surrounding folder, and pushes the place on the shell's history.
+func record(args []string) error {
+	id := ""
+	var paths []string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--session":
+			if i+1 < len(args) {
+				id = args[i+1]
+				i++
+			}
+		case "--":
+			paths = append(paths, args[i+1:]...)
+			i = len(args)
+		default:
+			paths = append(paths, args[i])
+		}
+	}
+	if len(paths) != 1 {
+		return errors.New("usage: hop __record [--session id] <dir>")
+	}
+	dir := paths[0]
+	if r, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = r
+	}
+	ix, _ := place.LoadIndex(indexPath())
+	p, added, ok := discover.Locate(dir, ix)
+	if !ok {
+		return nil
+	}
+	if len(added) > 0 {
+		for _, a := range added {
+			ix.Upsert(a)
+		}
+		learnedNew := false
+		if lr := config.LearnedRoot(added[0].Path); lr != "" && !containsRoot(ix.LearnedRoots, lr) {
+			ix.LearnedRoots = append(ix.LearnedRoots, lr)
+			learnedNew = true
+		}
+		if err := ix.Save(indexPath()); err != nil {
+			return err
+		}
+		if learnedNew {
+			refreshInBackground() // find the new repo's siblings
+		}
+	}
+	visit := true
+	if session.ValidID(id) {
+		if sess, err := session.Load(config.StateDir(), id); err == nil {
+			if len(sess.Stack) == 0 {
+				session.Prune(config.StateDir())
+			}
+			if visit = sess.Push(p.Path); visit {
+				if err := sess.Save(); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if !visit {
+		return nil
+	}
+	usage, _ := place.LoadUsage(usagePath())
+	usage.Bump(p.Path, time.Now().Unix())
+	return usage.Save(usagePath())
+}
+
+// containsRoot reports whether dir is already covered by one of roots.
+func containsRoot(roots []string, dir string) bool {
+	for _, r := range roots {
+		if place.Within(dir, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// complete prints ranked places for shell Tab completion: "path\tlabel" per
+// line (paths only with --bash). Words are what was typed after hop.
+func complete(args []string) error {
+	bash := false
+	var words []string
+	for i, a := range args {
+		if a == "--bash" {
+			bash = true
+			continue
+		}
+		if a == "--" {
+			words = append(words, args[i+1:]...)
+			break
+		}
+		words = append(words, a)
+	}
+	var clean []string
+	for _, w := range words {
+		if w = strings.TrimSpace(w); w != "" && !strings.HasPrefix(w, "-") {
+			clean = append(clean, w)
+		}
+	}
+	s, err := load()
+	if err != nil {
+		return err
+	}
+	opt := rank.Options{Usage: s.usage, Now: time.Now().Unix(), Cwd: s.cwd, Fuzzy: true}
+	if cur, ok := s.current(); ok {
+		opt.Here = &cur
+	}
+	cands := rank.Rank(s.ix.Places, clean, opt)
+	home, _ := os.UserHomeDir()
+	links := s.cfg.Links()
+	n := 0
+	for _, c := range cands {
+		if c.Place.Path == s.cwd {
+			continue
+		}
+		if n == 20 {
+			break
+		}
+		n++
+		if bash {
+			fmt.Println(c.Place.Path)
+			continue
+		}
+		where := filepath.Dir(c.Place.Path)
+		for resolved, link := range links {
+			if place.Within(where, resolved) {
+				where = link + strings.TrimPrefix(where, resolved)
+			}
+		}
+		if home != "" && place.Within(where, home) {
+			where = "~" + strings.TrimPrefix(where, home)
+		}
+		fmt.Printf("%s\t%-28s %s\n", c.Place.Path, c.Place.Name, where)
+	}
+	return nil
+}
+
+func reindex() error {
+	s, err := load()
+	if err != nil {
+		return err
+	}
+	_, err = s.rescan()
+	return err
+}
+
+func initShell(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: hop init <%s> [--cmd name] [--key seq]", strings.Join(shell.Shells, "|"))
+	}
+	name, cmd, key := args[0], "hop", ""
+	for i := 1; i < len(args); i++ {
+		switch args[i] {
+		case "--cmd":
+			if i+1 < len(args) {
+				cmd = args[i+1]
+				i++
+			}
+		case "--key":
+			if i+1 < len(args) {
+				key = args[i+1]
+				i++
+			}
+		default:
+			return fmt.Errorf("init: unknown flag %q", args[i])
+		}
+	}
+	for _, r := range cmd {
+		if !(r == '_' || r == '-' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9') {
+			return fmt.Errorf("invalid --cmd %q", cmd)
+		}
+	}
+	script, err := shell.Script(name, cmd, key)
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(os.Stdout, script)
+	return err
+}

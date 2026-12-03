@@ -1,0 +1,183 @@
+package git
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestParseStatus(t *testing.T) {
+	raw := strings.Join([]string{
+		"# branch.oid 0123456789abcdef",
+		"# branch.head main",
+		"# branch.upstream origin/main",
+		"# branch.ab +2 -1",
+		"1 M. N... 100644 100644 100644 aaa bbb staged.go",
+		"1 .M N... 100644 100644 100644 aaa bbb work tree.go",
+		"2 R. N... 100644 100644 100644 aaa bbb R100 new.go",
+		"old.go",
+		"u UU N... 100644 100644 100644 100644 a b c conflict.go",
+		"? new file.txt",
+		"",
+	}, "\x00")
+	st := ParseStatus([]byte(raw))
+	if st.Branch != "main" || st.Upstream != "origin/main" || st.Ahead != 2 || st.Behind != 1 {
+		t.Fatalf("branch info = %+v", st)
+	}
+	if len(st.Files) != 5 {
+		t.Fatalf("files = %d, want 5: %+v", len(st.Files), st.Files)
+	}
+	if f := st.Files[1]; f.Path != "work tree.go" || f.Y != 'M' {
+		t.Errorf("path with space = %+v", f)
+	}
+	if f := st.Files[2]; f.Path != "new.go" || f.Orig != "old.go" {
+		t.Errorf("rename = %+v", f)
+	}
+	s, m, u, c := st.Counts()
+	if s != 2 || m != 1 || u != 1 || c != 1 {
+		t.Errorf("counts = %d %d %d %d", s, m, u, c)
+	}
+}
+
+func TestParseDetached(t *testing.T) {
+	st := ParseStatus([]byte("# branch.oid 0123456789abcdef\x00# branch.head (detached)\x00"))
+	if !st.Detached || st.Branch != "0123456" {
+		t.Errorf("detached = %+v", st)
+	}
+}
+
+func TestFirstChange(t *testing.T) {
+	raw := "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -10,6 +12,7 @@ func\n ctx\n ctx\n-old\n+new\n"
+	if got := firstChange([]byte(raw)); got != 14 {
+		t.Errorf("first change = %d, want 14", got)
+	}
+	if got := firstChange([]byte("@@ -0,0 +1 @@\n+only\n")); got != 1 {
+		t.Errorf("new file = %d", got)
+	}
+}
+
+func TestRealRepo(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	g := func(args ...string) {
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.email=t@t", "-c", "user.name=t"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	g("init", "-q", "-b", "main")
+	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one\n"), 0o644)
+	g("add", "a.txt")
+	g("commit", "-q", "-m", "init")
+	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("two\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "b.txt"), []byte("new\n"), 0o644)
+
+	ctx := context.Background()
+	st := GetStatus(ctx, dir)
+	if st.Err != nil || st.Branch != "main" {
+		t.Fatalf("status = %+v", st)
+	}
+	_, m, u, _ := st.Counts()
+	if m != 1 || u != 1 {
+		t.Fatalf("modified %d untracked %d", m, u)
+	}
+	d, err := Diff(ctx, dir, File{Path: "a.txt", X: '.', Y: 'M'}, false, DiffOptions{})
+	if err != nil || !strings.Contains(d.Raw, "+two") || d.Text != "" || d.Line != 1 {
+		t.Fatalf("diff = %+v, %v", d, err)
+	}
+	d, err = Diff(ctx, dir, File{Path: "b.txt", Untrack: true}, false, DiffOptions{})
+	if err != nil || !strings.Contains(d.Raw, "+new") {
+		t.Fatalf("untracked diff = %+v, %v", d, err)
+	}
+	// A filter gets the plain diff on stdin and {width} filled in.
+	d, err = Diff(ctx, dir, File{Path: "a.txt", X: '.', Y: 'M'}, false, DiffOptions{Filter: "echo w={width}; cat", Width: 77})
+	if err != nil || !strings.HasPrefix(d.Text, "w=77\n") || !strings.Contains(d.Text, "+two") || strings.Contains(d.Text, "\x1b[") {
+		t.Fatalf("filtered diff = %q, %v", d.Text, err)
+	}
+	// A failing filter falls back to git's colours and says why.
+	d, err = Diff(ctx, dir, File{Path: "a.txt", X: '.', Y: 'M'}, false, DiffOptions{Filter: "echo boom >&2; exit 3"})
+	if err != nil || d.Warn == "" || !strings.Contains(d.Warn, "boom") || !strings.Contains(d.Text, "two") {
+		t.Fatalf("fallback = %+v, %v", d, err)
+	}
+	if err := Stage(ctx, dir, "a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if s, _, _, _ := GetStatus(ctx, dir).Counts(); s != 1 {
+		t.Fatalf("staged = %d after stage", s)
+	}
+	if err := Unstage(ctx, dir, File{Path: "a.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if s, _, _, _ := GetStatus(ctx, dir).Counts(); s != 0 {
+		t.Fatalf("staged = %d after unstage", s)
+	}
+}
+
+func TestPullRebase(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	root := t.TempDir()
+	g := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.email=t@t", "-c", "user.name=t"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	origin, a, b := filepath.Join(root, "origin.git"), filepath.Join(root, "a"), filepath.Join(root, "b")
+	g(root, "init", "-q", "--bare", "-b", "main", origin)
+	g(root, "clone", "-q", origin, a)
+	os.WriteFile(filepath.Join(a, "f.txt"), []byte("1\n2\n3\n"), 0o644)
+	g(a, "add", ".")
+	g(a, "commit", "-q", "-m", "base")
+	g(a, "push", "-q", "origin", "HEAD:main")
+	g(root, "clone", "-q", origin, b)
+	for _, d := range []string{a, b} {
+		g(d, "config", "user.email", "t@t")
+		g(d, "config", "user.name", "t")
+	}
+
+	// Diverge without conflict: b changes line 1, a pushes line 3.
+	os.WriteFile(filepath.Join(a, "f.txt"), []byte("1\n2\nthree\n"), 0o644)
+	g(a, "commit", "-qam", "a: line 3")
+	g(a, "push", "-q")
+	os.WriteFile(filepath.Join(b, "f.txt"), []byte("one\n2\n3\n"), 0o644)
+	g(b, "commit", "-qam", "b: line 1")
+	ctx := context.Background()
+	if err := Pull(ctx, b); err == nil {
+		t.Fatal("fast-forward pull should refuse a diverged branch")
+	}
+	if err := PullRebase(ctx, b); err != nil {
+		t.Fatalf("rebase pull: %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(b, "f.txt")); string(got) != "one\n2\nthree\n" {
+		t.Errorf("after rebase f.txt = %q", got)
+	}
+	if log, _ := Log(ctx, b, 1, ""); log[0].Subject != "b: line 1" {
+		t.Errorf("local commit should be on top, got %q", log[0].Subject)
+	}
+
+	// Conflict: both change line 2. The rebase is aborted and nothing changes.
+	os.WriteFile(filepath.Join(a, "f.txt"), []byte("1\nA\nthree\n"), 0o644)
+	g(a, "pull", "-q", "--rebase")
+	g(a, "commit", "-qam", "a: line 2")
+	g(a, "push", "-q")
+	os.WriteFile(filepath.Join(b, "f.txt"), []byte("one\nB\nthree\n"), 0o644)
+	g(b, "commit", "-qam", "b: line 2")
+	err := PullRebase(ctx, b)
+	if err == nil || !strings.Contains(err.Error(), "rebase aborted") {
+		t.Fatalf("conflict err = %v", err)
+	}
+	if rebasing(ctx, b) {
+		t.Error("rebase left in progress")
+	}
+	if got, _ := os.ReadFile(filepath.Join(b, "f.txt")); string(got) != "one\nB\nthree\n" {
+		t.Errorf("work tree changed after abort: %q", got)
+	}
+}

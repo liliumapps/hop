@@ -1,0 +1,632 @@
+// Package tui is hop's interface: one list of recent places and projects with
+// live git state, and a changes view with diffs for the selected repo.
+package tui
+
+import (
+	"context"
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/liliumapps/hop/internal/diffview"
+	"github.com/liliumapps/hop/internal/git"
+	"github.com/liliumapps/hop/internal/launch"
+	"github.com/liliumapps/hop/internal/place"
+	"github.com/liliumapps/hop/internal/rank"
+)
+
+// maxRows is how many places the list shows; typing narrows them.
+const maxRows = 20
+
+// Env is what the TUI starts from.
+type Env struct {
+	Index      *place.Index
+	Usage      place.Usage
+	Current    *place.Place // place of the working directory, if any
+	Workers    int          // parallel git processes
+	Handoff    string       // git tool for g (launch.Handoff setting)
+	Editor     string       // editor for e (launch.Editor setting)
+	Opener     string       // folder opener for o (launch.Opener setting)
+	Diff       string       // diff filter command, {width} filled in
+	DiffWide   string       // diff filter used when the pane is at least WideAt columns
+	WideAt     int
+	Rescan     func() *place.Index // rescans and saves the index
+	AutoRescan bool                // run Rescan at start (cache missing or stale)
+	Query      string              // initial filter
+	Full       bool                // full screen with a preview, instead of the inline list
+	Scope      *place.Place        // start inside this folder instead of the global list
+	Cwd        string              // working directory (symlinks resolved)
+	Links      map[string]string   // resolved root -> path as the user knows it, for display
+}
+
+type repoState struct {
+	st      git.Status
+	loaded  bool
+	loading bool
+	busy    string // running operation, e.g. "fetch"
+}
+
+type (
+	statusMsg struct {
+		dir string
+		st  git.Status
+	}
+	diffMsg struct {
+		key    string
+		path   string
+		res    git.DiffResult
+		err    error
+		multi  bool     // a commit or stash: several files
+		header []string // commit or stash header lines
+	}
+	indexMsg struct{ ix *place.Index }
+	opMsg    struct {
+		dir  string
+		what string
+		err  error
+		job  int // status-line job to end, 0 for none
+	}
+)
+
+type model struct {
+	env      Env
+	ix       *place.Index
+	width    int
+	height   int
+	flash    string
+	result   string
+	scanning bool
+	states   map[string]*repoState
+	sem      chan struct{}
+
+	// list
+	input     textinput.Model
+	items     []place.Place // best first, at most maxRows
+	total     int           // matches before the cap
+	cur       int
+	loff      int // first visible list row (full screen)
+	dirtyOnly bool
+	quitting  bool
+
+	pal palette
+
+	jobs         []*job
+	jobSeq       int
+	spinning     bool
+	spinFrame    int
+	resultText   string
+	resultFailed bool
+	resultSeq    int
+	scopes       []scope // folders opened with →, innermost last
+	baseScopes   int     // scopes ← cannot leave (1 when started with hop .)
+	previews     map[string]*preview
+	lastClick    int
+	lastClickAt  time.Time
+
+	// changes (active when repo != "")
+	repo      string
+	rows      []fileRow
+	ccur      int
+	coff      int
+	diffKey   string
+	diff      []string       // filter output, when a diff filter is configured
+	dd        *diffview.Diff // parsed diff (built-in view)
+	dv        *diffview.View // dd laid out for the current mode
+	diffLine  int            // first changed line, for the editor
+	dscroll   int            // first diff row shown
+	dcur      int            // diff row under the cursor
+	dx        int            // horizontal scroll
+	focusDiff bool           // keys scroll the diff instead of moving files
+	layout    layout
+	fullCtx   bool // show the whole file, not just the hunks
+	hideSide  bool
+
+	repos     []string // repos shown (more than one for "changes across repos")
+	multiRoot string   // folder name of a multi-repo changes view
+	gits      map[string]*repoGit
+	ws        map[string]*wsInfo
+	selKey    string // selected sidebar row, kept across rebuilds
+	dfiles    []diffview.FileDiff
+	dheader   []string
+	raw       string // plain diff of the selected file, for hunk staging
+	prompt    prompt
+	blameSeq  int
+	blameFor  string
+	blameText string
+	blames    map[string]string
+}
+
+// Run starts the TUI and returns the chosen directory ("" when cancelled).
+func Run(env Env, opts ...tea.ProgramOption) (string, error) {
+	m := newModel(env)
+	if env.Full {
+		opts = append([]tea.ProgramOption{tea.WithAltScreen(), tea.WithMouseCellMotion()}, opts...)
+	}
+	final, err := tea.NewProgram(m, opts...).Run()
+	if err != nil {
+		return "", err
+	}
+	return final.(*model).result, nil
+}
+
+func newModel(env Env) *model {
+	if env.Workers < 1 {
+		env.Workers = 4
+	}
+	ti := textinput.New()
+	ti.Prompt = "› "
+	ti.PromptStyle = sAccent
+	ti.Placeholder = "type to filter"
+	ti.SetValue(env.Query)
+	ti.CursorEnd()
+	ti.Focus()
+	links = env.Links
+	m := &model{
+		env:      env,
+		ix:       env.Index,
+		states:   map[string]*repoState{},
+		gits:     map[string]*repoGit{},
+		ws:       map[string]*wsInfo{},
+		blames:   map[string]string{},
+		previews: map[string]*preview{},
+		sem:      make(chan struct{}, env.Workers),
+		input:    ti,
+	}
+	if env.Scope != nil {
+		m.scopes = []scope{{place: *env.Scope, sel: env.Scope.Path}}
+		m.baseScopes = 1 // started scoped: stay inside this folder
+	}
+	m.rebuild()
+	return m
+}
+
+func (m *model) Init() tea.Cmd {
+	cmds := []tea.Cmd{m.badgeCmds(), m.previewCmd()}
+	if sc, ok := m.scope(); ok {
+		cmds = append(cmds, m.requestWorkspace(sc.Path))
+	}
+	if m.env.AutoRescan {
+		cmds = append(cmds, m.rescan())
+	}
+	return tea.Batch(cmds...)
+}
+
+// ---- list ----
+
+// rebuild recomputes the list: the current place first (when not filtering),
+// then places near the working directory or visited before, then the rest.
+func (m *model) rebuild() {
+	keep := ""
+	if p, ok := m.selected(); ok {
+		keep = p.Path
+	}
+	words := strings.Fields(m.input.Value())
+	opt := rank.Options{Usage: m.env.Usage, Now: time.Now().Unix(), Fuzzy: true, Cwd: m.env.Cwd}
+	here := ""
+	places := m.ix.Places
+	if sc, ok := m.scope(); ok {
+		// Inside a folder: only what is below it, nearest to it first.
+		opt.Here, opt.Cwd = &sc, sc.Path
+		places = nil
+		for _, p := range m.ix.Places {
+			// Packages show once you search; the dashboard lists repos and folders.
+			if p.Path != sc.Path && place.Within(p.Path, sc.Path) && (p.Kind != place.Unit || len(words) > 0) {
+				places = append(places, p)
+			}
+		}
+	} else if c := m.env.Current; c != nil {
+		opt.Here = c
+		if len(words) == 0 {
+			here = c.Path
+		}
+	}
+	cands := rank.Rank(places, words, opt)
+
+	m.items, m.total = m.items[:0], 0
+	add := func(p place.Place) {
+		if !m.include(p) {
+			return
+		}
+		m.total++
+		if len(m.items) < m.limit() {
+			m.items = append(m.items, p)
+		}
+	}
+	if here != "" {
+		if p, ok := m.ix.Get(here); ok {
+			add(p)
+		}
+	}
+	for _, c := range cands {
+		if c.Place.Path != here {
+			add(c.Place)
+		}
+	}
+	m.cur = 0
+	for i, p := range m.items {
+		if p.Path == keep {
+			m.cur = i
+		}
+	}
+	m.keepListInView()
+}
+
+func (m *model) include(p place.Place) bool {
+	if !m.dirtyOnly {
+		return true
+	}
+	if p.Kind == place.Group {
+		return false
+	}
+	rs := m.states[place.RepoOf(p)]
+	return rs == nil || !rs.loaded || rs.st.Dirty() || rs.st.Ahead > 0 || rs.st.Behind > 0
+}
+
+func (m *model) selected() (place.Place, bool) {
+	if m.cur < 0 || m.cur >= len(m.items) {
+		return place.Place{}, false
+	}
+	return m.items[m.cur], true
+}
+
+// bodyHeight is the changes view's body (it runs full screen).
+// bodyHeight is the changes view's body: all but the top bar, status line, and keys.
+func (m *model) bodyHeight() int { return max(1, m.height-3) }
+
+// inChanges reports whether the changes view shows repo.
+func (m *model) inChanges(repo string) bool {
+	for _, r := range m.repos {
+		if r == repo {
+			return true
+		}
+	}
+	return false
+}
+
+// ---- data plumbing ----
+
+func (m *model) state(dir string) *repoState {
+	rs := m.states[dir]
+	if rs == nil {
+		rs = &repoState{}
+		m.states[dir] = rs
+	}
+	return rs
+}
+
+func (m *model) requestStatus(dir string, force bool) tea.Cmd {
+	if dir == "" {
+		return nil
+	}
+	rs := m.state(dir)
+	if rs.loading || (rs.loaded && !force) {
+		return nil
+	}
+	rs.loading = true
+	sem := m.sem
+	return func() tea.Msg {
+		sem <- struct{}{}
+		defer func() { <-sem }()
+		return statusMsg{dir, git.GetStatus(context.Background(), dir)}
+	}
+}
+
+// badgeCmds loads git state for the shown rows, or for every repo when only
+// changed repos are shown (the filter needs them all).
+func (m *model) badgeCmds() tea.Cmd {
+	var cmds []tea.Cmd
+	if m.dirtyOnly {
+		for _, p := range m.ix.Places {
+			if p.Kind == place.Repo {
+				cmds = append(cmds, m.requestStatus(p.Path, false))
+			}
+		}
+	}
+	for i := m.loff; i < min(len(m.items), m.loff+m.listRows()); i++ {
+		cmds = append(cmds, m.requestStatus(place.RepoOf(m.items[i]), false))
+	}
+	return tea.Batch(cmds...)
+}
+
+func (m *model) rescan() tea.Cmd {
+	if m.env.Rescan == nil || m.scanning {
+		return nil
+	}
+	m.scanning = true
+	rescan := m.env.Rescan
+	return func() tea.Msg { return indexMsg{rescan()} }
+}
+
+func (m *model) diffFilter(width int) string {
+	if m.env.DiffWide != "" && width >= max(1, m.env.WideAt) {
+		return m.env.DiffWide
+	}
+	return m.env.Diff
+}
+
+func (m *model) op(dir, what string, fn func(ctx context.Context) error) tea.Cmd {
+	m.state(dir).busy = what
+	j, spin := m.startJob(progressive(what)+"  "+filepath.Base(dir), 1)
+	id := j.id
+	return tea.Batch(spin, func() tea.Msg { return opMsg{dir: dir, what: what, err: fn(context.Background()), job: id} })
+}
+
+func (m *model) fetch(dir string) tea.Cmd {
+	sem := m.sem
+	return m.op(dir, "fetched", func(ctx context.Context) error {
+		sem <- struct{}{}
+		defer func() { <-sem }()
+		return git.Fetch(ctx, dir)
+	})
+}
+
+// launch runs an editor, opener, or git tool. Terminal programs take over
+// the terminal until they exit; others start in the background.
+func (m *model) launch(what, dir string, c launch.Command, err error) tea.Cmd {
+	if err != nil {
+		m.flash = err.Error()
+		return nil
+	}
+	if len(c.Args) == 0 {
+		m.flash = what + ": empty command"
+		return nil
+	}
+	if _, lerr := exec.LookPath(c.Args[0]); lerr != nil {
+		m.flash = fmt.Sprintf("%s: %s not found", what, c.Args[0])
+		return nil
+	}
+	cmd := exec.Command(c.Args[0], c.Args[1:]...)
+	cmd.Dir = dir
+	if c.Terminal {
+		return tea.ExecProcess(cmd, func(err error) tea.Msg { return opMsg{dir: dir, what: what, err: err} })
+	}
+	if err := cmd.Start(); err != nil {
+		m.flash = fmt.Sprintf("%s: %v", what, err)
+		return nil
+	}
+	go func() { _ = cmd.Wait() }() // reap the child
+	m.flash = fmt.Sprintf("opened %s in %s", filepath.Base(dir), filepath.Base(c.Args[0]))
+	return nil
+}
+
+func (m *model) handoff(dir string) tea.Cmd {
+	c, err := launch.Handoff(m.env.Handoff, dir)
+	return m.launch("git tool", dir, c, err)
+}
+
+// edit opens file (relative to dir) at line, or dir itself when file is "".
+func (m *model) edit(dir, file string, line int) tea.Cmd {
+	abs := ""
+	if file != "" {
+		abs = filepath.Join(dir, file)
+	}
+	c, err := launch.Editor(m.env.Editor, abs, line, dir)
+	return m.launch("editor", dir, c, err)
+}
+
+func (m *model) open(dir string) tea.Cmd {
+	c, err := launch.Opener(m.env.Opener, dir)
+	return m.launch("opener", dir, c, err)
+}
+
+// ---- update ----
+
+func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if cmd, ok := m.handleJobMsg(msg); ok {
+		return m, cmd
+	}
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		if m.repo != "" {
+			m.relayout()
+			return m, tea.Batch(m.badgeCmds(), m.requestDiff()) // filters re-render at the new width
+		}
+		m.keepListInView()
+		return m, tea.Batch(m.badgeCmds(), m.previewCmd())
+
+	case previewMsg:
+		pv := msg.pv
+		m.previews[msg.path] = &pv
+		return m, nil
+
+	case tea.MouseMsg:
+		if m.repo == "" {
+			return m.listMouse(msg)
+		}
+		return m.mouse(msg)
+
+	case statusMsg:
+		rs := m.state(msg.dir)
+		rs.st, rs.loaded, rs.loading = msg.st, true, false
+		if m.dirtyOnly && m.repo == "" {
+			m.rebuild()
+		}
+		if m.inChanges(msg.dir) {
+			m.buildRows()
+			return m, m.requestDiff()
+		}
+		return m, nil
+
+	case gitInfoMsg:
+		info := msg.info
+		m.gits[msg.repo] = &info
+		if m.inChanges(msg.repo) {
+			m.buildRows()
+			return m, m.requestDiff()
+		}
+		return m, nil
+
+	case wsMsg:
+		info := msg.info
+		m.ws[msg.dir] = &info
+		return m, nil
+
+	case blameTick:
+		if msg.seq == m.blameSeq && m.repo != "" {
+			return m, m.blameNow()
+		}
+		return m, nil
+
+	case blameMsg:
+		m.blames[msg.key] = msg.text
+		m.blameFor, m.blameText = msg.key, msg.text
+		return m, nil
+
+	case diffMsg:
+		if msg.key == m.diffKey {
+			m.setDiff(msg)
+		}
+		return m, nil
+
+	case indexMsg:
+		m.scanning = false
+		if msg.ix != nil {
+			m.ix = msg.ix
+			m.flash = fmt.Sprintf("found %d places", len(m.ix.Places))
+			m.rebuild()
+		}
+		return m, m.badgeCmds()
+
+	case opMsg:
+		m.state(msg.dir).busy = ""
+		quiet := map[string]bool{"editor": true, "opener": true, "git tool": true}[msg.what]
+		var end tea.Cmd
+		if msg.job != 0 {
+			if msg.err != nil {
+				end = m.endJob(msg.job, fmt.Sprintf("%s failed: %v", strings.ToLower(progressive(msg.what)), msg.err), true)
+			} else {
+				end = m.endJob(msg.job, msg.what+"  "+filepath.Base(msg.dir), false)
+			}
+		} else if msg.err != nil && !quiet {
+			m.flash = fmt.Sprintf("%s failed: %v", msg.what, msg.err)
+		}
+		if m.inChanges(msg.dir) {
+			m.diffKey = "" // re-read the diff after any change
+			return m, tea.Batch(end, m.requestStatus(msg.dir, true), m.requestGitInfo(msg.dir))
+		}
+		return m, tea.Batch(end, m.requestStatus(msg.dir, true))
+
+	case tea.KeyMsg:
+		m.flash = ""
+		if m.prompt.active {
+			return m.updatePrompt(msg)
+		}
+		if m.pal.open {
+			return m.updatePalette(msg)
+		}
+		if msg.String() == "/" && m.paletteAllowed() {
+			m.openPalette()
+			return m, nil
+		}
+		switch msg.String() {
+		case "ctrl+c":
+			return m.quit()
+		case "ctrl+r":
+			return m, m.rescan()
+		}
+		if m.repo != "" {
+			return m.updateChanges(msg)
+		}
+		mm, cmd := m.updateList(msg)
+		if m.repo == "" && !m.quitting {
+			m.keepListInView()
+			cmd = tea.Batch(cmd, m.badgeCmds(), m.previewCmd())
+		}
+		return mm, cmd
+	}
+	return m, nil
+}
+
+func (m *model) choose(path string) (tea.Model, tea.Cmd) {
+	m.result = path
+	return m.quit()
+}
+
+// quit clears the inline list before exiting so it leaves no trace.
+func (m *model) quit() (tea.Model, tea.Cmd) {
+	m.quitting = true
+	return m, tea.Quit
+}
+
+// updateList handles keys in the list (best match on top).
+func (m *model) updateList(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch k.String() {
+	case "esc":
+		if m.input.Value() != "" {
+			m.input.SetValue("")
+			m.rebuild()
+			return m, m.badgeCmds()
+		}
+		return m.quit()
+	case "enter":
+		if p, ok := m.selected(); ok {
+			return m.choose(p.Path)
+		}
+		return m, nil
+	case "up", "ctrl+p", "ctrl+k":
+		m.cur = max(0, m.cur-1)
+	case "down", "ctrl+n", "ctrl+j":
+		m.cur = min(len(m.items)-1, m.cur+1)
+	case "pgup":
+		m.cur = max(0, m.cur-m.listRows())
+	case "pgdown":
+		m.cur = max(0, min(len(m.items)-1, m.cur+m.listRows()))
+	case "right":
+		if p, ok := m.selected(); ok && m.input.Position() == len(m.input.Value()) {
+			if p.Kind == place.Group {
+				m.enterScope(p)
+				return m, m.requestWorkspace(p.Path)
+			}
+			if place.RepoOf(p) != "" {
+				return m, m.openChanges(place.RepoOf(p))
+			}
+		}
+		return m.typeKey(k)
+	case "left":
+		if m.canLeaveScope() && m.input.Position() == 0 {
+			m.leaveScope()
+			return m, nil
+		}
+		return m.typeKey(k)
+	case "tab":
+		m.dirtyOnly = !m.dirtyOnly
+		m.rebuild()
+	case "ctrl+f":
+		if p, ok := m.selected(); ok && place.RepoOf(p) != "" {
+			return m, m.fetch(place.RepoOf(p))
+		}
+	case "ctrl+g":
+		if p, ok := m.selected(); ok && place.RepoOf(p) != "" {
+			return m, m.handoff(place.RepoOf(p))
+		}
+	case "ctrl+e":
+		if p, ok := m.selected(); ok {
+			return m, m.edit(p.Path, "", 0)
+		}
+	case "ctrl+o":
+		if p, ok := m.selected(); ok {
+			return m, m.open(p.Path)
+		}
+	default:
+		return m.typeKey(k)
+	}
+	m.cur = max(0, m.cur)
+	return m, m.badgeCmds()
+}
+
+func (m *model) typeKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	before := m.input.Value()
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(k)
+	if m.input.Value() != before {
+		m.rebuild()
+		m.cur = 0
+	}
+	return m, tea.Batch(cmd, m.badgeCmds())
+}

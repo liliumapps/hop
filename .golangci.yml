@@ -1,0 +1,55 @@
+# golangci-lint configuration for hop.
+# Run:  golangci-lint run   (or: make lint)
+#
+# v2 config schema (golangci-lint v2.x): the standard set plus a few
+# high-signal linters, matching commando.
+version: "2"
+
+run:
+  timeout: 3m
+  tests: true
+
+linters:
+  default: standard
+  enable:
+    - misspell    # common spelling mistakes in code and comments
+    - unconvert   # unnecessary type conversions
+    - bodyclose   # unclosed HTTP response bodies
+    - errorlint   # correct error wrapping / comparison
+    - gocritic    # correctness and style diagnostics
+
+  settings:
+    gocritic:
+      enabled-tags:
+        - diagnostic
+        - style
+      disabled-checks:
+        - ifElseChain
+        # Bubble Tea handlers return (m, m.cmd()) with a pointer model; the
+        # command reads the state the handler just set, which is intended.
+        - evalOrder
+    errcheck:
+      # Terminal writes, Close on read/temp files, and best-effort cleanup.
+      exclude-functions:
+        - (io.Writer).Write
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - fmt.Sscanf
+        - (*os.File).Close
+        - os.Remove
+    staticcheck:
+      checks:
+        - all
+        - -QF1001
+
+  exclusions:
+    generated: lax
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck
+
+formatters:
+  enable:
+    - gofmt
