@@ -301,6 +301,7 @@ func runList(query, scope string) error {
 		AutoRescan: s.ix.Scanned == 0 || s.stale(),
 		Query:      query,
 		Full:       s.cfg.Screen != "inline",
+		KeepOpen:   s.cfg.KeepOpen,
 		Cwd:        s.cwd,
 		Links:      s.cfg.Links(),
 		Rescan: func() *place.Index {

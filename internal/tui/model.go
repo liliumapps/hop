@@ -40,6 +40,7 @@ type Env struct {
 	Query      string              // initial filter
 	Full       bool                // full screen with a preview, instead of the inline list
 	Scope      *place.Place        // start inside this folder instead of the global list
+	KeepOpen   bool                // esc never quits; only ctrl+c does
 	Cwd        string              // working directory (symlinks resolved)
 	Links      map[string]string   // resolved root -> path as the user knows it, for display
 }
@@ -548,6 +549,43 @@ func (m *model) choose(path string) (tea.Model, tea.Cmd) {
 	return m.quit()
 }
 
+// back undoes the latest step in the list: the search, the changed-only
+// filter, then opened folders. With nothing left it quits, unless the app is
+// set to stay open (then only ctrl+c quits).
+func (m *model) back() (tea.Model, tea.Cmd) {
+	switch {
+	case m.input.Value() != "":
+		m.input.SetValue("")
+		m.rebuild()
+	case m.dirtyOnly:
+		m.dirtyOnly = false
+		m.rebuild()
+	case m.canLeaveScope():
+		m.leaveScope()
+	case m.env.KeepOpen:
+		m.flash = "ctrl+c quits"
+		return m, nil
+	default:
+		return m.quit()
+	}
+	return m, tea.Batch(m.badgeCmds(), m.previewCmd())
+}
+
+// escHint describes what esc does next in the list.
+func (m *model) escHint() string {
+	switch {
+	case m.input.Value() != "":
+		return "clear"
+	case m.dirtyOnly:
+		return "show all"
+	case m.canLeaveScope():
+		return "back"
+	case m.env.KeepOpen:
+		return ""
+	}
+	return "quit"
+}
+
 // quit clears the inline list before exiting so it leaves no trace.
 func (m *model) quit() (tea.Model, tea.Cmd) {
 	m.quitting = true
@@ -558,12 +596,7 @@ func (m *model) quit() (tea.Model, tea.Cmd) {
 func (m *model) updateList(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch k.String() {
 	case "esc":
-		if m.input.Value() != "" {
-			m.input.SetValue("")
-			m.rebuild()
-			return m, m.badgeCmds()
-		}
-		return m.quit()
+		return m.back()
 	case "enter":
 		if p, ok := m.selected(); ok {
 			return m.choose(p.Path)

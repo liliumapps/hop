@@ -33,8 +33,13 @@ type Config struct {
 	DiffWide string `toml:"diff_wide"` // filter used when the diff pane is at least wide_at columns
 	WideAt   int    `toml:"wide_at"`   // default 120
 
-	Screen  string `toml:"screen"`  // "full" (default): full screen with a preview; "inline": compact list under the prompt
-	Workers int    `toml:"workers"` // parallel git processes (default: CPU count)
+	Screen string `toml:"screen"` // "full" (default): full screen with a preview; "inline": compact list under the prompt
+
+	// KeepOpen stops esc from closing hop at the first screen; ctrl+c quits.
+	// Either way esc first steps back: palette, diff focus, changes view,
+	// search, changed-only filter, opened folders.
+	KeepOpen bool `toml:"keep_open"`
+	Workers  int  `toml:"workers"` // parallel git processes (default: CPU count)
 }
 
 // DefaultIgnore lists directory names discovery never descends into.

@@ -588,3 +588,53 @@ func TestConfirmVisibleInList(t *testing.T) {
 		t.Errorf("result not shown:\n%s", ansi.Strip(m.View()))
 	}
 }
+
+func TestEscStepsBack(t *testing.T) {
+	ix := place.NewIndex([]place.Place{
+		{Path: "/w", Name: "w", Kind: place.Group},
+		{Path: "/w/lumen", Name: "lumen", Kind: place.Group, Parent: "/w"},
+		{Path: "/w/lumen/Desk", Name: "Desk", Kind: place.Repo, Parent: "/w/lumen"},
+	}, 1, nil)
+	esc := tea.KeyMsg{Type: tea.KeyEsc}
+	for _, keepOpen := range []bool{false, true} {
+		m := newModel(Env{Index: ix, Usage: place.Usage{}, Full: true, KeepOpen: keepOpen})
+		m.Update(tea.WindowSizeMsg{Width: 120, Height: 20})
+		for i, p := range m.items {
+			if p.Path == "/w/lumen" {
+				m.cur = i
+			}
+		}
+		m.Update(tea.KeyMsg{Type: tea.KeyRight}) // open lumen
+		m.Update(tea.KeyMsg{Type: tea.KeyTab})   // changed only
+		typeText(m, "de")                        // search
+		if !strings.Contains(ansi.Strip(m.View()), "esc clear") {
+			t.Errorf("hint should say esc clear:\n%s", ansi.Strip(m.View()))
+		}
+		m.Update(esc)
+		if m.input.Value() != "" || !m.dirtyOnly || len(m.scopes) != 1 {
+			t.Fatalf("1st esc clears the search only")
+		}
+		m.Update(esc)
+		if m.dirtyOnly || len(m.scopes) != 1 {
+			t.Fatalf("2nd esc turns off changed-only")
+		}
+		m.Update(esc)
+		if len(m.scopes) != 0 {
+			t.Fatalf("3rd esc leaves the folder")
+		}
+		_, cmd := m.Update(esc)
+		quit := m.quitting && cmd != nil
+		if keepOpen == quit {
+			t.Errorf("keepOpen=%v: last esc quit=%v", keepOpen, quit)
+		}
+		if keepOpen {
+			if v := ansi.Strip(m.View()); !strings.Contains(v, "ctrl+c quits") && !strings.Contains(v, "^c quit") {
+				t.Errorf("keep-open hint missing:\n%s", ansi.Strip(m.View()))
+			}
+			m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+			if !m.quitting {
+				t.Error("ctrl+c must quit in keep-open mode")
+			}
+		}
+	}
+}

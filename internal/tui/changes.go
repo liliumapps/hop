@@ -229,6 +229,9 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	blame := m.blameLater()
 	switch key {
 	case "q":
+		if m.env.KeepOpen {
+			return m.leaveChanges()
+		}
 		return m.quit()
 	case "esc":
 		if m.focusDiff {

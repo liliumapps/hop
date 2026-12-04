@@ -142,9 +142,14 @@ func (m *model) footer() string {
 		if m.dirtyOnly {
 			changed = "show all"
 		}
-		keys = [][2]string{{"enter", "go"}, {"→", "changes"}, {"tab", changed}, {"^e", "edit"}, {"^o", "open"}, {"^g", "git tool"}, {"^f", "fetch"}, {"^r", "rescan"}, {"esc", "quit"}}
+		keys = [][2]string{{"enter", "go"}, {"→", "changes"}, {"tab", changed}, {"^e", "edit"}, {"^o", "open"}, {"^g", "git tool"}, {"^f", "fetch"}, {"^r", "rescan"}}
 		if m.env.Full {
-			keys = [][2]string{{"/", "commands"}, {"enter", "go"}, {"→", "changes"}, {"tab", changed}, {"^e", "edit"}, {"^o", "open"}, {"^g", "git tool"}, {"esc", "quit"}}
+			keys = [][2]string{{"/", "commands"}, {"enter", "go"}, {"→", "changes"}, {"tab", changed}, {"^e", "edit"}, {"^o", "open"}, {"^g", "git tool"}}
+		}
+		if h := m.escHint(); h != "" {
+			keys = append(keys, [2]string{"esc", h})
+		} else {
+			keys = append(keys, [2]string{"^c", "quit"})
 		}
 		if p, ok := m.selected(); ok && p.Kind == place.Group {
 			keys[indexOf(keys, "→")][1] = "open folder"
