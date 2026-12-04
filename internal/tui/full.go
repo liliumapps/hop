@@ -16,7 +16,7 @@ import (
 	"github.com/liliumapps/hop/internal/place"
 )
 
-// Full-screen mode: the list on the left, a preview of the selected place on
+// The list screen: the list on the left, a preview of the selected place on
 // the right (hidden on narrow terminals), mouse support, and as many rows as
 // fit.
 
@@ -86,6 +86,7 @@ func (m *model) breadcrumb() string {
 
 type preview struct {
 	commits []git.Commit
+	fetched time.Time
 	readme  string
 	loading bool
 	err     error
@@ -97,25 +98,17 @@ type previewMsg struct {
 }
 
 // limit is how many places the list keeps.
-func (m *model) limit() int {
-	if m.env.Full {
-		return fullCap
-	}
-	return maxRows
-}
+func (m *model) limit() int { return fullCap }
 
 // listRows is how many list rows are visible.
 func (m *model) listRows() int {
-	if m.env.Full {
-		if len(m.scopes) > 0 {
-			return max(1, m.height-3) // input line, workspace status, footer
-		}
-		return max(1, m.height-2) // input line and footer
+	if len(m.scopes) > 0 {
+		return max(1, m.height-3) // input line, workspace status, footer
 	}
-	return min(maxRows, max(1, m.height-2))
+	return max(1, m.height-2) // input line and footer
 }
 
-func (m *model) showPreview() bool { return m.env.Full && m.width >= previewMinW }
+func (m *model) showPreview() bool { return m.width >= previewMinW }
 
 func (m *model) listWidth() int {
 	if !m.showPreview() {
@@ -162,6 +155,7 @@ func (m *model) previewCmd() tea.Cmd {
 					scope = path
 				}
 				pv.commits, pv.err = git.Log(context.Background(), repo, previewCommits, scope)
+				pv.fetched = git.LastFetch(context.Background(), repo)
 			}
 			pv.readme = readmeSummary(path)
 			return previewMsg{path, pv}
@@ -494,7 +488,11 @@ func (m *model) dashBody(sc place.Place, w, h, end int) []string {
 		if sel {
 			cursor = seg{"▌ ", sAccent}
 		}
-		segs := []seg{cursor, kindSeg(p.Kind), {" " + fit(rel(p), nameW) + "  ", plain}}
+		label := rel(p)
+		if m.pinned(p.Path) {
+			label = "★ " + label
+		}
+		segs := []seg{cursor, kindSeg(p.Kind), {" " + fit(label, nameW) + "  ", plain}}
 		rs := m.states[place.RepoOf(p)]
 		switch {
 		case p.Kind == place.Group:

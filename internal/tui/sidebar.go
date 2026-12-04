@@ -110,7 +110,7 @@ func (m *model) openChanges(repo string) tea.Cmd {
 	m.repo = repo
 	m.repos = []string{repo}
 	m.buildRows()
-	return tea.Batch(tea.EnterAltScreen, tea.EnableMouseCellMotion, m.requestStatus(repo, true), m.requestGitInfo(repo), m.requestDiff())
+	return tea.Batch(m.requestStatus(repo, true), m.requestGitInfo(repo), m.requestDiff())
 }
 
 // rowKey identifies a row across rebuilds so the selection survives refreshes.

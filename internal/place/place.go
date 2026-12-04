@@ -275,3 +275,65 @@ func WriteFileAtomic(path string, data []byte) error {
 	}
 	return nil
 }
+
+// Pins are places the user keeps at the top of the list, in pin order.
+type Pins []string
+
+// LoadPins reads pins; a missing file is no pins.
+func LoadPins(path string) (Pins, error) {
+	var p Pins
+	err := readJSON(path, &p)
+	return p, err
+}
+
+// Save writes pins atomically.
+func (p Pins) Save(path string) error { return writeJSON(path, p) }
+
+// Set returns the pins as a lookup.
+func (p Pins) Set() map[string]bool {
+	m := make(map[string]bool, len(p))
+	for _, x := range p {
+		m[x] = true
+	}
+	return m
+}
+
+// Last is where the list was when hop closed, per starting folder.
+type Last struct {
+	Scopes   []string `json:"scopes,omitempty"`   // opened folders, outermost first
+	Selected string   `json:"selected,omitempty"` // selected place
+	Repo     string   `json:"repo,omitempty"`     // repo whose changes were open
+	At       int64    `json:"at"`
+}
+
+// Lasts maps a starting folder to where hop was.
+type Lasts map[string]Last
+
+// LoadLasts reads remembered views; a missing file is none.
+func LoadLasts(path string) (Lasts, error) {
+	l := Lasts{}
+	err := readJSON(path, &l)
+	if l == nil {
+		l = Lasts{}
+	}
+	return l, err
+}
+
+// Save writes the remembered views, keeping the 200 most recent.
+func (l Lasts) Save(path string) error {
+	if len(l) > 200 {
+		type kv struct {
+			k  string
+			at int64
+		}
+		var all []kv
+		for k, v := range l {
+			all = append(all, kv{k, v.At})
+		}
+		sort.Slice(all, func(i, j int) bool { return all[i].at > all[j].at })
+		for _, x := range all[200:] {
+			delete(l, x.k)
+		}
+	}
+	return writeJSON(path, l)
+}

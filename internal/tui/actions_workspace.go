@@ -1,0 +1,62 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/liliumapps/hop/internal/git"
+)
+
+// Workspace actions: work on every repo in the opened (or selected) folder.
+
+func init() {
+	hasRepos := func(c *actx) bool { return c.hasWS && len(c.m.wsRepos(c.ws.Path)) > 0 }
+	count := func(c *actx) int { return len(c.m.wsRepos(c.ws.Path)) }
+	register(
+		action{cat: "Workspace", on: onList, when: hasRepos,
+			suggest: func(c *actx) bool { return len(c.m.scopes) > 0 },
+			name:    func(c *actx) string { return "Changes across all repos in " + c.ws.Name },
+			run:     func(c *actx) tea.Cmd { return c.m.openMultiChanges(c.ws.Path, c.ws.Name) }},
+		action{cat: "Workspace", on: onList, when: hasRepos,
+			name: func(c *actx) string { return fmt.Sprintf("Fetch all %d repos", count(c)) },
+			run:  func(c *actx) tea.Cmd { return c.m.forAll(c.ws.Path, "Fetching", "fetched", false, git.Fetch) }},
+		action{cat: "Workspace", on: onList, when: hasRepos,
+			name: named("Pull all (fast-forward, skips repos with changes)…"),
+			confirm: func(c *actx) string {
+				return fmt.Sprintf("Pull every clean repo in %s (fast-forward only)?", c.ws.Name)
+			},
+			run: func(c *actx) tea.Cmd { return c.m.forAll(c.ws.Path, "Pulling", "pulled", true, git.Pull) }},
+		action{cat: "Workspace", on: onList, when: hasRepos,
+			name: named("Pull all with rebase (skips repos with changes)…"),
+			confirm: func(c *actx) string {
+				return fmt.Sprintf("Pull every clean repo in %s with rebase? Conflicts are aborted and reported.", c.ws.Name)
+			},
+			run: func(c *actx) tea.Cmd {
+				return c.m.forAll(c.ws.Path, "Pulling with rebase", "rebased", true, git.PullRebase)
+			}},
+		action{cat: "Workspace", on: onList, when: hasRepos, warn: true,
+			name: named("Switch all to branch…"),
+			run: func(c *actx) tea.Cmd {
+				dir, name := c.ws.Path, c.ws.Name
+				c.m.ask("Switch every clean repo in "+name+" that has this branch", "enter switch · esc cancel", "", func(m *model, b string) (tea.Model, tea.Cmd) {
+					return m, m.forAll(dir, "Switching to "+b+":", "switched to "+b, true, func(ctx context.Context, r string) error {
+						for _, have := range git.Branches(ctx, r) {
+							if have == b {
+								return git.Switch(ctx, r, b, false)
+							}
+						}
+						return errSkip
+					})
+				})
+				return nil
+			}},
+		action{cat: "Copy", on: onList, when: hasRepos, name: named("Copy repo list"),
+			run: func(c *actx) tea.Cmd { return c.m.copy(strings.Join(c.m.wsRepos(c.ws.Path), "\n")) }},
+		action{cat: "Open", on: onList, when: hasRepos,
+			name: func(c *actx) string { return "Open " + c.ws.Name + " in editor" },
+			run:  func(c *actx) tea.Cmd { return c.m.edit(c.ws.Path, "", 0) }},
+	)
+}

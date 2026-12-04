@@ -14,8 +14,10 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/liliumapps/hop/internal/config"
 	"github.com/liliumapps/hop/internal/git"
 	"github.com/liliumapps/hop/internal/place"
+	"github.com/liliumapps/hop/internal/plugins"
 )
 
 func gitRepo(t *testing.T) string {
@@ -52,7 +54,7 @@ func drive(m *model, cmd tea.Cmd) {
 			return
 		}
 		switch msg.(type) {
-		case spinTick, resultClear, blameTick:
+		case spinTick, resultClear, blameTick, refreshTick:
 			return // timers: not needed to reach the next state
 		}
 		_, cmd = m.Update(msg)
@@ -71,8 +73,8 @@ func TestListAndChanges(t *testing.T) {
 
 	view := ansi.Strip(m.View())
 	lines := strings.Split(view, "\n")
-	if len(lines) != maxRows+2 {
-		t.Errorf("list should be %d lines, got %d:\n%s", maxRows+2, len(lines), view)
+	if len(lines) != 40 {
+		t.Errorf("the list fills the screen: want 40 lines, got %d:\n%s", len(lines), view)
 	}
 	if !strings.Contains(lines[0], "›") {
 		t.Errorf("input should be the first line:\n%s", view)
@@ -123,7 +125,7 @@ func TestCapAndContext(t *testing.T) {
 	ix := place.NewIndex(ps, 1, nil)
 	here, _ := ix.Get("/near/here")
 	m := newModel(Env{Index: ix, Usage: place.Usage{"/far/r17": {Count: 2, Last: time.Now().Unix()}}, Current: &here})
-	if len(m.items) != maxRows || m.total != len(ps) {
+	if len(m.items) != len(ps) || m.total != len(ps) {
 		t.Fatalf("items %d total %d", len(m.items), m.total)
 	}
 	var got []string
@@ -156,7 +158,7 @@ func TestFullScreenPreview(t *testing.T) {
 		{Path: repo, Name: "demo", Kind: place.Repo},
 		{Path: "/nowhere/other", Name: "other", Kind: place.Repo},
 	}, 1, nil)
-	m := newModel(Env{Index: ix, Usage: place.Usage{repo: {Count: 1, Last: 1}}, Full: true})
+	m := newModel(Env{Index: ix, Usage: place.Usage{repo: {Count: 1, Last: 1}}})
 	_, cmd := m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
 	drive(m, cmd)
 	drive(m, m.previewCmd())
@@ -180,7 +182,7 @@ func TestFullScreenPreview(t *testing.T) {
 		t.Errorf("double-click should choose, got %q", m.result)
 	}
 	// Narrow terminals drop the preview.
-	m2 := newModel(Env{Index: ix, Usage: place.Usage{}, Full: true})
+	m2 := newModel(Env{Index: ix, Usage: place.Usage{}})
 	m2.Update(tea.WindowSizeMsg{Width: 80, Height: 20})
 	if strings.Contains(ansi.Strip(m2.View()), "│") {
 		t.Error("no preview divider expected at 80 columns")
@@ -190,7 +192,7 @@ func TestFullScreenPreview(t *testing.T) {
 func TestPalette(t *testing.T) {
 	repo := gitRepo(t)
 	ix := place.NewIndex([]place.Place{{Path: repo, Name: "demo", Kind: place.Repo}}, 1, nil)
-	m := newModel(Env{Index: ix, Usage: place.Usage{}, Full: true})
+	m := newModel(Env{Index: ix, Usage: place.Usage{}})
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
 	if !m.pal.open {
@@ -225,7 +227,7 @@ func TestPalette(t *testing.T) {
 		t.Errorf("stage all staged %d files, want 1", s)
 	}
 	// With a filter typed, / is part of the query.
-	m2 := newModel(Env{Index: ix, Usage: place.Usage{}, Full: true, Query: "src"})
+	m2 := newModel(Env{Index: ix, Usage: place.Usage{}, Query: "src"})
 	m2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
 	if m2.pal.open || m2.input.Value() != "src/" {
 		t.Errorf("/ should type into a non-empty filter: open=%v value=%q", m2.pal.open, m2.input.Value())
@@ -236,7 +238,7 @@ func TestNewFileTakesOverDiff(t *testing.T) {
 	repo := gitRepo(t)
 	os.WriteFile(filepath.Join(repo, "new.go"), []byte("package x\n\nfunc New() {}\n"), 0o644)
 	ix := place.NewIndex([]place.Place{{Path: repo, Name: "demo", Kind: place.Repo}}, 1, nil)
-	m := newModel(Env{Index: ix, Usage: place.Usage{}, Full: true, WideAt: 60})
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, WideAt: 60})
 	_, cmd := m.Update(tea.WindowSizeMsg{Width: 140, Height: 20})
 	drive(m, cmd)
 	drive(m, m.openChanges(repo))
@@ -252,7 +254,7 @@ func TestNewFileTakesOverDiff(t *testing.T) {
 func TestDiffCursor(t *testing.T) {
 	repo := gitRepo(t)
 	ix := place.NewIndex([]place.Place{{Path: repo, Name: "demo", Kind: place.Repo}}, 1, nil)
-	m := newModel(Env{Index: ix, Usage: place.Usage{}, Full: true, WideAt: 500})
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, WideAt: 500})
 	_, cmd := m.Update(tea.WindowSizeMsg{Width: 120, Height: 20})
 	drive(m, cmd)
 	drive(m, m.openChanges(repo))
@@ -290,7 +292,7 @@ func TestFolderScope(t *testing.T) {
 		{Path: "/w/lumen/Files", Name: "Files", Kind: place.Repo, Parent: "/w/lumen"},
 		{Path: "/w/kit", Name: "kit", Kind: place.Repo, Parent: "/w"},
 	}, 1, nil)
-	m := newModel(Env{Index: ix, Usage: place.Usage{}, Full: true, Query: "lumen"})
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, Query: "lumen"})
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 20})
 	if p, _ := m.selected(); p.Path != "/w/lumen" {
 		t.Fatalf("selected %q", p.Path)
@@ -335,7 +337,7 @@ func runPalette(t *testing.T, m *model, query string) {
 func TestGitSidebarAndCommands(t *testing.T) {
 	repo := gitRepo(t)
 	ix := place.NewIndex([]place.Place{{Path: repo, Name: "demo", Kind: place.Repo}}, 1, nil)
-	m := newModel(Env{Index: ix, Usage: place.Usage{}, Full: true, WideAt: 500})
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, WideAt: 500})
 	_, cmd := m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
 	drive(m, cmd)
 	drive(m, m.openChanges(repo))
@@ -354,7 +356,8 @@ func TestGitSidebarAndCommands(t *testing.T) {
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 
-	// Stage the hunk under the cursor, then commit through the prompt.
+	// Stage the hunk under the cursor (the diff has focus), then commit through the prompt.
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
 	runPalette(t, m, "stage hunk")
 	if s, _, _, _ := git.GetStatus(t.Context(), repo).Counts(); s != 1 {
 		t.Fatalf("hunk not staged: %d", s)
@@ -438,7 +441,7 @@ func TestWorkspaceDashboard(t *testing.T) {
 		{Path: b, Name: "Beta", Kind: place.Repo, Parent: filepath.Join(ws, "src")},
 		{Path: c, Name: "Gamma", Kind: place.Repo, Parent: filepath.Join(ws, "src")},
 	}, 1, nil)
-	m := newModel(Env{Index: ix, Usage: place.Usage{}, Full: true})
+	m := newModel(Env{Index: ix, Usage: place.Usage{}})
 	_, cmd := m.Update(tea.WindowSizeMsg{Width: 150, Height: 24})
 	drive(m, cmd)
 	for i, p := range m.items {
@@ -492,7 +495,7 @@ func TestStartScoped(t *testing.T) {
 		{Path: "/x/far", Name: "far", Kind: place.Repo},
 	}, 1, nil)
 	sc, _ := ix.Get("/w")
-	m := newModel(Env{Index: ix, Usage: place.Usage{}, Full: true, Scope: &sc})
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, Scope: &sc})
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 20})
 	for _, p := range m.items {
 		if !place.Within(p.Path, "/w") || p.Path == "/w" {
@@ -530,7 +533,7 @@ func TestJobsInStatusLine(t *testing.T) {
 	}
 	ix := place.NewIndex(append(repos, place.Place{Path: ws, Name: "WS", Kind: place.Group}), 1, nil)
 	sc, _ := ix.Get(ws)
-	m := newModel(Env{Index: ix, Usage: place.Usage{}, Full: true, Scope: &sc})
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, Scope: &sc})
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 20})
 
 	release := make(chan struct{})
@@ -558,7 +561,10 @@ func TestJobsInStatusLine(t *testing.T) {
 	}
 }
 
-func init() { resultFor = time.Millisecond }
+func init() {
+	resultFor = time.Millisecond
+	refreshEvery = time.Millisecond
+}
 
 func TestConfirmVisibleInList(t *testing.T) {
 	ws := t.TempDir()
@@ -570,7 +576,7 @@ func TestConfirmVisibleInList(t *testing.T) {
 		{Path: dir, Name: "A", Kind: place.Repo, Parent: ws},
 	}, 1, nil)
 	sc, _ := ix.Get(ws)
-	m := newModel(Env{Index: ix, Usage: place.Usage{}, Full: true, Scope: &sc})
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, Scope: &sc})
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 20})
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
 	typeText(m, "pull all")
@@ -597,7 +603,7 @@ func TestEscStepsBack(t *testing.T) {
 	}, 1, nil)
 	esc := tea.KeyMsg{Type: tea.KeyEsc}
 	for _, keepOpen := range []bool{false, true} {
-		m := newModel(Env{Index: ix, Usage: place.Usage{}, Full: true, KeepOpen: keepOpen})
+		m := newModel(Env{Index: ix, Usage: place.Usage{}, KeepOpen: keepOpen})
 		m.Update(tea.WindowSizeMsg{Width: 120, Height: 20})
 		for i, p := range m.items {
 			if p.Path == "/w/lumen" {
@@ -636,5 +642,325 @@ func TestEscStepsBack(t *testing.T) {
 				t.Error("ctrl+c must quit in keep-open mode")
 			}
 		}
+	}
+}
+
+func TestHunkKeysAndEditedCommit(t *testing.T) {
+	repo := gitRepo(t)
+	ix := place.NewIndex([]place.Place{{Path: repo, Name: "demo", Kind: place.Repo}}, 1, nil)
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, WideAt: 500})
+	_, cmd := m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+	drive(m, cmd)
+	drive(m, m.openChanges(repo))
+	m.Update(tea.KeyMsg{Type: tea.KeyTab}) // focus the diff
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
+	drive(m, cmd)
+	if s, mo, _, _ := git.GetStatus(t.Context(), repo).Counts(); s != 1 || mo != 0 {
+		t.Fatalf("s should stage the hunk: staged %d modified %d", s, mo)
+	}
+	// The commit message comes back from the editor with a body; comments dropped.
+	f := filepath.Join(t.TempDir(), "msg")
+	os.WriteFile(f, []byte("Title line\n\nBody line\n# a comment\n"), 0o644)
+	drive(m, m.finishEdited(editedMsg{repo: repo, file: f}))
+	out, _ := exec.Command("git", "-C", repo, "log", "-1", "--format=%B").Output()
+	if strings.TrimSpace(string(out)) != "Title line\n\nBody line" {
+		t.Errorf("commit message = %q", out)
+	}
+	if _, err := os.Stat(f); !os.IsNotExist(err) {
+		t.Error("the message file should be removed")
+	}
+}
+
+func TestStartupWarningAndRefresh(t *testing.T) {
+	repo := gitRepo(t)
+	ix := place.NewIndex([]place.Place{{Path: repo, Name: "demo", Kind: place.Repo}}, 1, nil)
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, Warn: "unknown setting in config.toml: keep_opn"})
+	_, sizeCmd := m.Update(tea.WindowSizeMsg{Width: 120, Height: 20})
+	initCmd := tea.Batch(sizeCmd, m.Init())
+	if !strings.Contains(ansi.Strip(m.View()), "unknown setting in config.toml: keep_opn") {
+		t.Errorf("warning not shown:\n%s", ansi.Strip(m.View()))
+	}
+	// A change made outside hop shows up on the next refresh.
+	drive(m, initCmd)
+	os.WriteFile(filepath.Join(repo, "new.txt"), []byte("x"), 0o644)
+	drive(m, m.refreshNow(true))
+	if rs := m.states[repo]; rs == nil || len(rs.st.Files) != 2 {
+		t.Errorf("refresh did not pick up the new file: %+v", rs)
+	}
+}
+
+func TestPinsCloneRestoreHelp(t *testing.T) {
+	ws := t.TempDir()
+	ix := place.NewIndex([]place.Place{
+		{Path: ws, Name: "WS", Kind: place.Group},
+		{Path: filepath.Join(ws, "near"), Name: "near", Kind: place.Repo, Parent: ws},
+		{Path: "/far/away", Name: "away", Kind: place.Repo},
+	}, 1, nil)
+	pins := filepath.Join(t.TempDir(), "pins.json")
+	sc, _ := ix.Get(ws)
+	_ = sc
+
+	// Pin a far place: it leads the list, with a star.
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, Cwd: ws, PinsPath: pins})
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 20})
+	away, _ := ix.Get("/far/away")
+	m.togglePin(away)
+	if m.items[0].Path != "/far/away" || !strings.Contains(ansi.Strip(m.View()), "★ away") {
+		t.Fatalf("pinned place should lead:\n%s", ansi.Strip(m.View()))
+	}
+	saved, _ := place.LoadPins(pins)
+	if len(saved) != 1 || saved[0] != "/far/away" {
+		t.Errorf("pins file = %v", saved)
+	}
+
+	// ? shows the keys for this screen; any key closes it.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
+	if v := ansi.Strip(m.View()); !strings.Contains(v, "Keys: list") || !strings.Contains(v, "open folder / repo changes") {
+		t.Errorf("help not shown:\n%s", v)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if m.helpOpen {
+		t.Error("a key should close the help")
+	}
+
+	// Clone a local repo into the selected folder; hop indexes it and goes there.
+	src := gitRepo(t)
+	for i, p := range m.items {
+		if p.Path == ws {
+			m.cur = i
+		}
+	}
+	m.clonePrompt()
+	if !m.prompt.active || !strings.Contains(m.prompt.title, "Clone into") {
+		t.Fatal("clone should ask for a URL")
+	}
+	typeText(m, src)
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drive(m, cmd)
+	dest := filepath.Join(ws, filepath.Base(src))
+	if m.result != dest || !discoverIsRepo(dest) {
+		t.Fatalf("clone result %q, repo exists %v", m.result, discoverIsRepo(dest))
+	}
+	if p, ok := m.ix.Get(dest); !ok || p.Parent != ws {
+		t.Errorf("clone not indexed under WS: %+v", p)
+	}
+
+	// Reopen where we were: the opened folder and the selection come back.
+	m2 := newModel(Env{Index: m.ix, Usage: place.Usage{}, Cwd: ws})
+	m2.Update(tea.WindowSizeMsg{Width: 140, Height: 20})
+	for i, p := range m2.items {
+		if p.Path == ws {
+			m2.cur = i
+		}
+	}
+	m2.Update(tea.KeyMsg{Type: tea.KeyRight})
+	for i, p := range m2.items {
+		if p.Path == dest {
+			m2.cur = i
+		}
+	}
+	last := m2.LastState()
+	if len(last.Scopes) != 1 || last.Scopes[0] != ws || last.Selected != dest {
+		t.Fatalf("last = %+v", last)
+	}
+	m3 := newModel(Env{Index: m.ix, Usage: place.Usage{}, Cwd: ws, Last: &last})
+	m3.Update(tea.WindowSizeMsg{Width: 140, Height: 20})
+	drive(m3, m3.restore(&last))
+	if s, ok := m3.scope(); !ok || s.Path != ws {
+		t.Errorf("scope not restored")
+	}
+	if p, _ := m3.selected(); p.Path != dest {
+		t.Errorf("selection not restored: %s", p.Path)
+	}
+}
+
+func discoverIsRepo(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, ".git"))
+	return err == nil
+}
+
+func TestDiscardAllCommandAsksFirst(t *testing.T) {
+	repo := gitRepo(t) // a.txt modified
+	os.WriteFile(filepath.Join(repo, "new.txt"), []byte("x"), 0o644)
+	ix := place.NewIndex([]place.Place{{Path: repo, Name: "demo", Kind: place.Repo}}, 1, nil)
+	m := newModel(Env{Index: ix, Usage: place.Usage{}})
+	_, cmd := m.Update(tea.WindowSizeMsg{Width: 160, Height: 30})
+	drive(m, cmd)
+	drive(m, m.openChanges(repo))
+	runPalette(t, m, "discard all unstaged changes and")
+	if !m.prompt.confirm || !strings.Contains(m.prompt.title, "1 file") || !strings.Contains(m.prompt.title, "delete 1 untracked") {
+		t.Fatalf("question = %q", m.prompt.title)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+	if len(git.GetStatus(t.Context(), repo).Files) != 2 {
+		t.Fatal("cancel must change nothing")
+	}
+	runPalette(t, m, "discard all unstaged changes and")
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	drive(m, cmd)
+	if n := len(git.GetStatus(t.Context(), repo).Files); n != 0 {
+		t.Errorf("after discarding, %d changes left", n)
+	}
+}
+
+func TestRegistryEntriesAreComplete(t *testing.T) {
+	for i, a := range registry {
+		if a.cat == "" || a.name == nil || a.run == nil || a.on == 0 {
+			t.Errorf("action %d (%s) is missing cat, name, run, or screen", i, a.cat)
+		}
+	}
+}
+
+func TestCustomCommands(t *testing.T) {
+	repo := gitRepo(t)
+	ws := filepath.Dir(repo)
+	out := filepath.Join(t.TempDir(), "seen")
+	ix := place.NewIndex([]place.Place{
+		{Path: ws, Name: "WS", Kind: place.Group},
+		{Path: repo, Name: "demo", Kind: place.Repo, Parent: ws},
+	}, 1, nil)
+	cmds := []config.Command{
+		{Name: "Show branch", Category: "Branch", Run: `echo "on $HOP_BRANCH in $(basename "$HOP_REPO")"`},
+		{Name: "Tag everything", Where: "each", Run: `echo "$HOP_REPO" >> ` + out},
+		{Name: "Dangerous thing", Run: "true", Confirm: "Really do the dangerous thing?"},
+	}
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, Commands: cmds})
+	_, cmd := m.Update(tea.WindowSizeMsg{Width: 140, Height: 24})
+	drive(m, cmd)
+	for i, p := range m.items {
+		if p.Path == repo {
+			m.cur = i
+		}
+	}
+	drive(m, m.badgeCmds())
+
+	// Listed under its category and found by it.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	typeText(m, "branch show")
+	if len(m.pal.shown) == 0 || m.pal.shown[0].name != "Show branch" || m.pal.shown[0].cat != "Branch" {
+		t.Fatalf("custom command not found: %+v", m.pal.shown)
+	}
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drive(m, cmd)
+	if m.resultText != "on main in "+filepath.Base(repo) {
+		t.Errorf("status line = %q", m.resultText)
+	}
+
+	// A confirm question comes first.
+	runPalette(t, m, "dangerous")
+	if !m.prompt.confirm || m.prompt.title != "Really do the dangerous thing?" {
+		t.Errorf("confirm = %+v", m.prompt)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+
+	// "each" runs in every repo of the selected folder.
+	for i, p := range m.items {
+		if p.Path == ws {
+			m.cur = i
+		}
+	}
+	runPalette(t, m, "tag everything")
+	if b, _ := os.ReadFile(out); strings.TrimSpace(string(b)) != repo {
+		t.Errorf("each ran in %q", b)
+	}
+}
+
+func TestKeysAndPaletteShareOnePipeline(t *testing.T) {
+	repo := gitRepo(t)
+	ix := place.NewIndex([]place.Place{{Path: repo, Name: "demo", Kind: place.Repo}}, 1, nil)
+	cmds := []config.Command{{Name: "Shout", Key: "^t", Run: "echo shouted"}}
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, Commands: cmds})
+	_, cmd := m.Update(tea.WindowSizeMsg{Width: 140, Height: 24})
+	drive(m, cmd)
+	drive(m, m.badgeCmds())
+
+	// A custom command's key runs it in the list, like the palette would.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
+	drive(m, cmd)
+	if m.resultText != "shouted" {
+		t.Errorf("^t result = %q", m.resultText)
+	}
+	// Letters still type into the filter in the list.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	if m.input.Value() != "y" {
+		t.Errorf("filter = %q", m.input.Value())
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	// In the changes view, a built-in key (space) and the palette entry run the same action.
+	drive(m, m.openChanges(repo))
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}})
+	drive(m, cmd)
+	if s, _, _, _ := git.GetStatus(t.Context(), repo).Counts(); s != 1 {
+		t.Fatalf("space should stage: %d", s)
+	}
+	runPalette(t, m, "unstage file")
+	if s, _, _, _ := git.GetStatus(t.Context(), repo).Counts(); s != 0 {
+		t.Errorf("palette unstage: %d staged", s)
+	}
+	// Keys run only where they apply: u on an unstaged file does nothing.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("u")})
+	drive(m, cmd)
+	if s, _, _, _ := git.GetStatus(t.Context(), repo).Counts(); s != 0 {
+		t.Errorf("u must not stage: %d", s)
+	}
+}
+
+func TestJSCommandThroughTUI(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	repo := gitRepo(t)
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "greet.mjs"), []byte(`export default (hop) => {
+  hop.command({ name: "Greet", category: "Fun", key: "^y", async run(ctx) {
+    const who = await hop.ask("Who?", { initial: "" });
+    if (!who) return;
+    const how = await hop.pick("How?", ["warmly", { label: "loudly", value: "LOUDLY" }]);
+    await hop.notify("hello " + who + " " + how + " on " + ctx.branch);
+  }});
+};`), 0o644)
+	state := t.TempDir()
+	ix := place.NewIndex([]place.Place{{Path: repo, Name: "demo", Kind: place.Repo}}, 1, nil)
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, StartJS: func() (*plugins.Host, error) {
+		return plugins.Start(node, dir, state, filepath.Join(state, "log"))
+	}})
+	_, cmd := m.Update(tea.WindowSizeMsg{Width: 140, Height: 24})
+	drive(m, cmd)
+	drive(m, m.badgeCmds())
+	msg := m.startJS()()
+	_, cmd = m.Update(msg)
+	t.Cleanup(func() { m.js.Close() })
+	if m.js == nil {
+		t.Fatalf("node did not start: %+v", msg)
+	}
+	listen := cmd // waits for calls from Node
+
+	// The key runs it (the same pipeline as the palette).
+	_, runCmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlY})
+	done := make(chan tea.Msg, 1)
+	go func() { done <- runCmd().(tea.BatchMsg)[1]() }() // the run itself
+	step := func() {
+		_, next := m.Update(listen())
+		listen = next
+	}
+	step() // ask
+	if !m.prompt.active || m.prompt.title != "Who?" {
+		t.Fatalf("ask not shown: %+v", m.prompt)
+	}
+	typeText(m, "hop")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	step() // pick
+	if !m.pal.open || len(m.pal.shown) != 2 {
+		t.Fatalf("pick not shown")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	step() // notify
+	m.Update(<-done)
+	if m.resultText != "hello hop LOUDLY on main" {
+		t.Errorf("result = %q", m.resultText)
 	}
 }

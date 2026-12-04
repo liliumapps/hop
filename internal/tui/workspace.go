@@ -265,50 +265,6 @@ func (m *model) wsStatusLine() string {
 	return joinEnds(left, right, m.width)
 }
 
-// workspaceCommands are the folder-wide commands.
-func (m *model) workspaceCommands() []command {
-	p, ok := m.wsDir()
-	if !ok {
-		return nil
-	}
-	dir, name := p.Path, p.Name
-	repos := m.wsRepos(dir)
-	if len(repos) == 0 {
-		return nil
-	}
-	return []command{
-		{cat: "Workspace", name: fmt.Sprintf("Changes across all repos in %s", name), suggest: len(m.scopes) > 0, run: func(m *model) (tea.Model, tea.Cmd) {
-			return m, m.openMultiChanges(dir, name)
-		}},
-		{cat: "Workspace", name: fmt.Sprintf("Fetch all %d repos", len(repos)), run: func(m *model) (tea.Model, tea.Cmd) {
-			return m, m.forAll(dir, "Fetching", "fetched", false, git.Fetch)
-		}},
-		{cat: "Workspace", name: "Pull all (fast-forward, skips repos with changes)…", warn: true,
-			run: guarded(fmt.Sprintf("Pull every clean repo in %s (fast-forward only)?", name), func(m *model) (tea.Model, tea.Cmd) {
-				return m, m.forAll(dir, "Pulling", "pulled", true, git.Pull)
-			})},
-		{cat: "Workspace", name: "Pull all with rebase (skips repos with changes)…", warn: true,
-			run: guarded(fmt.Sprintf("Pull every clean repo in %s with rebase? Conflicts are aborted and reported.", name), func(m *model) (tea.Model, tea.Cmd) {
-				return m, m.forAll(dir, "Pulling with rebase", "rebased", true, git.PullRebase)
-			})},
-		{cat: "Workspace", name: "Switch all to branch…", warn: true, run: func(m *model) (tea.Model, tea.Cmd) {
-			m.ask("Switch every clean repo in "+name+" that has this branch", "enter switch · esc cancel", "", func(m *model, b string) (tea.Model, tea.Cmd) {
-				return m, m.forAll(dir, "Switching to "+b+":", "switched to "+b, true, func(ctx context.Context, r string) error {
-					for _, have := range git.Branches(ctx, r) {
-						if have == b {
-							return git.Switch(ctx, r, b, false)
-						}
-					}
-					return errSkip
-				})
-			})
-			return m, nil
-		}},
-		{cat: "Copy", name: "Copy repo list", run: func(m *model) (tea.Model, tea.Cmd) { return m, m.copy(strings.Join(repos, "\n")) }},
-		{cat: "Open", name: "Open " + name + " in editor", run: func(m *model) (tea.Model, tea.Cmd) { return m, m.edit(dir, "", 0) }},
-	}
-}
-
 // forAll runs fn on every repo in dir in parallel. Progress shows in the
 // status line as each repo finishes. cleanOnly skips repos with changes.
 func (m *model) forAll(dir, doing, done string, cleanOnly bool, fn func(ctx context.Context, repo string) error) tea.Cmd {
@@ -393,7 +349,7 @@ func (m *model) openMultiChanges(dir, name string) tea.Cmd {
 	m.rows = nil
 	m.repo, m.repos, m.multiRoot = dirty[0], dirty, name
 	m.buildRows()
-	cmds := []tea.Cmd{tea.EnterAltScreen, tea.EnableMouseCellMotion}
+	var cmds []tea.Cmd
 	for _, r := range dirty {
 		cmds = append(cmds, m.requestStatus(r, true))
 	}

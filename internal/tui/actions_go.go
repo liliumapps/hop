@@ -1,0 +1,115 @@
+package tui
+
+import (
+	"path/filepath"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/liliumapps/hop/internal/place"
+)
+
+// Navigation, opening, copying, and hop itself.
+
+// call runs a model method that returns (model, cmd) and keeps the cmd.
+func call(m *model, f func(m *model) (tea.Model, tea.Cmd)) tea.Cmd {
+	_, cmd := f(m)
+	return cmd
+}
+
+func init() {
+	hasPlace := func(c *actx) bool { return c.hasPlace }
+	register(
+		// Go
+		action{cat: "Go", key: "enter", on: onList, when: hasPlace, suggest: hasPlace,
+			name: func(c *actx) string { return "Go to " + c.place.Name },
+			run:  func(c *actx) tea.Cmd { _, cmd := c.m.choose(c.place.Path); return cmd }},
+		action{cat: "Go", key: "→", on: onList, suggest: hasPlace,
+			when: func(c *actx) bool { return c.hasPlace && c.place.Kind == place.Group },
+			name: func(c *actx) string { return "Open folder " + c.place.Name },
+			run:  func(c *actx) tea.Cmd { return c.m.openSelected() }},
+		action{cat: "Review", key: "→", on: onList, suggest: hasPlace,
+			when: func(c *actx) bool { return c.hasPlace && c.repo != "" },
+			name: named("Show changes"),
+			run:  func(c *actx) tea.Cmd { return c.m.openSelected() }},
+		action{cat: "Go", key: "←", on: onList,
+			when: func(c *actx) bool { return c.m.canLeaveScope() },
+			name: func(c *actx) string { return "Back out of " + c.m.scopes[len(c.m.scopes)-1].place.Name },
+			run: func(c *actx) tea.Cmd {
+				c.m.leaveScope()
+				return tea.Batch(c.m.badgeCmds(), c.m.previewCmd())
+			}},
+		action{cat: "Go", on: onList, when: hasPlace,
+			name: func(c *actx) string {
+				if c.m.pinned(c.place.Path) {
+					return "Unpin " + c.place.Name
+				}
+				return "Pin " + c.place.Name + " to the top"
+			},
+			run: func(c *actx) tea.Cmd {
+				_, cmd := c.m.togglePin(c.place)
+				return cmd
+			}},
+		action{cat: "Go", on: onList,
+			name: func(c *actx) string { return "Clone repo into " + filepath.Base(c.m.cloneDir()) + "…" },
+			run:  func(c *actx) tea.Cmd { return call(c.m, (*model).clonePrompt) }},
+		action{cat: "Go", key: "tab", on: onList,
+			name: func(c *actx) string {
+				if c.m.dirtyOnly {
+					return "Show all places"
+				}
+				return "Show only repos with changes"
+			},
+			run: func(c *actx) tea.Cmd { c.m.toggleDirty(); return nil }},
+		action{cat: "Go", key: "esc", on: onList,
+			when: func(c *actx) bool { return c.m.input.Value() != "" },
+			name: named("Clear filter"), run: func(c *actx) tea.Cmd { return call(c.m, (*model).back) }},
+		action{cat: "Go", key: "enter", on: onChanges, name: named("Go to repo"),
+			run: func(c *actx) tea.Cmd { _, cmd := c.m.choose(c.repo); return cmd }},
+		action{cat: "Go", key: "esc", on: onChanges, name: named("Back to list"),
+			run: func(c *actx) tea.Cmd { return call(c.m, (*model).leaveChanges) }},
+
+		// Open
+		action{cat: "Open", key: "^e", on: onList, when: hasPlace, name: named("Open in editor"),
+			run: func(c *actx) tea.Cmd { return c.m.edit(c.place.Path, "", 0) }},
+		action{cat: "Open", key: "^o", on: onList, when: hasPlace, name: named("Open folder in file manager"),
+			run: func(c *actx) tea.Cmd { return c.m.open(c.place.Path) }},
+		action{cat: "Open", key: "^g", on: onList, when: hasRepo, name: named("Open git tool"),
+			run: func(c *actx) tea.Cmd { return c.m.handoff(c.repo) }},
+		action{cat: "Open", key: "o", on: onChanges, name: named("Open repo folder"),
+			run: func(c *actx) tea.Cmd { return c.m.open(c.repo) }},
+		action{cat: "Open", key: "g", on: onChanges, name: named("Open git tool"),
+			run: func(c *actx) tea.Cmd { return c.m.handoff(c.repo) }},
+		action{cat: "Open", when: hasRepo,
+			name: func(c *actx) string {
+				if c.screen == onChanges {
+					return "Open repo on remote"
+				}
+				return "Open on remote"
+			},
+			run: func(c *actx) tea.Cmd { return call(c.m, c.m.openRemote(c.repo, "", 0)) }},
+		action{cat: "Open", name: named("Open terminal here"),
+			when: func(c *actx) bool { return c.hasPlace || c.screen == onChanges },
+			run: func(c *actx) tea.Cmd {
+				if c.screen == onChanges {
+					return c.m.terminal(c.repo)
+				}
+				return c.m.terminal(c.place.Path)
+			}},
+
+		// Copy
+		action{cat: "Copy", on: onList, when: hasPlace, name: named("Copy path"),
+			run: func(c *actx) tea.Cmd { return c.m.copy(c.place.Path) }},
+
+		// hop
+		action{cat: "hop", key: "?", name: named("Keys for this screen"),
+			run: func(c *actx) tea.Cmd { c.m.helpOpen = true; return nil }},
+		action{cat: "hop", key: "^r", name: named("Rescan for repos"), run: func(c *actx) tea.Cmd { return c.m.rescan() }},
+		action{cat: "hop", key: "r", on: onChanges, name: named("Refresh"), run: func(c *actx) tea.Cmd { return c.m.refreshRepo(c.repo) }},
+		action{cat: "hop", name: named("Reload commands"),
+			when: func(c *actx) bool { return c.m.env.StartJS != nil },
+			run:  func(c *actx) tea.Cmd { return c.m.reloadJS() }},
+		action{cat: "hop", name: named("Edit hop settings"), run: func(c *actx) tea.Cmd { return call(c.m, (*model).editConfig) }},
+		action{cat: "hop", name: named("Quit"),
+			run: func(c *actx) tea.Cmd { return call(c.m, (*model).quit) }},
+	)
+}

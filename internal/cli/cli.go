@@ -19,6 +19,7 @@ import (
 	"github.com/liliumapps/hop/internal/config"
 	"github.com/liliumapps/hop/internal/discover"
 	"github.com/liliumapps/hop/internal/place"
+	"github.com/liliumapps/hop/internal/plugins"
 	"github.com/liliumapps/hop/internal/rank"
 	"github.com/liliumapps/hop/internal/session"
 	"github.com/liliumapps/hop/internal/shell"
@@ -30,20 +31,24 @@ var version = "dev"
 // The cached index is refreshed in the background once it is this old.
 const staleAfter = 6 * time.Hour
 
-const usageText = `hop - jump between git repos
+const usageText = `hop - jump between git repos and review their changes
 
-  hop              recent places and projects, with git status and diffs
+  hop              the list: nearby places first, then history, then the rest
   hop <words>      jump to the best match (opens the list when nothing matches)
-  hop -  /  hop +  back / forward in this shell
   hop .            the list scoped to this folder (hop -s <dir> for another)
+  hop -w           scoped to the nearest workspace root (root_markers), else global
+  hop -  /  hop +  back / forward in this shell
+
+In the list: type to filter, enter goes there, → opens a folder or a repo's
+changes, / lists every command, esc steps back.
 
 Setup (once): add to ~/.zshrc    eval "$(hop init zsh)"
               or ~/.bashrc        eval "$(hop init bash)"
               or config.fish      hop init fish | source
+Add --key '^G' to bind a key to hop -w. "hop init js" sets up JavaScript commands.
 
-hop finds repos in common code folders (~/code, ~/src, ~/projects, ...) and
-learns the folder of every repo you cd into. Optional settings live in
-~/.config/hop/config.toml.
+Settings: ~/.config/hop/config.toml (/ then "Edit hop settings" creates a
+documented one).
 `
 
 // Main runs hop and returns its exit code.
@@ -81,6 +86,16 @@ func run(args []string) error {
 			dir, rest = rest[0], rest[1:]
 		}
 		return interactiveIn(dir, strings.Join(rest, " "))
+	case "-w", "--workspace":
+		// Scoped to the nearest folder with a root marker, else global.
+		cfg, err := config.Load()
+		if err != nil {
+			return err
+		}
+		if root := config.FindRoot(cwd(), cfg.RootMarkers); root != "" {
+			return interactiveIn(root, strings.Join(args[1:], " "))
+		}
+		return interactive(strings.Join(args[1:], " "))
 	case "-v", "--version", "version":
 		fmt.Println("hop", version)
 		return nil
@@ -123,6 +138,8 @@ type state struct {
 
 func indexPath() string { return filepath.Join(config.DataDir(), "index.json") }
 func usagePath() string { return filepath.Join(config.DataDir(), "usage.json") }
+func pinsPath() string  { return filepath.Join(config.DataDir(), "pins.json") }
+func lastPath() string  { return filepath.Join(config.StateDir(), "last.json") }
 
 func load() (*state, error) {
 	cfg, err := config.Load()
@@ -300,8 +317,9 @@ func runList(query, scope string) error {
 		WideAt:     s.cfg.WideAt,
 		AutoRescan: s.ix.Scanned == 0 || s.stale(),
 		Query:      query,
-		Full:       s.cfg.Screen != "inline",
 		KeepOpen:   s.cfg.KeepOpen,
+		AutoFetch:  s.cfg.AutoFetchEvery(),
+		Commands:   s.cfg.Commands,
 		Cwd:        s.cwd,
 		Links:      s.cfg.Links(),
 		Rescan: func() *place.Index {
@@ -312,12 +330,43 @@ func runList(query, scope string) error {
 	if cur, ok := s.current(); ok {
 		env.Current = &cur
 	}
+	if len(s.cfg.Unknown) > 0 {
+		env.Warn = "unknown setting in config.toml: " + strings.Join(s.cfg.Unknown, ", ")
+	}
 	if scope != "" {
 		p, ok := s.ix.Get(scope)
 		if !ok {
 			p = place.Place{Path: scope, Name: filepath.Base(scope), Kind: place.Group}
 		}
 		env.Scope = &p
+	}
+	if dir := config.CommandsDir(); plugins.HasScripts(dir) {
+		nodeSetting := s.cfg.Node
+		env.StartJS = func() (*plugins.Host, error) {
+			node, err := plugins.FindNode(nodeSetting)
+			if err != nil {
+				return nil, err
+			}
+			return plugins.Start(node, dir, config.StateDir(), filepath.Join(config.StateDir(), "commands.log"))
+		}
+	}
+	env.Pins, _ = place.LoadPins(pinsPath())
+	env.PinsPath = pinsPath()
+	env.SaveIndex = func(ix *place.Index) { _ = ix.Save(indexPath()) }
+	if roots := s.cfg.AllRoots(s.ix.LearnedRoots); len(roots) > 0 {
+		env.CloneRoot = roots[0].Path
+	}
+	// Reopen where the list was last time hop started from this place.
+	startKey := scope
+	if startKey == "" {
+		startKey = s.cwd
+		if env.Current != nil {
+			startKey = env.Current.Path
+		}
+	}
+	lasts, _ := place.LoadLasts(lastPath())
+	if l, ok := lasts[startKey]; ok && query == "" {
+		env.Last = &l
 	}
 
 	var opts []tea.ProgramOption
@@ -329,9 +378,15 @@ func runList(query, scope string) error {
 		defer tty.Close()
 		opts = append(opts, tea.WithInput(tty), tea.WithOutput(tty))
 	}
-	dir, err := tui.Run(env, opts...)
-	if err != nil || dir == "" {
+	dir, last, err := tui.Run(env, opts...)
+	if err != nil {
 		return err
+	}
+	last.At = time.Now().Unix()
+	lasts[startKey] = last
+	_ = lasts.Save(lastPath())
+	if dir == "" {
+		return nil
 	}
 	return emit(dir)
 }
@@ -400,7 +455,11 @@ func record(args []string) error {
 			ix.Upsert(a)
 		}
 		learnedNew := false
-		if lr := config.LearnedRoot(added[0].Path); lr != "" && !containsRoot(ix.LearnedRoots, lr) {
+		levels := config.DefaultLearnLevels
+		if cfg, err := config.Load(); err == nil {
+			levels = cfg.LearnLevels
+		}
+		if lr := config.LearnedRoot(added[0].Path, levels); lr != "" && !containsRoot(ix.LearnedRoots, lr) {
 			ix.LearnedRoots = append(ix.LearnedRoots, lr)
 			learnedNew = true
 		}
@@ -512,6 +571,19 @@ func reindex() error {
 }
 
 func initShell(args []string) error {
+	if len(args) > 0 && args[0] == "js" {
+		wrote, err := plugins.WriteTypes(config.CommandsDir())
+		for _, p := range wrote {
+			fmt.Println("wrote", p)
+		}
+		if err == nil && len(wrote) == 0 {
+			fmt.Println("up to date:", config.CommandsDir())
+		}
+		if err == nil {
+			fmt.Println("Add .mjs files there (see _example.mjs), then use \"Reload commands\" in hop's /.")
+		}
+		return err
+	}
 	if len(args) == 0 {
 		return fmt.Errorf("usage: hop init <%s> [--cmd name] [--key seq]", strings.Join(shell.Shells, "|"))
 	}

@@ -1,0 +1,75 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func mkRepo(t *testing.T, parts ...string) string {
+	t.Helper()
+	d := filepath.Join(parts...)
+	if err := os.MkdirAll(filepath.Join(d, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func TestLearnedRoot(t *testing.T) {
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	t.Setenv("HOME", home)
+	// ~/work/product/app with a sibling product: climb to ~/work.
+	app := mkRepo(t, home, "work", "product", "app")
+	mkRepo(t, home, "work", "other", "svc")
+	if got := LearnedRoot(app, 2); got != filepath.Join(home, "work") {
+		t.Errorf("sibling products: %s", got)
+	}
+	if got := LearnedRoot(app, 1); got != filepath.Join(home, "work", "product") {
+		t.Errorf("one level: %s", got)
+	}
+	// ~/Documents/Studio/kit, where ~/Documents holds nothing else: stay in Studio.
+	kit := mkRepo(t, home, "Documents", "Studio", "kit")
+	os.MkdirAll(filepath.Join(home, "Documents", "Taxes", "2026"), 0o755)
+	if got := LearnedRoot(kit, 2); got != filepath.Join(home, "Documents", "Studio") {
+		t.Errorf("lone folder must not learn ~/Documents: %s", got)
+	}
+	// Never home or outside it.
+	if got := LearnedRoot(mkRepo(t, home, "solo"), 3); got != "" {
+		t.Errorf("repo in home: %q", got)
+	}
+}
+
+func TestLoadUnknownAndDefaults(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	os.MkdirAll(filepath.Join(dir, "hop"), 0o755)
+	os.WriteFile(filepath.Join(dir, "hop", "config.toml"), []byte("keep_opn = true\nauto_fetch = \"30m\"\nroot_markers = [\".workspace-root\"]\n"), 0o644)
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Unknown) != 1 || c.Unknown[0] != "keep_opn" {
+		t.Errorf("unknown = %v", c.Unknown)
+	}
+	if c.LearnLevels != DefaultLearnLevels || c.AutoFetchEvery().Minutes() != 30 || len(c.RootMarkers) != 1 {
+		t.Errorf("config = %+v", c)
+	}
+	// The template documents every setting and loads cleanly.
+	os.WriteFile(filepath.Join(dir, "hop", "config.toml"), []byte(Template), 0o644)
+	if c, err := Load(); err != nil || len(c.Unknown) != 0 {
+		t.Errorf("template: %v %v", err, c.Unknown)
+	}
+}
+
+func TestFindRoot(t *testing.T) {
+	ws := t.TempDir()
+	os.WriteFile(filepath.Join(ws, ".workspace-root"), nil, 0o644)
+	deep := filepath.Join(ws, "src", "pkg", "lib")
+	os.MkdirAll(deep, 0o755)
+	if got := FindRoot(deep, []string{".workspace-root"}); got != ws {
+		t.Errorf("root = %q", got)
+	}
+	if got := FindRoot(deep, nil); got != "" {
+		t.Errorf("no markers: %q", got)
+	}
+}

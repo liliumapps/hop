@@ -211,10 +211,7 @@ func (m *model) setDiff(r diffMsg) {
 func (m *model) leaveChanges() (tea.Model, tea.Cmd) {
 	m.repo, m.repos, m.focusDiff = "", nil, false
 	m.rebuild()
-	if m.env.Full {
-		return m, tea.Batch(m.badgeCmds(), m.previewCmd())
-	}
-	return m, tea.Batch(tea.ExitAltScreen, tea.DisableMouse, m.badgeCmds())
+	return m, tea.Batch(m.badgeCmds(), m.previewCmd())
 }
 
 // refreshRepo reloads status and history after a change to repo.
@@ -269,14 +266,6 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, blame
 		}
 		return m, m.selectFile(1)
-	case "[":
-		return m, m.selectFile(-1)
-	case "]":
-		return m, m.selectFile(1)
-	case "{":
-		return m, m.jumpSection(-1)
-	case "}":
-		return m, m.jumpSection(1)
 	case "J", "ctrl+d", "pgdown":
 		m.scrollTo(m.dscroll + half)
 		m.moveCursor(m.dcur + half)
@@ -287,50 +276,35 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.moveCursor(0)
 	case "end":
 		m.moveCursor(m.diffLen())
-	case "n":
-		m.jumpHunk(1)
-	case "N", "p":
-		m.jumpHunk(-1)
-	case "y":
-		return m, m.copyLine(false)
-	case "Y":
-		return m, m.copyLine(true)
-	case "v":
-		m.layout = (m.layout + 1) % 3
-		m.relayout()
-		m.flash = "layout: " + layoutNames[m.layout]
-	case "c":
-		return m, m.toggleWholeFile()
-	case "b":
-		return m, m.toggleSidebar()
-	case " ", "s", "u":
-		r, ok := m.currentRow()
-		if !ok || !r.isFile() {
-			return m, nil
-		}
-		dir, f := r.repo, r.file
-		wantStage := key == "s" || (key == " " && r.sec != secStaged)
-		switch {
-		case wantStage && r.sec != secStaged:
-			return m, m.op(dir, "staged "+filepath.Base(f.Path), func(ctx context.Context) error { return git.Stage(ctx, dir, f.Path) })
-		case !wantStage && r.sec == secStaged:
-			return m, m.op(dir, "unstaged "+filepath.Base(f.Path), func(ctx context.Context) error { return git.Unstage(ctx, dir, f) })
-		}
-	case "e":
-		if p := m.cursorPath(); p != "" {
-			return m, m.edit(m.rowRepo(), p, m.editLine())
-		}
-		return m, m.edit(m.rowRepo(), "", 0)
-	case "o":
-		return m, m.open(m.rowRepo())
-	case "g":
-		return m, m.handoff(m.rowRepo())
-	case "f":
-		return m, m.fetch(m.rowRepo())
-	case "r":
-		return m, m.refreshRepo(m.rowRepo())
 	}
 	return m, blame
+}
+
+func (m *model) cycleLayout() {
+	m.layout = (m.layout + 1) % 3
+	m.relayout()
+	m.flash = "layout: " + layoutNames[m.layout]
+}
+
+// toggleStage stages or unstages the selected file.
+func (m *model) toggleStage(stage bool) tea.Cmd {
+	r, ok := m.currentRow()
+	if !ok || !r.isFile() || stage == (r.sec == secStaged) {
+		return nil
+	}
+	dir, f := r.repo, r.file
+	if stage {
+		return m.op(dir, "staged "+filepath.Base(f.Path), func(ctx context.Context) error { return git.Stage(ctx, dir, f.Path) })
+	}
+	return m.op(dir, "unstaged "+filepath.Base(f.Path), func(ctx context.Context) error { return git.Unstage(ctx, dir, f) })
+}
+
+// editHere opens the editor at the cursor's file and line, or the repo.
+func (m *model) editHere() tea.Cmd {
+	if p := m.cursorPath(); p != "" {
+		return m.edit(m.rowRepo(), p, m.editLine())
+	}
+	return m.edit(m.rowRepo(), "", 0)
 }
 
 func (m *model) toggleWholeFile() tea.Cmd {

@@ -181,3 +181,77 @@ func TestPullRebase(t *testing.T) {
 		t.Errorf("work tree changed after abort: %q", got)
 	}
 }
+
+func TestRepoName(t *testing.T) {
+	for in, want := range map[string]string{
+		"git@github.com:liliumapps/hop.git":  "hop",
+		"https://github.com/liliumapps/hop":  "hop",
+		"https://github.com/liliumapps/hop/": "hop",
+		"ssh://host/team/api-server.git":     "api-server",
+		"/local/path/repo":                   "repo",
+		"..":                                 "",
+	} {
+		if got := RepoName(in); got != want {
+			t.Errorf("RepoName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestDiscardUnstaged(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	g := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.email=t@t", "-c", "user.name=t"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	w := func(name, body string) {
+		os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755)
+		os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644)
+	}
+	read := func(name string) string { b, _ := os.ReadFile(filepath.Join(dir, name)); return string(b) }
+	g("init", "-q", "-b", "main")
+	w("a.txt", "a\n")
+	w("b.txt", "b\n")
+	w(".gitignore", "*.log\n")
+	g("add", ".")
+	g("commit", "-qm", "init")
+
+	w("a.txt", "staged\n")
+	g("add", "a.txt")
+	w("a.txt", "staged then edited\n") // unstaged on top of staged
+	w("b.txt", "edited\n")             // unstaged only
+	w("sub/new.txt", "new\n")          // untracked
+	w("debug.log", "keep\n")           // ignored
+	ctx := context.Background()
+
+	if err := DiscardUnstaged(ctx, dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if read("a.txt") != "staged\n" || read("b.txt") != "b\n" {
+		t.Errorf("tracked files: a=%q b=%q", read("a.txt"), read("b.txt"))
+	}
+	if read("sub/new.txt") != "new\n" {
+		t.Error("untracked file should stay")
+	}
+	if s, _, _, _ := GetStatus(ctx, dir).Counts(); s != 1 {
+		t.Errorf("staged change should stay, staged = %d", s)
+	}
+
+	if err := DiscardUnstaged(ctx, dir, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "sub")); !os.IsNotExist(err) {
+		t.Error("untracked folder should be deleted")
+	}
+	if read("debug.log") != "keep\n" {
+		t.Error("ignored file must be kept")
+	}
+	if read("a.txt") != "staged\n" {
+		t.Error("staged content must stay")
+	}
+}

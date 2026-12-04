@@ -1,6 +1,6 @@
 BINARY  := hop
 PREFIX  ?= $(HOME)/.local
-VERSION ?= dev
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X github.com/liliumapps/hop/internal/cli.version=$(VERSION)
 
 .PHONY: all build test vet fmt-check lint check install clean

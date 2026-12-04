@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
@@ -17,7 +16,6 @@ import (
 
 	"github.com/liliumapps/hop/internal/config"
 	"github.com/liliumapps/hop/internal/git"
-	"github.com/liliumapps/hop/internal/place"
 )
 
 // The command palette (/) lists every action of the current screen as
@@ -40,401 +38,8 @@ type palette struct {
 	all   []command
 	shown []command
 	cur   int
-}
 
-// press runs the command bound to key, as if it were typed.
-func press(key string) func(m *model) (tea.Model, tea.Cmd) {
-	return func(m *model) (tea.Model, tea.Cmd) { return m.Update(keyFor(key)) }
-}
-
-func keyFor(s string) tea.KeyMsg {
-	switch s {
-	case "enter":
-		return tea.KeyMsg{Type: tea.KeyEnter}
-	case "esc":
-		return tea.KeyMsg{Type: tea.KeyEsc}
-	case "tab":
-		return tea.KeyMsg{Type: tea.KeyTab}
-	case "→":
-		return tea.KeyMsg{Type: tea.KeyRight}
-	case "←":
-		return tea.KeyMsg{Type: tea.KeyLeft}
-	case "space":
-		return tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}}
-	case "^e":
-		return tea.KeyMsg{Type: tea.KeyCtrlE}
-	case "^o":
-		return tea.KeyMsg{Type: tea.KeyCtrlO}
-	case "^g":
-		return tea.KeyMsg{Type: tea.KeyCtrlG}
-	case "^f":
-		return tea.KeyMsg{Type: tea.KeyCtrlF}
-	case "^r":
-		return tea.KeyMsg{Type: tea.KeyCtrlR}
-	}
-	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
-}
-
-// do wraps an operation on a repo as a command run.
-func do(dir, done string, fn func(ctx context.Context) error) func(m *model) (tea.Model, tea.Cmd) {
-	return func(m *model) (tea.Model, tea.Cmd) { return m, m.op(dir, done, fn) }
-}
-
-// guarded asks question before running run.
-func guarded(question string, run func(m *model) (tea.Model, tea.Cmd)) func(m *model) (tea.Model, tea.Cmd) {
-	return func(m *model) (tea.Model, tea.Cmd) {
-		m.confirm(question, run)
-		return m, nil
-	}
-}
-
-func (m *model) commands() []command {
-	if m.repo != "" {
-		return m.changesCommands()
-	}
-	return m.listCommands()
-}
-
-func (m *model) listCommands() []command {
-	var cs []command
-	p, ok := m.selected()
-	repo := ""
-	if ok {
-		repo = place.RepoOf(p)
-		cs = append(cs, command{cat: "Go", name: "Go to " + p.Name, key: "enter", run: press("enter"), suggest: true})
-		if p.Kind == place.Group {
-			cs = append(cs, command{cat: "Go", name: "Open folder " + p.Name, key: "→", run: press("→"), suggest: true})
-		}
-		if repo != "" {
-			cs = append(cs, command{cat: "Review", name: "Show changes", key: "→", run: press("→"), suggest: true})
-		}
-	}
-	if m.canLeaveScope() {
-		cs = append(cs, command{cat: "Go", name: "Back out of " + m.scopes[len(m.scopes)-1].place.Name, key: "←", run: func(m *model) (tea.Model, tea.Cmd) {
-			m.leaveScope()
-			return m, tea.Batch(m.badgeCmds(), m.previewCmd())
-		}})
-	}
-	if m.dirtyOnly {
-		cs = append(cs, command{cat: "Go", name: "Show all places", key: "tab", run: press("tab")})
-	} else {
-		cs = append(cs, command{cat: "Go", name: "Show only repos with changes", key: "tab", run: press("tab")})
-	}
-	if m.input.Value() != "" {
-		cs = append(cs, command{cat: "Go", name: "Clear filter", key: "esc", run: press("esc")})
-	}
-	if ok {
-		cs = append(cs,
-			command{cat: "Open", name: "Open in editor", key: "^e", run: press("^e")},
-			command{cat: "Open", name: "Open folder in file manager", key: "^o", run: press("^o")},
-			command{cat: "Open", name: "Open terminal here", run: func(m *model) (tea.Model, tea.Cmd) { return m, m.terminal(p.Path) }},
-			command{cat: "Copy", name: "Copy path", run: func(m *model) (tea.Model, tea.Cmd) { return m, m.copy(p.Path) }},
-		)
-		if repo != "" {
-			cs = append(cs,
-				command{cat: "Open", name: "Open git tool", key: "^g", run: press("^g")},
-				command{cat: "Open", name: "Open on remote", run: m.openRemote(repo, "", 0)},
-				command{cat: "Branch", name: "Fetch", key: "^f", run: press("^f")},
-				command{cat: "Branch", name: "Pull (fast-forward only)", run: do(repo, "pulled", func(ctx context.Context) error { return git.Pull(ctx, repo) })},
-				command{cat: "Branch", name: "Pull with rebase", run: do(repo, "rebased", func(ctx context.Context) error { return git.PullRebase(ctx, repo) })},
-			)
-		}
-	}
-	cs = append(cs, m.workspaceCommands()...)
-	return append(cs,
-		command{cat: "hop", name: "Rescan for repos", key: "^r", run: press("^r")},
-		command{cat: "hop", name: "Edit hop settings", run: (*model).editConfig},
-		command{cat: "hop", name: "Quit", key: "esc", run: (*model).quit},
-	)
-}
-
-func (m *model) changesCommands() []command {
-	var cs []command
-	r, hasRow := m.currentRow()
-	repo := m.rowRepo()
-	rs := m.states[repo]
-	staged, ahead, behind, stashes := 0, 0, 0, 0
-	upstream := ""
-	if rs != nil && rs.loaded {
-		staged, _, _, _ = rs.st.Counts()
-		ahead, behind, upstream = rs.st.Ahead, rs.st.Behind, rs.st.Upstream
-	}
-	if g := m.gits[repo]; g != nil {
-		stashes = len(g.stashes)
-	}
-	isFile := hasRow && r.isFile()
-	name := ""
-	if isFile {
-		name = filepath.Base(r.file.Path)
-	}
-	hunkPatch := func() (string, error) {
-		if m.dv == nil || m.dd == nil {
-			return "", fmt.Errorf("select a file's hunk first")
-		}
-		return git.HunkPatch(m.raw, m.dv.HunkAt(m.dcur))
-	}
-	hunkOp := func(done string, cached, reverse bool) func(m *model) (tea.Model, tea.Cmd) {
-		return func(m *model) (tea.Model, tea.Cmd) {
-			patch, err := hunkPatch()
-			if err != nil {
-				m.flash = err.Error()
-				return m, nil
-			}
-			return m, m.op(repo, done, func(ctx context.Context) error { return git.ApplyHunk(ctx, repo, patch, cached, reverse) })
-		}
-	}
-
-	// Commit
-	if len(m.repos) > 1 {
-		var withStaged []string
-		for _, r := range m.repos {
-			if rs := m.states[r]; rs != nil && rs.loaded {
-				if s, _, _, _ := rs.st.Counts(); s > 0 {
-					withStaged = append(withStaged, r)
-				}
-			}
-		}
-		if len(withStaged) > 1 {
-			cs = append(cs, command{cat: "Commit", name: fmt.Sprintf("Commit staged files in %d repos…", len(withStaged)), suggest: true,
-				run: func(m *model) (tea.Model, tea.Cmd) {
-					m.ask(fmt.Sprintf("Commit to %d repos with one message", len(withStaged)), "enter commit · esc cancel", "", func(m *model, msg string) (tea.Model, tea.Cmd) {
-						var cmds []tea.Cmd
-						for _, r := range withStaged {
-							cmds = append(cmds, m.commit(r, msg, false, false))
-						}
-						return m, tea.Batch(cmds...)
-					})
-					return m, nil
-				}})
-		}
-	}
-	if staged > 0 {
-		cs = append(cs, command{cat: "Commit", name: fmt.Sprintf("Commit %d staged file%s…", staged, plural(staged)), suggest: true, run: m.commitPrompt(repo, false)})
-	}
-	cs = append(cs, command{cat: "Commit", name: "Commit all changes…", run: m.commitAllPrompt(repo)})
-	if ahead > 0 || upstream == "" {
-		cs = append(cs,
-			command{cat: "Commit", name: "Amend last commit…", run: m.commitPrompt(repo, true)},
-			command{cat: "Commit", name: "Undo last commit (keep its changes)", warn: true,
-				run: guarded("Undo the last commit and keep its changes staged?", do(repo, "undid last commit", func(ctx context.Context) error { return git.UndoCommit(ctx, repo) }))},
-		)
-	}
-
-	// Branch
-	if ahead > 0 {
-		cs = append(cs, command{cat: "Branch", name: fmt.Sprintf("Push %d commit%s…", ahead, plural(ahead)), warn: true, suggest: true, run: m.pushCmd(repo, ahead, upstream == "")})
-	} else if upstream == "" {
-		cs = append(cs, command{cat: "Branch", name: "Push and set upstream…", warn: true, run: m.pushCmd(repo, 0, true)})
-	}
-	if behind > 0 {
-		// Diverged branches cannot fast-forward: suggest the rebase then.
-		cs = append(cs,
-			command{cat: "Branch", name: fmt.Sprintf("Pull %d commit%s (fast-forward)", behind, plural(behind)), suggest: ahead == 0,
-				run: do(repo, "pulled", func(ctx context.Context) error { return git.Pull(ctx, repo) })},
-			command{cat: "Branch", name: fmt.Sprintf("Pull %d commit%s with rebase", behind, plural(behind)), suggest: ahead > 0,
-				run: do(repo, "rebased", func(ctx context.Context) error { return git.PullRebase(ctx, repo) })},
-		)
-	} else {
-		cs = append(cs, command{cat: "Branch", name: "Pull with rebase", run: do(repo, "rebased", func(ctx context.Context) error { return git.PullRebase(ctx, repo) })})
-	}
-	cs = append(cs,
-		command{cat: "Branch", name: "Fetch", key: "f", run: press("f")},
-		command{cat: "Branch", name: "Switch branch…", run: m.branchPicker(repo)},
-		command{cat: "Branch", name: "New branch…", run: func(m *model) (tea.Model, tea.Cmd) {
-			m.ask("New branch from HEAD", "enter create · esc cancel", "", func(m *model, v string) (tea.Model, tea.Cmd) {
-				return m, m.op(repo, "switched to new branch "+v, func(ctx context.Context) error { return git.Switch(ctx, repo, v, true) })
-			})
-			return m, nil
-		}},
-	)
-
-	// Stage
-	if isFile {
-		if r.sec == secStaged {
-			cs = append(cs, command{cat: "Stage", name: "Unstage file  " + name, key: "space", run: press("space")})
-			if m.dd != nil {
-				cs = append(cs, command{cat: "Stage", name: "Unstage hunk under cursor", run: hunkOp("unstaged hunk", true, true)})
-			}
-		} else {
-			cs = append(cs, command{cat: "Stage", name: "Stage file  " + name, key: "space", run: press("space"), suggest: staged == 0})
-			if m.dd != nil && !r.file.Untrack {
-				cs = append(cs,
-					command{cat: "Stage", name: "Stage hunk under cursor", run: hunkOp("staged hunk", true, false)},
-					command{cat: "Stage", name: "Discard hunk under cursor…", warn: true, run: func(m *model) (tea.Model, tea.Cmd) {
-						patch, err := hunkPatch()
-						if err != nil {
-							m.flash = err.Error()
-							return m, nil
-						}
-						return guarded("Discard this hunk of "+name+"? It cannot be undone.",
-							do(repo, "discarded hunk", func(ctx context.Context) error { return git.ApplyHunk(ctx, repo, patch, false, true) }))(m)
-					}},
-				)
-			}
-			f := r.file
-			what := "Discard changes in " + name + "? It cannot be undone."
-			if f.Untrack {
-				what = "Delete untracked " + name + "? It cannot be undone."
-			}
-			cs = append(cs, command{cat: "Stage", name: "Discard changes in file…", warn: true,
-				run: guarded(what, do(repo, "discarded "+name, func(ctx context.Context) error { return git.Discard(ctx, repo, f) }))})
-		}
-	}
-	cs = append(cs,
-		command{cat: "Stage", name: "Stage all changes", run: do(repo, "staged all", func(ctx context.Context) error { return git.StageAll(ctx, repo) })},
-		command{cat: "Stage", name: "Unstage all", run: do(repo, "unstaged all", func(ctx context.Context) error { return git.UnstageAll(ctx, repo) })},
-	)
-
-	// Stash
-	cs = append(cs,
-		command{cat: "Stash", name: "Stash changes…", run: m.stashPrompt(repo, false)},
-		command{cat: "Stash", name: "Stash staged only…", run: m.stashPrompt(repo, true)},
-	)
-	if hasRow && r.sec == secStash {
-		i := r.stash.Index
-		cs = append(cs,
-			command{cat: "Stash", name: fmt.Sprintf("Pop stash@{%d}", i), suggest: true, run: do(repo, "popped stash", func(ctx context.Context) error { return git.StashDo(ctx, repo, "pop", i) })},
-			command{cat: "Stash", name: fmt.Sprintf("Apply stash@{%d}", i), run: do(repo, "applied stash", func(ctx context.Context) error { return git.StashDo(ctx, repo, "apply", i) })},
-			command{cat: "Stash", name: fmt.Sprintf("Drop stash@{%d}…", i), warn: true,
-				run: guarded(fmt.Sprintf("Drop stash@{%d}? It cannot be undone.", i), do(repo, "dropped stash", func(ctx context.Context) error { return git.StashDo(ctx, repo, "drop", i) }))},
-		)
-	} else if stashes > 0 {
-		cs = append(cs, command{cat: "Stash", name: "Pop latest stash", run: do(repo, "popped stash", func(ctx context.Context) error { return git.StashDo(ctx, repo, "pop", 0) })})
-	}
-
-	// Review
-	layoutCmd := func(l layout) command {
-		mark := ""
-		if m.layout == l {
-			mark = "  •"
-		}
-		return command{cat: "Review", name: "Layout: " + layoutNames[l] + mark, run: func(m *model) (tea.Model, tea.Cmd) {
-			m.layout = l
-			m.relayout()
-			return m, nil
-		}}
-	}
-	cs = append(cs,
-		command{cat: "Review", name: "Next hunk", key: "n", run: press("n")},
-		command{cat: "Review", name: "Previous hunk", key: "N", run: press("N")},
-		command{cat: "Review", name: "Next file", key: "]", run: press("]")},
-		command{cat: "Review", name: "Previous file", key: "[", run: press("[")},
-		command{cat: "Review", name: "Next section", key: "}", run: press("}")},
-		command{cat: "Review", name: "Previous section", key: "{", run: press("{")},
-		layoutCmd(layoutAuto), layoutCmd(layoutInline), layoutCmd(layoutSplit),
-		command{cat: "Review", name: "Go to line…", run: func(m *model) (tea.Model, tea.Cmd) {
-			m.ask("Go to line", "enter go · esc cancel", "", func(m *model, v string) (tea.Model, tea.Cmd) {
-				n, err := strconv.Atoi(v)
-				if err != nil || m.dv == nil {
-					m.flash = "not a line number"
-					return m, nil
-				}
-				for i := 0; i < m.dv.Len(); i++ {
-					if _, ln := m.dv.TextAt(i); ln >= n {
-						m.focusDiff = true
-						m.moveCursor(i)
-						return m, m.blameLater()
-					}
-				}
-				m.flash = fmt.Sprintf("line %d is not in this diff (try Show whole file)", n)
-				return m, nil
-			})
-			return m, nil
-		}},
-	)
-	if m.fullCtx {
-		cs = append(cs, command{cat: "Review", name: "Show changes only", key: "c", run: press("c")})
-	} else {
-		cs = append(cs, command{cat: "Review", name: "Show whole file", key: "c", run: press("c")})
-	}
-	if m.hideSide {
-		cs = append(cs, command{cat: "Review", name: "Show sidebar", key: "b", run: press("b")})
-	} else {
-		cs = append(cs, command{cat: "Review", name: "Hide sidebar", key: "b", run: press("b")})
-	}
-
-	// History
-	g := m.gits[repo]
-	if isFile {
-		path := r.file.Path
-		cs = append(cs, command{cat: "History", name: "File history  " + name, run: func(m *model) (tea.Model, tea.Cmd) {
-			gi := m.gitInfo(repo)
-			gi.path, gi.n = path, historyPage
-			m.selKey = ""
-			return m, m.requestGitInfo(repo)
-		}})
-		if _, n := m.cursorText(); n > 0 {
-			cs = append(cs, command{cat: "History", name: "Blame line", run: func(m *model) (tea.Model, tea.Cmd) {
-				m.focusDiff = true
-				m.blameFor = ""
-				return m, m.blameNow()
-			}})
-		}
-	}
-	if g != nil && g.path != "" {
-		cs = append(cs, command{cat: "History", name: "Show full branch history", suggest: true, run: func(m *model) (tea.Model, tea.Cmd) {
-			gi := m.gitInfo(repo)
-			gi.path, gi.n = "", historyPage
-			return m, m.requestGitInfo(repo)
-		}})
-	}
-	cs = append(cs, command{cat: "History", name: "Compare with branch base", run: func(m *model) (tea.Model, tea.Cmd) {
-		for i, row := range m.rows {
-			if row.base {
-				m.ccur = i
-				m.fixFileCursor(1)
-				return m, m.selectionChanged()
-			}
-		}
-		m.flash = "show the full history first"
-		return m, nil
-	}})
-	if hasRow && r.sec == secHistory && !r.base && !r.more {
-		hash := r.commit.Hash
-		cs = append(cs, command{cat: "Copy", name: "Copy commit hash  " + hash, suggest: true, run: func(m *model) (tea.Model, tea.Cmd) { return m, m.copy(hash) }})
-	}
-
-	// Copy
-	if p := m.cursorPath(); p != "" {
-		_, n := m.cursorText()
-		abs := filepath.Join(repo, p)
-		cs = append(cs,
-			command{cat: "Copy", name: "Copy line", key: "y", run: press("y")},
-			command{cat: "Copy", name: "Copy line reference (path:line)", key: "Y", run: press("Y")},
-			command{cat: "Copy", name: "Copy file path", run: func(m *model) (tea.Model, tea.Cmd) { return m, m.copy(abs) }},
-			command{cat: "Copy", name: "Copy relative path", run: func(m *model) (tea.Model, tea.Cmd) { return m, m.copy(p) }},
-			command{cat: "Copy", name: "Copy remote URL to this line", run: func(m *model) (tea.Model, tea.Cmd) {
-				u, err := git.RemoteURL(context.Background(), repo, p, n)
-				if err != nil {
-					m.flash = err.Error()
-					return m, nil
-				}
-				return m, m.copy(u)
-			}},
-			command{cat: "Open", name: "Open this line on remote", run: m.openRemote(repo, p, n)},
-		)
-	}
-	if m.raw != "" {
-		raw := m.raw
-		cs = append(cs, command{cat: "Copy", name: "Copy diff as a patch", run: func(m *model) (tea.Model, tea.Cmd) { return m, m.copy(raw) }})
-	}
-
-	// Open
-	if p := m.cursorPath(); p != "" {
-		cs = append(cs, command{cat: "Open", name: "Edit file at this line", key: "e", run: press("e")})
-	}
-	cs = append(cs,
-		command{cat: "Open", name: "Open repo folder", key: "o", run: press("o")},
-		command{cat: "Open", name: "Open git tool", key: "g", run: press("g")},
-		command{cat: "Open", name: "Open repo on remote", run: m.openRemote(repo, "", 0)},
-		command{cat: "Open", name: "Open terminal here", run: func(m *model) (tea.Model, tea.Cmd) { return m, m.terminal(repo) }},
-		command{cat: "Go", name: "Go to repo", key: "enter", run: press("enter")},
-		command{cat: "Go", name: "Back to list", key: "esc", run: func(m *model) (tea.Model, tea.Cmd) { return m.leaveChanges() }},
-		command{cat: "hop", name: "Refresh", key: "r", run: press("r")},
-		command{cat: "hop", name: "Edit hop settings", run: (*model).editConfig},
-		command{cat: "hop", name: "Quit", key: "q", run: (*model).quit},
-	)
-	return cs
+	onCancel func(m *model) (tea.Model, tea.Cmd) // esc, when set (pickers)
 }
 
 func plural(n int) string {
@@ -456,11 +61,56 @@ func (m *model) commitPrompt(repo string, amend bool) func(m *model) (tea.Model,
 			s, _, _, _ := rs.st.Counts()
 			title = fmt.Sprintf("Commit %d staged file%s to %s", s, plural(s), m.branchOf(repo))
 		}
-		m.ask(title, "enter commit · esc cancel", initial, func(m *model, msg string) (tea.Model, tea.Cmd) {
+		m.ask(title, "enter commit · ctrl+e full message in your editor · esc cancel", initial, func(m *model, msg string) (tea.Model, tea.Cmd) {
 			return m, m.commit(repo, msg, amend, false)
 		})
+		m.prompt.editor = func(m *model, summary string) (tea.Model, tea.Cmd) {
+			if amend && summary == initial {
+				summary = git.LastMessage(context.Background(), repo)
+			}
+			return m, m.commitInEditor(repo, summary, amend)
+		}
 		return m, nil
 	}
+}
+
+type editedMsg struct {
+	repo  string
+	file  string
+	amend bool
+	err   error
+}
+
+// commitInEditor opens git's editor on the message, then commits what was saved.
+func (m *model) commitInEditor(repo, start string, amend bool) tea.Cmd {
+	f, err := os.CreateTemp("", "hop-COMMIT_EDITMSG-*")
+	if err != nil {
+		m.flash = err.Error()
+		return nil
+	}
+	fmt.Fprintf(f, "%s\n\n# Write the commit message. Lines starting with # are ignored.\n# An empty message cancels the commit.\n", start)
+	f.Close()
+	editor := git.Editor(context.Background(), repo)
+	cmd := exec.Command("sh", "-c", editor+` "$1"`, "hop-editor", f.Name())
+	cmd.Dir = repo
+	name := f.Name()
+	return tea.ExecProcess(cmd, func(err error) tea.Msg { return editedMsg{repo, name, amend, err} })
+}
+
+// finishEdited commits the message saved in the editor.
+func (m *model) finishEdited(e editedMsg) tea.Cmd {
+	b, rerr := os.ReadFile(e.file)
+	os.Remove(e.file)
+	if e.err != nil || rerr != nil {
+		m.flash = "commit cancelled: the editor failed"
+		return nil
+	}
+	msg := git.CleanMessage(string(b))
+	if msg == "" {
+		m.flash = "commit cancelled: empty message"
+		return nil
+	}
+	return m.commit(e.repo, msg, e.amend, false)
 }
 
 func (m *model) commitAllPrompt(repo string) func(m *model) (tea.Model, tea.Cmd) {
@@ -505,7 +155,8 @@ func (m *model) stashPrompt(repo string, stagedOnly bool) func(m *model) (tea.Mo
 	}
 }
 
-func (m *model) pushCmd(repo string, n int, setUpstream bool) func(m *model) (tea.Model, tea.Cmd) {
+// pushQuestion asks before pushing, naming the first commits that will go.
+func (m *model) pushQuestion(repo string, n int, setUpstream bool) string {
 	q := fmt.Sprintf("Push %d commit%s from %s?", n, plural(n), m.branchOf(repo))
 	if setUpstream {
 		q = fmt.Sprintf("Push %s to origin and track it?", m.branchOf(repo))
@@ -521,7 +172,7 @@ func (m *model) pushCmd(repo string, n int, setUpstream bool) func(m *model) (te
 			q += "  " + strings.Join(subj, " · ")
 		}
 	}
-	return guarded(q, do(repo, "pushed", func(ctx context.Context) error { return git.Push(ctx, repo, setUpstream) }))
+	return q
 }
 
 func (m *model) branchPicker(repo string) func(m *model) (tea.Model, tea.Cmd) {
@@ -533,7 +184,9 @@ func (m *model) branchPicker(repo string) func(m *model) (tea.Model, tea.Cmd) {
 			if b == cur {
 				continue
 			}
-			cs = append(cs, command{cat: "Branch", name: b, run: do(repo, "switched to "+b, func(ctx context.Context) error { return git.Switch(ctx, repo, b, false) })})
+			cs = append(cs, command{cat: "Branch", name: b, run: func(m *model) (tea.Model, tea.Cmd) {
+				return m, m.op(repo, "switched to "+b, func(ctx context.Context) error { return git.Switch(ctx, repo, b, false) })
+			}})
 		}
 		if len(cs) == 0 {
 			m.flash = "no other local branches"
@@ -605,10 +258,10 @@ func (m *model) terminal(dir string) tea.Cmd {
 
 // ---- palette mechanics ----
 
-// paletteAllowed: always in the changes view; in the list only full screen
-// with an empty filter, so "/" can still be typed into a query.
+// paletteAllowed: always in the changes view; in the list only with an empty
+// filter, so "/" can still be typed into a query.
 func (m *model) paletteAllowed() bool {
-	return m.repo != "" || (m.env.Full && m.input.Value() == "")
+	return m.repo != "" || m.input.Value() == ""
 }
 
 func (m *model) openPalette() { m.openPicker("Commands", m.commands()) }
@@ -696,6 +349,9 @@ func (m *model) updatePalette(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch k.String() {
 	case "esc", "ctrl+c":
 		m.pal.open = false
+		if c := m.pal.onCancel; c != nil {
+			return c(m)
+		}
 		return m, nil
 	case "up", "ctrl+p", "ctrl+k", "shift+tab":
 		m.pal.cur = max(0, m.pal.cur-1)
@@ -710,8 +366,8 @@ func (m *model) updatePalette(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.pal.cur = max(0, min(len(m.pal.shown)-1, m.pal.cur+10))
 		return m, nil
 	case "enter":
-		m.pal.open = false
 		if m.pal.cur < len(m.pal.shown) {
+			m.pal.open = false
 			return m.pal.shown[m.pal.cur].run(m)
 		}
 		return m, nil
@@ -820,7 +476,7 @@ func (m *model) editConfig() (tea.Model, tea.Cmd) {
 	p := config.File()
 	if _, err := os.Stat(p); os.IsNotExist(err) {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err == nil {
-			_ = os.WriteFile(p, []byte("# hop settings: editor, opener, handoff, screen, wide_at, diff\n"), 0o644)
+			_ = os.WriteFile(p, []byte(config.Template), 0o644)
 		}
 	}
 	return m, m.edit(filepath.Dir(p), filepath.Base(p), 1)

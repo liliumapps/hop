@@ -85,7 +85,7 @@ func (m *model) View() string {
 	if m.quitting || m.width == 0 {
 		return ""
 	}
-	return m.withPalette(m.withPrompt(m.frame()))
+	return m.withHelp(m.withPalette(m.withPrompt(m.frame())))
 }
 
 // withPrompt draws an open prompt (a question or a text box) over the last
@@ -107,10 +107,7 @@ func (m *model) frame() string {
 	if m.repo != "" {
 		return m.viewChangesFrame()
 	}
-	if m.env.Full {
-		return m.viewFull()
-	}
-	return m.viewList()
+	return m.viewFull()
 }
 
 func indexOf(keys [][2]string, k string) int {
@@ -142,10 +139,7 @@ func (m *model) footer() string {
 		if m.dirtyOnly {
 			changed = "show all"
 		}
-		keys = [][2]string{{"enter", "go"}, {"→", "changes"}, {"tab", changed}, {"^e", "edit"}, {"^o", "open"}, {"^g", "git tool"}, {"^f", "fetch"}, {"^r", "rescan"}}
-		if m.env.Full {
-			keys = [][2]string{{"/", "commands"}, {"enter", "go"}, {"→", "changes"}, {"tab", changed}, {"^e", "edit"}, {"^o", "open"}, {"^g", "git tool"}}
-		}
+		keys = [][2]string{{"/", "commands"}, {"enter", "go"}, {"→", "changes"}, {"tab", changed}, {"^e", "edit"}, {"^o", "open"}, {"^g", "git tool"}}
 		if h := m.escHint(); h != "" {
 			keys = append(keys, [2]string{"esc", h})
 		} else {
@@ -207,46 +201,6 @@ func kindSeg(k place.Kind) seg {
 	return seg{"▪", sKindGrp}
 }
 
-// viewList draws the inline list: the input, rows best first, then key hints,
-// at a fixed height so the screen does not jump while typing.
-func (m *model) viewList() string {
-	rows := m.listRows()
-	count := fmt.Sprintf("  %d/%d", len(m.items), m.total)
-	if m.dirtyOnly {
-		count += "  changed only"
-	}
-	if m.scanning {
-		count += "  scanning…"
-	}
-	lines := make([]string, 0, rows+2)
-	lines = append(lines, fit(" "+m.breadcrumb()+m.input.View()+sDimmer.Render(count), m.width))
-
-	var body []string
-	switch {
-	case len(m.ix.Places) == 0 && m.scanning:
-		body = []string{sDim.Render("  looking for repos…")}
-	case len(m.ix.Places) == 0:
-		body = []string{sDim.Render("  no repos yet: cd into one and hop learns its folder")}
-	case len(m.items) == 0:
-		body = []string{sDim.Render("  no match")}
-	default:
-		nameW := 12
-		for _, p := range m.items {
-			nameW = max(nameW, lipgloss.Width(p.Name))
-		}
-		nameW = min(nameW, max(16, m.width/3))
-		for i := m.loff; i < min(len(m.items), m.loff+rows); i++ {
-			body = append(body, m.listRow(i, nameW, m.width))
-		}
-	}
-	lines = append(lines, body...)
-	for len(lines) < rows+1 {
-		lines = append(lines, "")
-	}
-	lines = append(lines, m.footer())
-	return strings.Join(lines, "\n")
-}
-
 func (m *model) listRow(i, nameW, w int) string {
 	const badgeW = 24
 	p := m.items[i]
@@ -258,6 +212,9 @@ func (m *model) listRow(i, nameW, w int) string {
 	name := p.Name
 	if m.env.Current != nil && p.Path == m.env.Current.Path {
 		name += " ·"
+	}
+	if m.pinned(p.Path) {
+		name = "★ " + name
 	}
 	segs := []seg{cursor, kindSeg(p.Kind), {" " + fit(name, nameW) + "  ", plain}}
 	badge := m.badge(place.RepoOf(p))

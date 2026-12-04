@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -33,13 +34,92 @@ type Config struct {
 	DiffWide string `toml:"diff_wide"` // filter used when the diff pane is at least wide_at columns
 	WideAt   int    `toml:"wide_at"`   // default 120
 
-	Screen string `toml:"screen"` // "full" (default): full screen with a preview; "inline": compact list under the prompt
-
 	// KeepOpen stops esc from closing hop at the first screen; ctrl+c quits.
 	// Either way esc first steps back: palette, diff focus, changes view,
 	// search, changed-only filter, opened folders.
 	KeepOpen bool `toml:"keep_open"`
 	Workers  int  `toml:"workers"` // parallel git processes (default: CPU count)
+
+	// LearnLevels is how far above a newly visited repo hop looks for sibling
+	// repos to index (default 2). A level is used only if it holds other repos.
+	LearnLevels int `toml:"learn_levels"`
+
+	// RootMarkers are files or folders that mark a workspace root. "hop -w"
+	// (and the --key shortcut) opens hop scoped to the nearest one.
+	RootMarkers []string `toml:"root_markers"`
+
+	// AutoFetch fetches repos you look at in the background when their last
+	// fetch is older than this ("30m", "2h"). Empty: never.
+	AutoFetch string `toml:"auto_fetch"`
+
+	// Node is the node binary for JavaScript commands (default: node on PATH).
+	Node string `toml:"node"`
+
+	// Commands are custom palette commands ([[command]] blocks).
+	Commands []Command `toml:"command"`
+
+	// Unknown lists keys in config.toml that hop does not know (typos), and
+	// problems with custom commands.
+	Unknown []string `toml:"-"`
+}
+
+// Command is a custom palette command: a shell command (or a script in any
+// language through a shebang) that hop runs with the current context in
+// HOP_* environment variables.
+type Command struct {
+	Name     string `toml:"name"`     // shown in the palette
+	Category string `toml:"category"` // default "Custom"
+	Run      string `toml:"run"`      // run with sh -c
+	// Where: "repo" (default) needs a repo and runs in it; "folder" runs once
+	// in the opened or selected folder; "each" runs in every repo of that
+	// folder; "any" always applies and runs in the repo, place, or cwd.
+	Where string `toml:"where"`
+	// Output: "status" (default) shows the last line in the status line;
+	// "terminal" hands over the terminal (interactive tools); "silent".
+	Output  string `toml:"output"`
+	Confirm string `toml:"confirm"` // a question asked first; empty runs right away
+	Key     string `toml:"key"`     // optional key, e.g. "^t" or "ctrl+t" (in the list, control keys only)
+}
+
+var (
+	commandWhere  = map[string]bool{"": true, "repo": true, "folder": true, "each": true, "any": true}
+	commandOutput = map[string]bool{"": true, "status": true, "terminal": true, "silent": true}
+)
+
+// DefaultLearnLevels is how many folders above a visited repo hop may learn.
+const DefaultLearnLevels = 2
+
+// AutoFetchEvery parses auto_fetch; 0 means off.
+func (c Config) AutoFetchEvery() time.Duration {
+	if strings.TrimSpace(c.AutoFetch) == "" {
+		return 0
+	}
+	d, err := time.ParseDuration(strings.TrimSpace(c.AutoFetch))
+	if err != nil || d < time.Minute {
+		return 0
+	}
+	return d
+}
+
+// FindRoot returns the nearest folder at or above dir that holds one of the
+// markers, or "" when there is none.
+func FindRoot(dir string, markers []string) string {
+	if len(markers) == 0 {
+		return ""
+	}
+	for d := filepath.Clean(dir); ; d = filepath.Dir(d) {
+		for _, mk := range markers {
+			if mk = strings.TrimSpace(mk); mk == "" {
+				continue
+			}
+			if _, err := os.Lstat(filepath.Join(d, mk)); err == nil {
+				return d
+			}
+		}
+		if filepath.Dir(d) == d {
+			return ""
+		}
+	}
 }
 
 // DefaultIgnore lists directory names discovery never descends into.
@@ -65,6 +145,9 @@ func DataDir() string { return xdg("XDG_DATA_HOME", filepath.Join(".local", "sha
 // StateDir holds per-shell navigation stacks.
 func StateDir() string { return xdg("XDG_STATE_HOME", filepath.Join(".local", "state")) }
 
+// CommandsDir holds JavaScript command files.
+func CommandsDir() string { return filepath.Join(ConfigDir(), "commands") }
+
 // File is the path of config.toml.
 func File() string { return filepath.Join(ConfigDir(), "config.toml") }
 
@@ -80,10 +163,36 @@ func ExpandHome(p string) string {
 // Load reads config.toml. A missing file is an empty config.
 func Load() (Config, error) {
 	var c Config
-	_, err := toml.DecodeFile(File(), &c)
+	md, err := toml.DecodeFile(File(), &c)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return c, fmt.Errorf("%s: %w", File(), err)
 	}
+	for _, k := range md.Undecoded() {
+		c.Unknown = append(c.Unknown, k.String())
+	}
+	if c.LearnLevels <= 0 {
+		c.LearnLevels = DefaultLearnLevels
+	}
+	var cmds []Command
+	for i, cmd := range c.Commands {
+		label := cmd.Name
+		if label == "" {
+			label = fmt.Sprintf("#%d", i+1)
+		}
+		switch {
+		case strings.TrimSpace(cmd.Name) == "" || strings.TrimSpace(cmd.Run) == "":
+			c.Unknown = append(c.Unknown, "command "+label+" needs name and run")
+			continue
+		case !commandWhere[cmd.Where]:
+			c.Unknown = append(c.Unknown, fmt.Sprintf("command %s: where = %q", label, cmd.Where))
+			continue
+		case !commandOutput[cmd.Output]:
+			c.Unknown = append(c.Unknown, fmt.Sprintf("command %s: output = %q", label, cmd.Output))
+			continue
+		}
+		cmds = append(cmds, cmd)
+	}
+	c.Commands = cmds
 	if c.WideAt <= 0 {
 		c.WideAt = 120
 	}
@@ -175,18 +284,139 @@ func (c Config) Links() map[string]string {
 	return out
 }
 
-// LearnedRoot picks the folder to scan around a newly visited repo: its parent,
-// or its grandparent when that is still below the home directory (so
-// ~/work/product/app also finds ~/work/other/app). Returns "" for repos
-// directly in home or outside it.
-func LearnedRoot(repo string) string {
+// LearnedRoot picks the folder to scan around a newly visited repo: its
+// parent, then up to levels folders above it, climbing only while the next
+// folder holds other repos (so ~/work/product/app also finds ~/work/other/app,
+// but a repo alone in ~/Documents does not make all of ~/Documents a root).
+// It never returns the home folder or anything outside it.
+func LearnedRoot(repo string, levels int) string {
 	home, _ := os.UserHomeDir()
-	parent := filepath.Dir(repo)
-	if home == "" || parent == home || !strings.HasPrefix(parent, home+string(filepath.Separator)) {
+	under := func(d string) bool {
+		return home != "" && d != home && strings.HasPrefix(d, home+string(filepath.Separator))
+	}
+	root := filepath.Dir(repo)
+	if !under(root) {
 		return ""
 	}
-	if gp := filepath.Dir(parent); gp != home {
-		return gp
+	for i := 1; i < levels; i++ {
+		next := filepath.Dir(root)
+		if !under(next) || !holdsOtherRepos(next, root) {
+			break
+		}
+		root = next
 	}
-	return parent
+	return root
 }
+
+// holdsOtherRepos reports whether dir has a repo among its children or
+// grandchildren, other than inside except.
+func holdsOtherRepos(dir, except string) bool {
+	isRepo := func(d string) bool {
+		_, err := os.Lstat(filepath.Join(d, ".git"))
+		return err == nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for i, e := range entries {
+		if i > 300 {
+			break
+		}
+		child := filepath.Join(dir, e.Name())
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") || child == except {
+			continue
+		}
+		if isRepo(child) {
+			return true
+		}
+		sub, err := os.ReadDir(child)
+		if err != nil {
+			continue
+		}
+		for j, s := range sub {
+			if j > 300 {
+				break
+			}
+			if s.IsDir() && !strings.HasPrefix(s.Name(), ".") && isRepo(filepath.Join(child, s.Name())) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Template is a fully commented config.toml listing every setting.
+const Template = `# hop settings. Everything is optional; the values shown are the defaults.
+# hop reports unknown keys (typos) in the status line when it starts.
+
+# Folder names never scanned.
+# ignore = ["generated"]
+
+# How many folders above a newly visited repo hop may learn as a scan root.
+# A level is used only when it holds other repos.
+# learn_levels = 2
+
+# Files or folders that mark a workspace root. "hop -w" and the key bound with
+# "hop init zsh --key '^G'" open hop scoped to the nearest marked folder, or
+# the global list outside one.
+# root_markers = []
+
+# Editor for e (file at the line) and ^e: a preset (code, cursor, zed, subl,
+# idea, goland, nvim, vim, hx, ...) or a command with {file} {line} {dir}.
+# Unset: $VISUAL, then $EDITOR, then the first installed editor.
+# editor = "code"
+
+# Folder opener for o and ^o: finder, iterm, terminal, ghostty, warp, code,
+# idea, yazi, ranger, lf, nnn, or a command with {dir}. Unset: the file manager.
+# opener = "finder"
+
+# Git tool for g and ^g: lazygit, gitui, tig, fork, tower, github, gitkraken,
+# smerge, or a command with {dir}. Unset: the first of lazygit, gitui, tig.
+# handoff = "lazygit"
+
+# Diffs use the built-in viewer; side by side once the pane is wide_at columns.
+# wide_at = 120
+# An external renderer reading a plain diff on stdin ({width} = pane width):
+# diff      = "delta --paging=never --line-numbers --width={width}"
+# diff_wide = "delta --paging=never --side-by-side --width={width}"
+
+# Fetch repos you look at in the background when their last fetch is older
+# than this ("30m", "2h"). Empty: never fetch on its own.
+# auto_fetch = ""
+
+# Esc steps back one level. At the first screen it quits, unless keep_open is
+# true: then hop stays open and ctrl+c quits.
+# keep_open = false
+
+# Parallel git processes. Default: the number of CPUs.
+# workers = 8
+
+# JavaScript commands: .mjs/.js files in ~/.config/hop/commands, run with your
+# Node ("hop init js" writes types and an example). Default: node on PATH.
+# node = "/opt/homebrew/bin/node"
+
+# Custom commands appear in the / palette. run is a shell command (or a script
+# in any language) run with these variables set:
+#   HOP_REPO HOP_PATH HOP_FILE HOP_LINE HOP_BRANCH HOP_COMMIT HOP_FOLDER HOP_SCREEN
+# where:   repo (default, runs in the repo) | folder (once in the opened folder)
+#          | each (in every repo of the folder) | any (always)
+# output:  status (default, last line in the status line) | terminal | silent
+# key:     optional, e.g. "^t" (built-in keys win; in the list only control keys)
+# Keep these after the plain settings above: keys after [[command]] belong to it.
+# [[command]]
+# name     = "Open pull request"
+# category = "Branch"
+# run      = "gh pr view --web || gh pr create --web"
+#
+# [[command]]
+# name   = "Run tests"
+# run    = "make test"
+# output = "terminal"
+
+# Extra folders to scan for repos, besides ~/code, ~/src, ~/projects, ...
+# Keep these last: in TOML, keys after [[root]] belong to that root.
+# [[root]]
+# path  = "~/somewhere/else"
+# depth = 4
+`

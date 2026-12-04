@@ -470,3 +470,79 @@ func rebasing(ctx context.Context, dir string) bool {
 	}
 	return false
 }
+
+// Editor returns the editor git uses for commit messages (core.editor,
+// $GIT_EDITOR, $VISUAL, $EDITOR, then vi).
+func Editor(ctx context.Context, dir string) string {
+	if e, err := runIn(ctx, dir, "", "var", "GIT_EDITOR"); err == nil && strings.TrimSpace(e) != "" {
+		return strings.TrimSpace(e)
+	}
+	return "vi"
+}
+
+// CleanMessage drops comment lines and surrounding blank lines from an
+// edited commit message.
+func CleanMessage(s string) string {
+	var keep []string
+	for _, l := range strings.Split(s, "\n") {
+		if !strings.HasPrefix(l, "#") {
+			keep = append(keep, strings.TrimRight(l, " \t"))
+		}
+	}
+	return strings.TrimSpace(strings.Join(keep, "\n"))
+}
+
+// Clone clones remote into parent/name and returns the new repo's path.
+func Clone(ctx context.Context, parent, remote string) (string, error) {
+	name := RepoName(remote)
+	if name == "" {
+		return "", fmt.Errorf("cannot tell the repo name from %q", remote)
+	}
+	dest := filepath.Join(parent, name)
+	if _, err := os.Stat(dest); err == nil {
+		return "", fmt.Errorf("%s already exists", dest)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "clone", "--quiet", "--", remote, dest)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	var errb bytes.Buffer
+	cmd.Stderr = &errb
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(errb.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", errors.New(lastLine(msg))
+	}
+	return dest, nil
+}
+
+// RepoName is the folder a clone of remote goes into: "git@host:o/r.git" -> "r".
+func RepoName(remote string) string {
+	u := strings.TrimRight(strings.TrimSpace(remote), "/")
+	u = strings.TrimSuffix(u, ".git")
+	if i := strings.LastIndexAny(u, "/:"); i >= 0 {
+		u = u[i+1:]
+	}
+	if u == "" || u == "." || u == ".." || strings.ContainsAny(u, `\ `) {
+		return ""
+	}
+	return u
+}
+
+// DiscardUnstaged throws away every unstaged change to tracked files,
+// keeping what is staged. With untracked set it also deletes untracked files
+// and folders (ignored files are kept).
+func DiscardUnstaged(ctx context.Context, dir string, untracked bool) error {
+	ctx, cancel := quick(ctx)
+	defer cancel()
+	if _, err := runIn(ctx, dir, "", "restore", "--worktree", "--", ":/"); err != nil {
+		return err
+	}
+	if untracked {
+		_, err := runIn(ctx, dir, "", "clean", "-fdq", "--", ":/")
+		return err
+	}
+	return nil
+}

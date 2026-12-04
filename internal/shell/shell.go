@@ -11,7 +11,8 @@ import (
 var Shells = []string{"zsh", "bash", "fish"}
 
 // Script returns the integration for shell, defining the function cmd. key, if
-// set, is a key sequence (e.g. ^G) bound to the interactive picker.
+// set, is a key sequence (e.g. ^G) that opens hop scoped to the nearest
+// workspace root (hop -w), or the global list outside one.
 func Script(shell, cmd, key string) (string, error) {
 	var tpl string
 	switch shell {
@@ -73,7 +74,7 @@ _hop_complete() {
 
 const zshKey = `
 __hop_widget() {
-  __CMD__ </dev/tty
+  __CMD__ -w </dev/tty
   zle reset-prompt
 }
 zle -N __hop_widget
@@ -112,7 +113,7 @@ _hop_complete() {
 complete -F _hop_complete __CMD__
 `
 
-const bashKey = `bind -x '"__KEY__": __CMD__ </dev/tty'
+const bashKey = `bind -x '"__KEY__": __CMD__ -w </dev/tty'
 `
 
 const fish = `# hop shell integration (fish). Add to config.fish: hop init fish | source
@@ -143,5 +144,5 @@ end
 complete -c __CMD__ -f -k -a '(__hop_complete)'
 `
 
-const fishKey = `bind __KEY__ '__CMD__ </dev/tty; commandline -f repaint'
+const fishKey = `bind __KEY__ '__CMD__ -w </dev/tty; commandline -f repaint'
 `

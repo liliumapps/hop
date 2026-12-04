@@ -22,10 +22,11 @@ const (
 
 // Candidate is a ranked place.
 type Candidate struct {
-	Place place.Place
-	Tier  int
-	Score float64 // frecency
-	near  near
+	Place  place.Place
+	Tier   int
+	Score  float64 // frecency
+	near   near
+	pinned bool
 }
 
 // Options tune ranking.
@@ -35,6 +36,7 @@ type Options struct {
 	Here  *place.Place // place of the working directory, if any
 	Cwd   string       // working directory; distances are measured from Here, else from it
 	Fuzzy bool         // allow subsequence matches
+	Pins  map[string]bool
 }
 
 // near is where a place sits relative to the working directory.
@@ -90,6 +92,9 @@ func nearness(p place.Place, anchor []string, visited bool) near {
 }
 
 func less(a, b Candidate) bool {
+	if a.pinned != b.pinned {
+		return a.pinned // pinned places lead
+	}
 	if a.near.group != b.near.group {
 		return a.near.group < b.near.group
 	}
@@ -170,7 +175,7 @@ func Rank(places []place.Place, words []string, opt Options) []Candidate {
 			continue
 		}
 		f := Frecency(opt.Usage[p.Path], opt.Now)
-		out = append(out, Candidate{Place: p, Tier: tier, Score: f, near: nearness(p, anchor, f > 0)})
+		out = append(out, Candidate{Place: p, Tier: tier, Score: f, near: nearness(p, anchor, f > 0), pinned: opt.Pins[p.Path]})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]

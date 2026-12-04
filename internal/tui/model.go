@@ -13,15 +13,14 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/liliumapps/hop/internal/config"
 	"github.com/liliumapps/hop/internal/diffview"
 	"github.com/liliumapps/hop/internal/git"
 	"github.com/liliumapps/hop/internal/launch"
 	"github.com/liliumapps/hop/internal/place"
+	"github.com/liliumapps/hop/internal/plugins"
 	"github.com/liliumapps/hop/internal/rank"
 )
-
-// maxRows is how many places the list shows; typing narrows them.
-const maxRows = 20
 
 // Env is what the TUI starts from.
 type Env struct {
@@ -35,14 +34,22 @@ type Env struct {
 	Diff       string       // diff filter command, {width} filled in
 	DiffWide   string       // diff filter used when the pane is at least WideAt columns
 	WideAt     int
-	Rescan     func() *place.Index // rescans and saves the index
-	AutoRescan bool                // run Rescan at start (cache missing or stale)
-	Query      string              // initial filter
-	Full       bool                // full screen with a preview, instead of the inline list
-	Scope      *place.Place        // start inside this folder instead of the global list
-	KeepOpen   bool                // esc never quits; only ctrl+c does
-	Cwd        string              // working directory (symlinks resolved)
-	Links      map[string]string   // resolved root -> path as the user knows it, for display
+	Rescan     func() *place.Index           // rescans and saves the index
+	AutoRescan bool                          // run Rescan at start (cache missing or stale)
+	Query      string                        // initial filter
+	Scope      *place.Place                  // start inside this folder instead of the global list
+	KeepOpen   bool                          // esc never quits; only ctrl+c does
+	AutoFetch  time.Duration                 // fetch repos in view whose last fetch is older; 0 = off
+	Warn       string                        // shown in the status line at start (e.g. unknown settings)
+	Pins       place.Pins                    // pinned places, listed first
+	PinsPath   string                        // where pins are saved
+	SaveIndex  func(*place.Index)            // persists the index after a clone
+	CloneRoot  string                        // fallback folder for clones
+	Last       *place.Last                   // where hop was last time, to reopen there
+	Commands   []config.Command              // custom palette commands
+	StartJS    func() (*plugins.Host, error) // starts Node for JS commands; nil when there are none
+	Cwd        string                        // working directory (symlinks resolved)
+	Links      map[string]string             // resolved root -> path as the user knows it, for display
 }
 
 type repoState struct {
@@ -87,14 +94,19 @@ type model struct {
 
 	// list
 	input     textinput.Model
-	items     []place.Place // best first, at most maxRows
+	items     []place.Place // best first, at most limit()
 	total     int           // matches before the cap
 	cur       int
 	loff      int // first visible list row (full screen)
 	dirtyOnly bool
 	quitting  bool
 
-	pal palette
+	pal      palette
+	pins     place.Pins
+	js       *plugins.Host
+	jsRuns   map[int]*jsRun
+	jsQueue  []plugins.Call
+	helpOpen bool
 
 	jobs         []*job
 	jobSeq       int
@@ -103,11 +115,14 @@ type model struct {
 	resultText   string
 	resultFailed bool
 	resultSeq    int
-	scopes       []scope // folders opened with →, innermost last
-	baseScopes   int     // scopes ← cannot leave (1 when started with hop .)
-	previews     map[string]*preview
-	lastClick    int
-	lastClickAt  time.Time
+
+	ticks       int
+	autoFetched map[string]bool
+	scopes      []scope // folders opened with →, innermost last
+	baseScopes  int     // scopes ← cannot leave (1 when started with hop .)
+	previews    map[string]*preview
+	lastClick   int
+	lastClickAt time.Time
 
 	// changes (active when repo != "")
 	repo      string
@@ -143,16 +158,18 @@ type model struct {
 }
 
 // Run starts the TUI and returns the chosen directory ("" when cancelled).
-func Run(env Env, opts ...tea.ProgramOption) (string, error) {
+// Run starts the TUI and returns the chosen directory ("" when cancelled)
+// and where the list was, to reopen there next time.
+func Run(env Env, opts ...tea.ProgramOption) (string, place.Last, error) {
 	m := newModel(env)
-	if env.Full {
-		opts = append([]tea.ProgramOption{tea.WithAltScreen(), tea.WithMouseCellMotion()}, opts...)
-	}
+	opts = append([]tea.ProgramOption{tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithReportFocus()}, opts...)
 	final, err := tea.NewProgram(m, opts...).Run()
 	if err != nil {
-		return "", err
+		return "", place.Last{}, err
 	}
-	return final.(*model).result, nil
+	fm := final.(*model)
+	fm.js.Close()
+	return fm.result, fm.LastState(), nil
 }
 
 func newModel(env Env) *model {
@@ -168,16 +185,19 @@ func newModel(env Env) *model {
 	ti.Focus()
 	links = env.Links
 	m := &model{
-		env:      env,
-		ix:       env.Index,
-		states:   map[string]*repoState{},
-		gits:     map[string]*repoGit{},
-		ws:       map[string]*wsInfo{},
-		blames:   map[string]string{},
-		previews: map[string]*preview{},
-		sem:      make(chan struct{}, env.Workers),
-		input:    ti,
+		env:         env,
+		ix:          env.Index,
+		states:      map[string]*repoState{},
+		jsRuns:      map[int]*jsRun{},
+		gits:        map[string]*repoGit{},
+		ws:          map[string]*wsInfo{},
+		autoFetched: map[string]bool{},
+		blames:      map[string]string{},
+		previews:    map[string]*preview{},
+		sem:         make(chan struct{}, env.Workers),
+		input:       ti,
 	}
+	m.pins = env.Pins
 	if env.Scope != nil {
 		m.scopes = []scope{{place: *env.Scope, sel: env.Scope.Path}}
 		m.baseScopes = 1 // started scoped: stay inside this folder
@@ -187,7 +207,13 @@ func newModel(env Env) *model {
 }
 
 func (m *model) Init() tea.Cmd {
-	cmds := []tea.Cmd{m.badgeCmds(), m.previewCmd()}
+	cmds := []tea.Cmd{m.restore(m.env.Last), m.badgeCmds(), m.previewCmd(), m.refreshLater(), m.startJS()}
+	if m.env.Warn != "" {
+		m.resultText, m.resultFailed = m.env.Warn, true
+		m.resultSeq++
+		seq := m.resultSeq
+		cmds = append(cmds, tea.Tick(3*resultFor, func(time.Time) tea.Msg { return resultClear{seq} }))
+	}
 	if sc, ok := m.scope(); ok {
 		cmds = append(cmds, m.requestWorkspace(sc.Path))
 	}
@@ -207,7 +233,7 @@ func (m *model) rebuild() {
 		keep = p.Path
 	}
 	words := strings.Fields(m.input.Value())
-	opt := rank.Options{Usage: m.env.Usage, Now: time.Now().Unix(), Fuzzy: true, Cwd: m.env.Cwd}
+	opt := rank.Options{Usage: m.env.Usage, Now: time.Now().Unix(), Fuzzy: true, Cwd: m.env.Cwd, Pins: m.pins.Set()}
 	here := ""
 	places := m.ix.Places
 	if sc, ok := m.scope(); ok {
@@ -421,6 +447,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if cmd, ok := m.handleJobMsg(msg); ok {
 		return m, cmd
 	}
+	if cmd, ok := m.handleRefresh(msg); ok {
+		return m, cmd
+	}
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -431,9 +460,53 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.keepListInView()
 		return m, tea.Batch(m.badgeCmds(), m.previewCmd())
 
+	case jsReadyMsg:
+		if msg.err != nil {
+			m.resultText, m.resultFailed = "JS commands: "+msg.err.Error(), true
+			return m, nil
+		}
+		m.js = msg.host
+		if len(msg.errs) > 0 {
+			var parts []string
+			for _, e := range msg.errs {
+				parts = append(parts, e.String())
+			}
+			m.resultText, m.resultFailed = "commands: "+strings.Join(parts, "; "), true
+		} else if m.flash == "reloading commands…" {
+			m.flash = "commands reloaded"
+		}
+		return m, listenJS(msg.host)
+
+	case jsCallMsg:
+		if msg.host != m.js {
+			return m, nil // from a Node that was reloaded
+		}
+		return m, tea.Batch(m.handleJSCall(msg.call), listenJS(msg.host))
+
+	case jsDoneMsg:
+		return m, m.finishJS(msg)
+
+	case jsTermMsg:
+		if m.js != nil {
+			m.js.Reply(msg.cid, map[string]int{"code": msg.code})
+		}
+		return m, nil
+
+	case customMsg:
+		return m, m.finishCustom(msg)
+
+	case cloneMsg:
+		return m.finishClone(msg)
+
+	case editedMsg:
+		return m, m.finishEdited(msg)
+
 	case previewMsg:
 		pv := msg.pv
 		m.previews[msg.path] = &pv
+		if p, ok := m.ix.Get(msg.path); ok {
+			return m, m.maybeAutoFetch(place.RepoOf(p), pv.fetched)
+		}
 		return m, nil
 
 	case tea.MouseMsg:
@@ -457,16 +530,21 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case gitInfoMsg:
 		info := msg.info
 		m.gits[msg.repo] = &info
+		fetch := m.maybeAutoFetch(msg.repo, info.fetched)
 		if m.inChanges(msg.repo) {
 			m.buildRows()
-			return m, m.requestDiff()
+			return m, tea.Batch(fetch, m.requestDiff())
 		}
-		return m, nil
+		return m, fetch
 
 	case wsMsg:
 		info := msg.info
 		m.ws[msg.dir] = &info
-		return m, nil
+		var cmds []tea.Cmd
+		for r, t := range info.fetched {
+			cmds = append(cmds, m.maybeAutoFetch(r, t))
+		}
+		return m, tea.Batch(cmds...)
 
 	case blameTick:
 		if msg.seq == m.blameSeq && m.repo != "" {
@@ -521,15 +599,27 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.pal.open {
 			return m.updatePalette(msg)
 		}
+		if m.helpOpen {
+			m.helpOpen = false
+			return m, nil
+		}
 		if msg.String() == "/" && m.paletteAllowed() {
 			m.openPalette()
 			return m, nil
 		}
-		switch msg.String() {
-		case "ctrl+c":
+		if msg.String() == "ctrl+c" {
+			if m.stopJS() {
+				return m, nil // first ctrl+c stops running JS commands
+			}
 			return m.quit()
-		case "ctrl+r":
-			return m, m.rescan()
+		}
+		// Keys bound to actions take the same path as the palette.
+		if cmd, ok := m.dispatchKey(msg); ok {
+			if m.repo == "" && !m.quitting {
+				m.keepListInView()
+				cmd = tea.Batch(cmd, m.badgeCmds(), m.previewCmd())
+			}
+			return m, cmd
 		}
 		if m.repo != "" {
 			return m.updateChanges(msg)
@@ -542,6 +632,26 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return mm, cmd
 	}
 	return m, nil
+}
+
+func (m *model) toggleDirty() {
+	m.dirtyOnly = !m.dirtyOnly
+	m.rebuild()
+}
+
+// openSelected is → in the list: open a folder, or a repo's changes.
+func (m *model) openSelected() tea.Cmd {
+	p, ok := m.selected()
+	switch {
+	case !ok:
+		return nil
+	case p.Kind == place.Group:
+		m.enterScope(p)
+		return m.requestWorkspace(p.Path)
+	case place.RepoOf(p) != "":
+		return m.openChanges(place.RepoOf(p))
+	}
+	return nil
 }
 
 func (m *model) choose(path string) (tea.Model, tea.Cmd) {
@@ -628,24 +738,7 @@ func (m *model) updateList(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m.typeKey(k)
 	case "tab":
-		m.dirtyOnly = !m.dirtyOnly
-		m.rebuild()
-	case "ctrl+f":
-		if p, ok := m.selected(); ok && place.RepoOf(p) != "" {
-			return m, m.fetch(place.RepoOf(p))
-		}
-	case "ctrl+g":
-		if p, ok := m.selected(); ok && place.RepoOf(p) != "" {
-			return m, m.handoff(place.RepoOf(p))
-		}
-	case "ctrl+e":
-		if p, ok := m.selected(); ok {
-			return m, m.edit(p.Path, "", 0)
-		}
-	case "ctrl+o":
-		if p, ok := m.selected(); ok {
-			return m, m.open(p.Path)
-		}
+		m.toggleDirty()
 	default:
 		return m.typeKey(k)
 	}

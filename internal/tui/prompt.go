@@ -16,6 +16,8 @@ type prompt struct {
 	confirm bool // y/N instead of text
 	input   textinput.Model
 	submit  func(m *model, value string) (tea.Model, tea.Cmd)
+	editor  func(m *model, value string) (tea.Model, tea.Cmd) // ctrl+e, when set
+	cancel  func(m *model) (tea.Model, tea.Cmd)               // esc or "no", when set
 }
 
 // ask opens a text prompt.
@@ -42,13 +44,24 @@ func (m *model) updatePrompt(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if k.String() == "y" || k.String() == "Y" {
 			return p.submit(m, "")
 		}
+		if p.cancel != nil {
+			return p.cancel(m)
+		}
 		m.flash = "cancelled"
 		return m, nil
 	}
 	switch k.String() {
 	case "esc", "ctrl+c":
 		m.prompt.active = false
+		if p.cancel != nil {
+			return p.cancel(m)
+		}
 		return m, nil
+	case "ctrl+e":
+		if p.editor != nil {
+			m.prompt.active = false
+			return p.editor(m, m.prompt.input.Value())
+		}
 	case "enter":
 		v := strings.TrimSpace(m.prompt.input.Value())
 		if v == "" {
