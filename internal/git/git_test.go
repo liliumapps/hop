@@ -165,7 +165,6 @@ func TestPullRebase(t *testing.T) {
 
 	// Conflict: both change line 2. The rebase is aborted and nothing changes.
 	os.WriteFile(filepath.Join(a, "f.txt"), []byte("1\nA\nthree\n"), 0o644)
-	g(a, "pull", "-q", "--rebase")
 	g(a, "commit", "-qam", "a: line 2")
 	g(a, "push", "-q")
 	os.WriteFile(filepath.Join(b, "f.txt"), []byte("one\nB\nthree\n"), 0o644)
