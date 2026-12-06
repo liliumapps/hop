@@ -162,22 +162,22 @@ func Render(ctx context.Context, absPath, relPath string, opts Options) (*Docume
 
 	// 6. Specialized text renderers (unless Raw mode is requested).
 	if !opts.Raw {
-		switch {
-		case ext == ".md" || ext == ".markdown" || ext == ".mdx":
+		switch ext {
+		case ".md", ".markdown", ".mdx":
 			return renderMarkdown(absPath, relPath, fi, data, truncated, opts)
-		case ext == ".json" || ext == ".jsonc":
+		case ".json", ".jsonc":
 			if doc, ok := renderJSON(absPath, relPath, fi, data, truncated, opts); ok {
 				return doc, nil
 			}
-		case ext == ".jsonl" || ext == ".ndjson":
+		case ".jsonl", ".ndjson":
 			if doc, ok := renderJSONL(absPath, relPath, fi, data, truncated, opts); ok {
 				return doc, nil
 			}
-		case ext == ".csv" || ext == ".tsv":
+		case ".csv", ".tsv":
 			if doc, ok := renderTable(absPath, relPath, fi, data, truncated, ext == ".tsv"); ok {
 				return doc, nil
 			}
-		case ext == ".log":
+		case ".log":
 			return renderLog(absPath, relPath, fi, data, truncated, opts), nil
 		}
 	}
@@ -192,7 +192,7 @@ func Render(ctx context.Context, absPath, relPath string, opts Options) (*Docume
 	return doc, nil
 }
 
-func readCapped(absPath string, limit int64) ([]byte, bool, error) {
+func readCapped(absPath string, limit int64) (data []byte, truncated bool, err error) {
 	f, err := os.Open(absPath)
 	if err != nil {
 		return nil, false, err
@@ -305,7 +305,7 @@ func (d *Document) Len() int {
 }
 
 // TextAt returns the plain text and 1-based source line number (0 if none) of row i.
-func (d *Document) TextAt(i int) (string, int) {
+func (d *Document) TextAt(i int) (text string, line int) {
 	if d == nil || i < 0 || i >= len(d.Lines) {
 		return "", 0
 	}
@@ -397,10 +397,10 @@ func (d *Document) FormatRangeRef(lo, hi int) string {
 			endLine = n
 		}
 	}
-	switch {
-	case startLine == 0:
+	switch startLine {
+	case 0:
 		return d.Path
-	case startLine == endLine:
+	case endLine:
 		return fmt.Sprintf("%s:%d", d.Path, startLine)
 	default:
 		return fmt.Sprintf("%s:%d-%d", d.Path, startLine, endLine)
@@ -466,7 +466,7 @@ func (d *Document) RenderRow(i, width, xoff int, st RenderState) string {
 	}
 
 	var b strings.Builder
-	contentW := width
+	var contentW int
 
 	if d.NumWidth > 0 {
 		gw := d.NumWidth + 2

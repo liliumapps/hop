@@ -40,7 +40,7 @@ func initRepo(t *testing.T) string {
 	write("node_modules/pkg/index.js", "module.exports={}\n")
 	write("notes.swp", "vim swap\n")
 	write("deleted.txt", "soon gone\n")
-	run("add", ".gitignore", "README.md", "src/main.go", "src/.gitignore", "deleted.txt", ".DS_Store")
+	run("add", "-f", ".gitignore", "README.md", "src/main.go", "src/.gitignore", "deleted.txt", ".DS_Store")
 	run("commit", "-q", "-m", "init")
 	// Delete a tracked file without staging the deletion; it must not show in tree.
 	os.Remove(filepath.Join(dir, "deleted.txt"))

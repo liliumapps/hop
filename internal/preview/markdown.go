@@ -274,7 +274,7 @@ func stripInlineMD(s string) string {
 	return strings.TrimSpace(s)
 }
 
-func parseLocalTarget(raw string) (string, int) {
+func parseLocalTarget(raw string) (target string, line int) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || strings.HasPrefix(raw, "#") ||
 		strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") ||
@@ -282,7 +282,6 @@ func parseLocalTarget(raw string) (string, int) {
 		return "", 0
 	}
 	raw = strings.TrimPrefix(raw, "file://")
-	line := 0
 	if i := strings.IndexByte(raw, '#'); i >= 0 {
 		frag := raw[i+1:]
 		raw = raw[:i]

@@ -19,11 +19,23 @@ vet:
 fmt-check:
 	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
-# golangci-lint v2 (see .golangci.yml). CI always runs it; locally it runs when
-# installed: https://golangci-lint.run/welcome/install/
-lint:
-	@if command -v golangci-lint >/dev/null 2>&1; then golangci-lint run ./...; \
-	else echo "golangci-lint not installed: skipping lint (CI runs it)"; fi
+# golangci-lint v2 (see .golangci.yml), pinned to the version CI runs
+# (.github/workflows/ci.yml; keep the two in sync). The release binary is
+# downloaded once into .bin/, so `make check` lints exactly like CI.
+GOLANGCI_LINT_VERSION := 2.4.0
+GOLANGCI_LINT := .bin/golangci-lint-$(GOLANGCI_LINT_VERSION)
+GOOS   := $(shell go env GOOS)
+GOARCH := $(shell go env GOARCH)
+
+$(GOLANGCI_LINT):
+	@mkdir -p .bin
+	@echo "Downloading golangci-lint $(GOLANGCI_LINT_VERSION)"
+	@curl -fsSL https://github.com/golangci/golangci-lint/releases/download/v$(GOLANGCI_LINT_VERSION)/golangci-lint-$(GOLANGCI_LINT_VERSION)-$(GOOS)-$(GOARCH).tar.gz \
+		| tar -xz -C .bin --strip-components=1 golangci-lint-$(GOLANGCI_LINT_VERSION)-$(GOOS)-$(GOARCH)/golangci-lint
+	@mv .bin/golangci-lint $@
+
+lint: $(GOLANGCI_LINT)
+	$(GOLANGCI_LINT) run ./...
 
 check: fmt-check vet lint test
 

@@ -476,19 +476,6 @@ func (m *model) stepFileInFiles(delta int) tea.Cmd {
 	return nil
 }
 
-func (m *model) dirtySet() map[string]bool {
-	out := map[string]bool{}
-	if !m.fs.isGit || m.fs.root == "" {
-		return out
-	}
-	if rs := m.states[m.fs.root]; rs != nil && rs.loaded {
-		for _, f := range rs.st.Files {
-			out[f.Path] = true
-		}
-	}
-	return out
-}
-
 func (m *model) fileStatusMap() map[string]byte {
 	out := map[string]byte{}
 	if !m.fs.isGit || m.fs.root == "" {

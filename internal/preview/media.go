@@ -110,7 +110,7 @@ func renderImage(absPath, relPath string, fi os.FileInfo, opts Options) (*Docume
 
 // sampleRGB area-averages the source rectangle mapped to pixel (col, row),
 // compositing alpha cleanly over a dark terminal background (#181622).
-func sampleRGB(img image.Image, b image.Rectangle, col, row, dstW, dstH int) (uint8, uint8, uint8) {
+func sampleRGB(img image.Image, b image.Rectangle, col, row, dstW, dstH int) (red, green, blue uint8) {
 	x0 := b.Min.X + col*b.Dx()/dstW
 	x1 := max(x0+1, b.Min.X+(col+1)*b.Dx()/dstW)
 	y0 := b.Min.Y + row*b.Dy()/dstH
@@ -155,7 +155,7 @@ type archiveEntry struct {
 func renderArchive(absPath, relPath string, fi os.FileInfo) (*Document, error) {
 	base := strings.ToLower(path.Base(relPath))
 	var entries []archiveEntry
-	kind := "Archive"
+	var kind string
 
 	switch {
 	case strings.HasSuffix(base, ".zip"):

@@ -43,7 +43,7 @@ func richRepo(t *testing.T) string {
 	write("secret.env", "TOKEN=hidden\n")
 	write("app.log", "ignored log\n")
 	write(".DS_Store", "junk\n")
-	run("add", ".gitignore", "README.md", "docs/plan.md", "src/app.go", "data/config.json", "data/scores.csv", ".DS_Store")
+	run("add", "-f", ".gitignore", "README.md", "docs/plan.md", "src/app.go", "data/config.json", "data/scores.csv", ".DS_Store")
 	run("commit", "-q", "-m", "initial")
 	return dir
 }
@@ -196,7 +196,7 @@ func TestQuickOpenGrepAndLiveReload(t *testing.T) {
 
 	// Live auto-reload detects external edit on disk (e.g. from an AI agent).
 	time.Sleep(15 * time.Millisecond)
-	os.WriteFile(filepath.Join(repo, "docs/plan.md"), []byte("# Plan v2\n\nAgent updated this section.\n"), 0o644)
+	os.WriteFile(filepath.Join(repo, "docs", "plan.md"), []byte("# Plan v2\n\nAgent updated this section.\n"), 0o644)
 	drive(m, m.checkPreviewReload())
 	if !strings.Contains(ansi.Strip(m.View()), "Agent updated this section") {
 		t.Errorf("live reload did not pick up updated file:\n%s", ansi.Strip(m.View()))

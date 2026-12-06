@@ -215,7 +215,7 @@ func (m *model) restoreStart(st *state.Start) tea.Cmd {
 
 // recentFilesFor returns entries ordered with project MRU files first, followed
 // by git-dirty and most recently modified files on disk.
-func (m *model) recentFilesFor(root string, entries []filetree.Entry, limit int) ([]filetree.Entry, map[string]bool) {
+func (m *model) recentFilesFor(root string, entries []filetree.Entry, limit int) (ordered []filetree.Entry, dirty map[string]bool) {
 	byPath := make(map[string]filetree.Entry, len(entries))
 	for _, e := range entries {
 		byPath[e.Path] = e
@@ -238,7 +238,7 @@ func (m *model) recentFilesFor(root string, entries []filetree.Entry, limit int)
 		}
 	}
 
-	dirty := map[string]bool{}
+	dirty = map[string]bool{}
 	if rs := m.states[root]; rs != nil && rs.loaded {
 		for _, f := range rs.st.Files {
 			dirty[f.Path] = true

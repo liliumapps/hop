@@ -190,7 +190,7 @@ func wrapANSI(s string, w int) []string {
 }
 
 func wrapPlain(s string, w int) []string {
-	if len(s) == 0 || w <= 0 {
+	if s == "" || w <= 0 {
 		return []string{s}
 	}
 	r := []rune(s)
