@@ -56,6 +56,20 @@ func newSearchState() searchState {
 	return searchState{input: ti}
 }
 
+func (m *model) setSearchEditing(on bool) {
+	m.sr.editing = on
+	if on {
+		m.sr.focusRight = false
+		m.sr.input.PromptStyle = sAccent
+		m.sr.input.Placeholder = "search across files…"
+		m.sr.input.Focus()
+	} else {
+		m.sr.input.PromptStyle = sDim
+		m.sr.input.Placeholder = "/ to search"
+		m.sr.input.Blur()
+	}
+}
+
 func (m *model) openSearchView(root string, isGit bool, v views.View, focusInput bool) tea.Cmd {
 	if root == "" {
 		return nil
@@ -92,24 +106,23 @@ func (m *model) openSearchView(root string, isGit bool, v views.View, focusInput
 		if v.Query != "" {
 			m.sr.input.SetValue(v.Query)
 			m.sr.input.CursorEnd()
-			m.sr.editing = false
+			m.setSearchEditing(false)
 			m.sr.focusRight = m.hideSide
 			cmds = append(cmds, m.runSearchNow())
 			return tea.Batch(cmds...)
 		}
 	}
 
-	if focusInput || strings.TrimSpace(m.sr.input.Value()) == "" {
-		m.sr.editing = true
-		m.sr.focusRight = false
-		m.sr.input.Focus()
+	if focusInput || (!sameSession && strings.TrimSpace(m.sr.input.Value()) == "") {
+		m.setSearchEditing(true)
 	} else {
-		m.sr.editing = false
-		m.sr.input.Blur()
+		m.setSearchEditing(false)
 		if m.hideSide {
 			m.sr.focusRight = true
 		}
-		cmds = append(cmds, m.previewSearchMatch())
+		if len(m.sr.matches) > 0 {
+			cmds = append(cmds, m.previewSearchMatch())
+		}
 	}
 	return tea.Batch(cmds...)
 }
@@ -238,24 +251,29 @@ func (m *model) updateSearch(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := k.String()
 	if m.sr.editing {
 		switch key {
-		case "esc":
-			m.sr.editing = false
-			m.sr.input.Blur()
-			if len(m.sr.matches) == 0 && strings.TrimSpace(m.sr.input.Value()) == "" {
-				return m.leaveRepoView()
-			}
+		case "esc", "tab":
+			m.setSearchEditing(false)
 			return m, nil
+		case "ctrl+v":
+			m.setSearchEditing(false)
+			m.openViewSwitcher()
+			return m, nil
+		case "ctrl+k":
+			m.setSearchEditing(false)
+			m.openPalette()
+			return m, nil
+		case "ctrl+p":
+			m.setSearchEditing(false)
+			return m, m.openQuickOpen()
 		case "enter":
-			m.sr.editing = false
-			m.sr.input.Blur()
+			m.setSearchEditing(false)
 			if m.sr.loading || len(m.sr.matches) == 0 {
 				return m, m.runSearchNow()
 			}
 			return m, m.previewSearchMatch()
 		case "down", "ctrl+n", "ctrl+j":
 			if len(m.sr.matches) > 0 {
-				m.sr.editing = false
-				m.sr.input.Blur()
+				m.setSearchEditing(false)
 				m.sr.cur = min(len(m.sr.matches)-1, m.sr.cur+1)
 				m.keepSearchInView()
 				return m, m.previewSearchMatch()
@@ -299,11 +317,6 @@ func (m *model) updateSearch(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		switch key {
-		case "left", "h":
-			if !m.hideSide {
-				m.sr.focusRight = false
-			}
-			return m, nil
 		case "[":
 			if m.sr.cur > 0 {
 				m.sr.cur--
@@ -324,8 +337,7 @@ func (m *model) updateSearch(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	n := len(m.sr.matches)
 	switch key {
 	case "/", "i":
-		m.sr.editing = true
-		m.sr.input.Focus()
+		m.setSearchEditing(true)
 		m.sr.input.CursorEnd()
 		return m, nil
 	case "R":
@@ -404,8 +416,7 @@ func (m *model) searchMouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if !inSide {
-			m.sr.editing = false
-			m.sr.input.Blur()
+			m.setSearchEditing(false)
 			m.sr.focusRight = true
 			if row := e.Y - 2; row >= 0 {
 				m.pv.moveCursor(m.pv.scroll+row, h)
@@ -414,12 +425,10 @@ func (m *model) searchMouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 		m.sr.focusRight = false
 		if e.Y == 2 {
-			m.sr.editing = true
-			m.sr.input.Focus()
+			m.setSearchEditing(true)
 			return m, nil
 		}
-		m.sr.editing = false
-		m.sr.input.Blur()
+		m.setSearchEditing(false)
 		idx := m.sr.off + e.Y - 3 // topBar + header + input
 		if idx >= 0 && idx < len(m.sr.matches) {
 			m.sr.cur = idx
@@ -487,7 +496,10 @@ func (m *model) searchSidebar(w, h int) []string {
 		return append(out, fit(" "+sErr.Render(m.sr.err.Error()), w))
 	}
 	if strings.TrimSpace(m.sr.input.Value()) == "" {
-		return append(out, fit(sDim.Render(" type to grep files"), w))
+		if m.sr.editing {
+			return append(out, fit(sDim.Render(" type to grep · esc to unfocus"), w))
+		}
+		return append(out, fit(sDim.Render(" / to search · 1-9 switch views"), w))
 	}
 	if len(m.sr.matches) == 0 && !m.sr.loading {
 		return append(out, fit(sDim.Render(" no matches"), w))

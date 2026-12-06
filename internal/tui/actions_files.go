@@ -76,14 +76,15 @@ func init() {
 			name: named("Search text across files (grep)"),
 			run: func(c *actx) tea.Cmd {
 				if c.m.mode == modeSearch {
-					c.m.sr.editing = true
-					c.m.sr.focusRight = false
-					c.m.sr.input.Focus()
+					c.m.setSearchEditing(true)
 					c.m.sr.input.CursorEnd()
 					return nil
 				}
 				dir, isGit := c.m.finderTarget()
-				return c.m.openView(dir, isGit, "search")
+				cmd := c.m.openView(dir, isGit, "search")
+				c.m.setSearchEditing(true)
+				c.m.sr.input.CursorEnd()
+				return cmd
 			}},
 
 		// Changes rendered preview toggle

@@ -121,7 +121,7 @@ func (m *model) activateView(root string, isGit bool, v views.View, selectRel st
 	case views.KindLog:
 		return m.openLogWithView(root, v)
 	case views.KindSearch:
-		return m.openSearchView(root, isGit, v, v.Query == "")
+		return m.openSearchView(root, isGit, v, false)
 	default:
 		return m.openFilesWithView(root, isGit, v, selectRel, line, focusPreview)
 	}

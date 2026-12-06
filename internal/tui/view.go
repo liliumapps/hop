@@ -187,7 +187,7 @@ func (m *model) footer() string {
 			if m.hideSide {
 				keys = append(keys, [2]string{"b", "sidebar"})
 			}
-			keys = append(keys, [2]string{"w", "wrap"}, [2]string{"e", "edit"}, [2]string{"esc", "back"})
+			keys = append(keys, [2]string{"w", "wrap"}, [2]string{"e", "edit"}, [2]string{"esc", "tree"})
 		} else {
 			keys = [][2]string{{":", "commands"}, {"^v", "views"}, {"/", "filter"}, {"^p", "open"}, {"^f", "grep"}}
 			if m.fs.view.ID == "" || m.fs.view.ID == "files" {
@@ -197,7 +197,7 @@ func (m *model) footer() string {
 		}
 	case modeSearch:
 		if m.sr.editing {
-			keys = [][2]string{{"enter", "results"}, {"↓", "first match"}, {"esc", "done"}}
+			keys = [][2]string{{"enter", "results"}, {"↓", "first match"}, {"esc", "unfocus"}, {"^v", "views"}}
 		} else if m.sr.focusRight {
 			keys = [][2]string{{":", "commands"}, {"V", "select"}, {"Y", "ref"}, {"C", "snippet"}, {"[ ]", "match"}, {"e", "edit"}, {"esc", "results"}}
 		} else {

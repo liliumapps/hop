@@ -629,11 +629,6 @@ func (m *model) updateFiles(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		switch key {
-		case "left", "h":
-			if !m.hideSide {
-				m.fs.focusPreview = false
-			}
-			return m, nil
 		case "[":
 			return m, m.stepFileInFiles(-1)
 		case "]":

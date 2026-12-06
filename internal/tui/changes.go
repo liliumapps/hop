@@ -472,29 +472,14 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if m.changesPreview && m.focusDiff {
-		if handled, cmd := m.updatePreviewKeys(k); handled {
-			return m, cmd
-		}
-		if key == "left" || key == "h" {
-			if !m.hideSide {
-				m.focusDiff = false
-			}
-			return m, nil
-		}
-		return m, nil
+		_, cmd := m.updatePreviewKeys(k)
+		return m, cmd
 	}
 
 	switch key {
 	case "left", "h":
 		if m.focusDiff {
-			if m.dx > 0 {
-				m.dx = max(0, m.dx-8)
-				return m, nil
-			}
-			if !m.hideSide {
-				m.focusDiff = false
-				return m, nil
-			}
+			m.dx = max(0, m.dx-8)
 			return m, nil
 		}
 		return m.leaveChanges()

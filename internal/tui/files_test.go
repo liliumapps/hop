@@ -436,3 +436,87 @@ func TestPersistGlobalAndProjectStateAcrossRestarts(t *testing.T) {
 		t.Errorf("resetProjectState scope wrong: B=%v A=%v layout=%v", st2.Project(repoB), st2.Project(repoA), m3.layout)
 	}
 }
+
+func TestSearchEscFocusOutAndViewSwitching(t *testing.T) {
+	dir := richRepo(t)
+	ix := &place.Index{Places: []place.Place{{Name: filepath.Base(dir), Path: dir, Kind: place.Repo}}}
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, OpenDir: dir, OpenView: "files"})
+	_, sizeCmd := m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+	drive(m, tea.Batch(sizeCmd, m.Init()))
+
+	// Press 4 to enter Search (empty -> input focused).
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
+	drive(m, cmd)
+	if m.mode != modeSearch || !m.sr.editing {
+		t.Fatalf("4 should open Search with input focused: mode=%v editing=%v", m.mode, m.sr.editing)
+	}
+
+	// Esc blurs search input WITHOUT leaving Search view, so 2 switches to Files.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	drive(m, cmd)
+	if m.mode != modeSearch || m.sr.editing {
+		t.Fatalf("first Esc in empty Search should unfocus input and stay in Search: mode=%v editing=%v", m.mode, m.sr.editing)
+	}
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	drive(m, cmd)
+	if m.mode != modeFiles {
+		t.Fatalf("2 after Esc should switch to Files, got mode=%v", m.mode)
+	}
+
+	// Returning to Search via 4 keeps input unfocused so 1 switches to Changes immediately.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
+	drive(m, cmd)
+	if m.mode != modeSearch || m.sr.editing {
+		t.Fatalf("returning to Search via 4 should keep input unfocused: mode=%v editing=%v", m.mode, m.sr.editing)
+	}
+	// / focuses search input again; ^v blurs it and opens View Switcher directly.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	drive(m, cmd)
+	if !m.sr.editing {
+		t.Fatal("/ in Search should focus search input")
+	}
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlV})
+	drive(m, cmd)
+	if m.sr.editing || !m.pal.open {
+		t.Fatalf("^v while editing Search should unfocus and open View Switcher: editing=%v pal=%v", m.sr.editing, m.pal.open)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc}) // close picker
+
+	// Second Esc while unfocused in Search leaves repo view to Places.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	drive(m, cmd)
+	if m.mode != modeList {
+		t.Fatalf("Esc while unfocused in Search should return to Places, got mode=%v", m.mode)
+	}
+}
+
+func TestPreviewLeftArrowStaysInFileAndEscReturnsToTree(t *testing.T) {
+	dir := richRepo(t)
+	ix := &place.Index{Places: []place.Place{{Name: filepath.Base(dir), Path: dir, Kind: place.Repo}}}
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, OpenDir: dir, OpenView: "files"})
+	_, sizeCmd := m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+	drive(m, tea.Batch(sizeCmd, m.Init()))
+
+	drive(m, m.selectFileInTree("src/app.go", 0, true))
+	if !m.fs.focusPreview {
+		t.Fatal("expected focus in preview")
+	}
+
+	// Pan right, then hold left all the way past column 0: must stay in preview.
+	m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	if m.pv.x == 0 {
+		t.Fatal("expected right arrow to pan horizontally")
+	}
+	for range 5 {
+		m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	}
+	if m.pv.x != 0 || !m.fs.focusPreview {
+		t.Fatalf("repeated left arrow must clamp at x=0 and stay in preview: x=%d focusPreview=%v", m.pv.x, m.fs.focusPreview)
+	}
+
+	// Only Esc returns focus to the file tree.
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.fs.focusPreview || m.mode != modeFiles {
+		t.Fatalf("Esc should return focus to file tree: mode=%v focusPreview=%v", m.mode, m.fs.focusPreview)
+	}
+}

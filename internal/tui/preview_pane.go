@@ -427,11 +427,8 @@ func (m *model) updatePreviewKeys(k tea.KeyMsg) (bool, tea.Cmd) {
 		m.pv.moveCursor(max(0, m.pv.len()-1), h)
 		return true, m.blameLater()
 	case "left", "h":
-		if m.pv.x > 0 {
-			m.pv.x = max(0, m.pv.x-8)
-			return true, nil
-		}
-		return false, nil
+		m.pv.x = max(0, m.pv.x-8)
+		return true, nil
 	case "right", "l":
 		m.pv.x += 8
 		return true, nil
