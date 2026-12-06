@@ -1,0 +1,200 @@
+package git
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// ListFiles returns all non-ignored, existing files in a git repo, respecting
+// repository .gitignore files, .git/info/exclude, and global core.excludesFile.
+// Paths are slash-separated and relative to dir.
+func ListFiles(ctx context.Context, dir string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	out, err := run(ctx, dir, []string{"ls-files", "-z", "--cached", "--others", "--exclude-standard"})
+	if err != nil {
+		return nil, err
+	}
+	deleted := map[string]bool{}
+	if del, derr := run(ctx, dir, []string{"ls-files", "-z", "--deleted"}); derr == nil && len(del) > 0 {
+		for _, p := range strings.Split(string(del), "\x00") {
+			if p != "" {
+				deleted[p] = true
+			}
+		}
+	}
+	seen := make(map[string]bool)
+	var files []string
+	for _, p := range strings.Split(string(out), "\x00") {
+		if p == "" || deleted[p] || seen[p] {
+			continue
+		}
+		seen[p] = true
+		files = append(files, p)
+	}
+	return files, nil
+}
+
+// GrepMatch is one search match inside a file.
+type GrepMatch struct {
+	Path string // slash-separated, relative to dir
+	Line int    // 1-based line number
+	Text string // matching line text
+}
+
+// Grep searches text files under dir for query (case-insensitive substring),
+// respecting .gitignore and skipping binary/junk files. Uses ripgrep when
+// installed, falling back to git grep, then a built-in walker.
+func Grep(ctx context.Context, dir, query string, isGit bool, limit int) ([]GrepMatch, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	if rg, err := exec.LookPath("rg"); err == nil {
+		return grepRG(ctx, rg, dir, query, limit)
+	}
+	if isGit {
+		return grepGit(ctx, dir, query, limit)
+	}
+	return grepWalk(ctx, dir, query, limit)
+}
+
+func grepRG(ctx context.Context, rg, dir, query string, limit int) ([]GrepMatch, error) {
+	// Smart case: case-insensitive unless query contains uppercase.
+	args := []string{
+		"--vimgrep", "--fixed-strings", "--smart-case", "--no-heading", "--color=never",
+		"--max-filesize=1M", "--max-columns=300", "--max-columns-preview",
+		"--glob", "!.git/",
+		"--glob", "!node_modules/",
+		"--glob", "!dist/",
+		"--glob", "!build/",
+		"--glob", "!target/",
+		"--glob", "!vendor/",
+		"--glob", "!*.min.js",
+		"--glob", "!*.min.css",
+		"--", query, ".",
+	}
+	cmd := exec.CommandContext(ctx, rg, args...)
+	cmd.Dir = dir
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	err := cmd.Run()
+	if err != nil {
+		// Exit code 1 means no matches in ripgrep.
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 1 {
+			return nil, nil
+		}
+		if out.Len() == 0 {
+			return nil, err
+		}
+	}
+	return parseColonMatches(out.Bytes(), limit, true), nil
+}
+
+func grepGit(ctx context.Context, dir, query string, limit int) ([]GrepMatch, error) {
+	args := []string{"grep", "-n", "-I", "-F", "--no-color"}
+	if query == strings.ToLower(query) {
+		args = append(args, "-i")
+	}
+	args = append(args, "--", query)
+	out, err := run(ctx, dir, args, 1)
+	if err != nil {
+		return nil, err
+	}
+	return parseColonMatches(out, limit, false), nil
+}
+
+func parseColonMatches(data []byte, limit int, hasCol bool) []GrepMatch {
+	var out []GrepMatch
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 64*1024), 512*1024)
+	for sc.Scan() && len(out) < limit {
+		line := sc.Text()
+		parts := 3
+		if hasCol {
+			parts = 4
+		}
+		f := strings.SplitN(line, ":", parts)
+		if len(f) < parts {
+			continue
+		}
+		n, err := strconv.Atoi(f[1])
+		if err != nil || n < 1 {
+			continue
+		}
+		p := strings.TrimPrefix(filepath.ToSlash(f[0]), "./")
+		text := f[parts-1]
+		out = append(out, GrepMatch{Path: p, Line: n, Text: strings.TrimSpace(text)})
+	}
+	return out
+}
+
+func grepWalk(ctx context.Context, dir, query string, limit int) ([]GrepMatch, error) {
+	smartLower := query == strings.ToLower(query)
+	needle := query
+	if smartLower {
+		needle = strings.ToLower(query)
+	}
+	skipDirs := map[string]bool{
+		".git": true, "node_modules": true, "dist": true, "build": true,
+		"target": true, "vendor": true, "__pycache__": true, ".venv": true,
+		".next": true, ".cache": true,
+	}
+	var out []GrepMatch
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || ctx.Err() != nil || len(out) >= limit {
+			if len(out) >= limit || ctx.Err() != nil {
+				return fs.SkipAll
+			}
+			return nil
+		}
+		if d.IsDir() {
+			if p != dir && skipDirs[d.Name()] {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		fi, err := d.Info()
+		if err != nil || fi.Size() == 0 || fi.Size() > 1<<20 {
+			return nil
+		}
+		data, err := os.ReadFile(p)
+		if err != nil || bytes.IndexByte(data[:min(len(data), 4096)], 0) >= 0 {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		sc := bufio.NewScanner(bytes.NewReader(data))
+		for ln := 1; sc.Scan() && len(out) < limit; ln++ {
+			txt := sc.Text()
+			hay := txt
+			if smartLower {
+				hay = strings.ToLower(txt)
+			}
+			if strings.Contains(hay, needle) {
+				out = append(out, GrepMatch{Path: rel, Line: ln, Text: strings.TrimSpace(txt)})
+			}
+		}
+		return nil
+	})
+	return out, nil
+}

@@ -85,13 +85,13 @@ func (m *model) View() string {
 	if m.quitting || m.width == 0 {
 		return ""
 	}
-	return m.withHelp(m.withPalette(m.withPrompt(m.frame())))
+	return m.withHelp(m.withFinder(m.withPalette(m.withPrompt(m.frame()))))
 }
 
 // withPrompt draws an open prompt (a question or a text box) over the last
-// two lines of the list screens; the changes screen places it itself.
+// two lines of the list screens; the changes/files screens place it themselves.
 func (m *model) withPrompt(frame string) string {
-	if !m.prompt.active || m.repo != "" {
+	if !m.prompt.active || m.mode != modeList {
 		return frame
 	}
 	lines := strings.Split(frame, "\n")
@@ -104,10 +104,14 @@ func (m *model) withPrompt(frame string) string {
 }
 
 func (m *model) frame() string {
-	if m.repo != "" {
+	switch m.mode {
+	case modeChanges:
 		return m.viewChangesFrame()
+	case modeFiles:
+		return m.viewFilesFrame()
+	default:
+		return m.viewFull()
 	}
-	return m.viewFull()
 }
 
 func indexOf(keys [][2]string, k string) int {
@@ -121,32 +125,74 @@ func indexOf(keys [][2]string, k string) int {
 
 func (m *model) footer() string {
 	// The global list has no status line: running jobs take the key line.
-	if jl := m.jobLine(); jl != "" && m.repo == "" && len(m.scopes) == 0 {
+	if jl := m.jobLine(); jl != "" && m.mode == modeList && len(m.scopes) == 0 {
 		return fit(" "+jl, m.width)
 	}
 	if m.flash != "" {
 		return fit(sYellow.Render(" "+m.flash), m.width)
 	}
 	var keys [][2]string
-	if m.repo != "" {
+	switch m.mode {
+	case modeChanges:
 		focus := "diff"
+		if m.changesPreview {
+			focus = "preview"
+		}
 		if m.focusDiff {
 			focus = "files"
 		}
-		keys = [][2]string{{"/", "commands"}, {"space", "stage"}, {"tab", focus}, {"e", "edit"}, {"←", "back"}}
-	} else {
+		pvLabel := "preview"
+		if m.changesPreview {
+			pvLabel = "diff"
+		}
+		keys = [][2]string{{":", "commands"}, {"2", "files"}, {"p", pvLabel}, {"space", "stage"}, {"tab", focus}, {"/", "search"}, {"^p", "open"}, {"e", "edit"}, {"←", "back"}}
+		if m.focusDiff {
+			keys = [][2]string{{":", "commands"}, {"p", pvLabel}, {"V", "select"}, {"Y", "ref"}, {"C", "snippet"}, {"/", "search"}, {"tab", "sidebar"}, {"e", "edit"}, {"esc", "back"}}
+		}
+	case modeFiles:
+		if m.fs.filtering {
+			keys = [][2]string{{"enter", "preview"}, {"↑↓", "select"}, {"esc", "clear filter"}}
+		} else if m.fs.focusPreview {
+			keys = [][2]string{{":", "commands"}, {"/", "search"}, {"V", "select"}, {"Y", "ref"}, {"C", "snippet"}}
+			if m.pv.doc != nil && m.pv.doc.CanToggleRaw {
+				lbl := "raw"
+				if m.pv.raw {
+					lbl = "rendered"
+				}
+				keys = append(keys, [2]string{"m", lbl})
+			}
+			if m.pv.doc != nil && len(m.pv.doc.Outline) > 0 {
+				keys = append(keys, [2]string{"O", "outline"})
+			}
+			keys = append(keys, [2]string{"w", "wrap"}, [2]string{"e", "edit"}, [2]string{"esc", "sidebar"})
+		} else {
+			if m.fs.isGit {
+				keys = append(keys, [2]string{"1", "changes"})
+			}
+			keys = append(keys, [2]string{":", "commands"}, [2]string{"/", "filter"}, [2]string{"^p", "open"}, [2]string{"^f", "grep"}, [2]string{"t", fileViewNames[(m.fs.kind+1)%3]}, [2]string{".", "ignored"}, [2]string{"tab", "preview"}, [2]string{"←", "back"})
+		}
+	default:
 		changed := "changed only"
 		if m.dirtyOnly {
 			changed = "show all"
 		}
-		keys = [][2]string{{"/", "commands"}, {"enter", "go"}, {"→", "changes"}, {"tab", changed}, {"^e", "edit"}, {"^o", "open"}, {"^g", "git tool"}}
+		keys = [][2]string{{"^k", "commands"}, {"enter", "go"}, {"→", "open"}, {"^p", "files"}, {"^f", "grep"}, {"tab", changed}, {"^e", "edit"}}
 		if h := m.escHint(); h != "" {
 			keys = append(keys, [2]string{"esc", h})
 		} else {
 			keys = append(keys, [2]string{"^c", "quit"})
 		}
-		if p, ok := m.selected(); ok && p.Kind == place.Group {
-			keys[indexOf(keys, "→")][1] = "open folder"
+		if p, ok := m.selected(); ok {
+			switch {
+			case p.Kind == place.Group:
+				keys[indexOf(keys, "→")][1] = "open folder"
+			case place.RepoOf(p) != "":
+				if rs := m.states[place.RepoOf(p)]; rs != nil && rs.loaded && !rs.st.Dirty() {
+					keys[indexOf(keys, "→")][1] = "files"
+				} else {
+					keys[indexOf(keys, "→")][1] = "changes"
+				}
+			}
 		}
 		if m.canLeaveScope() {
 			keys = append(keys[:1:1], append([][2]string{{"←", "back"}}, keys[1:]...)...)

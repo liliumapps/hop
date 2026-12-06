@@ -1,0 +1,828 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"path"
+	"path/filepath"
+	"strings"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/liliumapps/hop/internal/discover"
+	"github.com/liliumapps/hop/internal/filetree"
+	"github.com/liliumapps/hop/internal/git"
+)
+
+type fileViewKind uint8
+
+const (
+	fvTree fileViewKind = iota
+	fvRecent
+	fvDocs
+)
+
+var fileViewNames = [...]string{"Tree", "Recent", "Docs"}
+
+type filesState struct {
+	root          string
+	isGit         bool
+	loading       bool
+	entries       []filetree.Entry
+	tree          *filetree.Tree
+	rows          []filetree.Row
+	flat          []filetree.Entry
+	kind          fileViewKind
+	showIgnored   bool
+	filtering     bool
+	filter        textinput.Model
+	cur           int
+	off           int
+	selected      string
+	pendingSelect string
+	pendingLine   int
+	pendingFocus  bool
+	focusPreview  bool
+}
+
+type filesMsg struct {
+	root        string
+	showIgnored bool
+	entries     []filetree.Entry
+	err         error
+}
+
+func newFilesState(showIgnored bool) filesState {
+	ti := textinput.New()
+	ti.Prompt = "/ "
+	ti.PromptStyle = sAccent
+	ti.Placeholder = "filter files"
+	return filesState{
+		showIgnored: showIgnored,
+		filter:      ti,
+	}
+}
+
+func (m *model) openFiles(dir string, isGit bool, selectRel string, line int, focusPreview bool) tea.Cmd {
+	if dir == "" {
+		return nil
+	}
+	sameRoot := dir == m.fs.root && len(m.fs.entries) > 0
+	m.mode = modeFiles
+	m.changesPreview = false
+	if isGit {
+		if m.repo != dir {
+			m.repo = dir
+			m.repos = []string{dir}
+			m.multiRoot = ""
+		}
+	} else {
+		m.repo = ""
+		m.repos = nil
+	}
+	m.fs.root = dir
+	m.fs.isGit = isGit
+	m.fs.filtering = false
+	m.fs.filter.Blur()
+	m.fs.filter.SetValue("")
+
+	var cmds []tea.Cmd
+	if isGit {
+		cmds = append(cmds, m.requestStatus(dir, false), m.requestGitInfo(dir))
+	}
+	if !sameRoot {
+		m.fs.entries = nil
+		m.fs.tree = nil
+		m.fs.rows = nil
+		m.fs.flat = nil
+		m.fs.cur, m.fs.off = 0, 0
+		m.fs.selected = ""
+		m.fs.pendingSelect = selectRel
+		m.fs.pendingLine = line
+		m.fs.pendingFocus = focusPreview
+		m.fs.focusPreview = focusPreview
+		m.pv.clear()
+		if selectRel != "" {
+			// Immediately kick off preview of target file while the tree scans in parallel!
+			m.pv.pendingL = line
+			cmds = append(cmds, m.requestPreview(filepath.Join(dir, filepath.FromSlash(selectRel)), selectRel, false))
+		}
+		cmds = append(cmds, m.loadFileTree(dir, isGit))
+		return tea.Batch(cmds...)
+	}
+
+	if selectRel != "" {
+		cmds = append(cmds, m.selectFileInTree(selectRel, line, focusPreview))
+	} else {
+		m.fs.focusPreview = focusPreview
+		m.rebuildFilesSidebar()
+		cmds = append(cmds, m.previewSelectedFile())
+	}
+	return tea.Batch(cmds...)
+}
+
+func (m *model) loadFileTree(root string, isGit bool) tea.Cmd {
+	if root == "" {
+		return nil
+	}
+	m.fs.loading = true
+	opts := filetree.Options{
+		IsGit:       isGit,
+		ShowIgnored: m.fs.showIgnored,
+		ExtraIgnore: m.env.FileIgnore,
+	}
+	return func() tea.Msg {
+		entries, err := filetree.Scan(context.Background(), root, opts)
+		return filesMsg{root: root, showIgnored: opts.ShowIgnored, entries: entries, err: err}
+	}
+}
+
+func (m *model) applyFilesMsg(msg filesMsg) tea.Cmd {
+	if msg.root != m.fs.root || msg.showIgnored != m.fs.showIgnored {
+		return nil
+	}
+	m.fs.loading = false
+	if msg.err != nil {
+		m.flash = "files: " + msg.err.Error()
+		return nil
+	}
+	var prevExpanded map[string]bool
+	if m.fs.tree != nil {
+		prevExpanded = m.fs.tree.Expanded()
+	}
+	m.fs.entries = msg.entries
+	m.fs.tree = filetree.NewTree(msg.entries)
+	if len(prevExpanded) > 0 {
+		m.fs.tree.RestoreExpanded(prevExpanded)
+	}
+
+	target := m.fs.pendingSelect
+	line := m.fs.pendingLine
+	focus := m.fs.pendingFocus
+	m.fs.pendingSelect = ""
+	m.fs.pendingLine = 0
+	m.fs.pendingFocus = false
+
+	if target != "" {
+		return m.selectFileInTree(target, line, focus)
+	}
+	if m.fs.selected == "" {
+		// Default to README.md or the first file for an immediately useful preview.
+		if def := defaultFile(msg.entries); def != "" {
+			m.fs.tree.Reveal(def)
+			m.fs.selected = def
+		}
+	}
+	m.rebuildFilesSidebar()
+	return m.previewSelectedFile()
+}
+
+func defaultFile(entries []filetree.Entry) string {
+	for _, want := range []string{"README.md", "readme.md", "CLAUDE.md", "AGENTS.md", "README"} {
+		for _, e := range entries {
+			if e.Path == want {
+				return e.Path
+			}
+		}
+	}
+	for _, e := range entries {
+		if !strings.Contains(e.Path, "/") {
+			return e.Path
+		}
+	}
+	if len(entries) > 0 {
+		return entries[0].Path
+	}
+	return ""
+}
+
+func (m *model) isFlatFiles() bool {
+	return m.fs.kind != fvTree || m.fs.filtering || strings.TrimSpace(m.fs.filter.Value()) != ""
+}
+
+func (m *model) filesSidebarLen() int {
+	if m.isFlatFiles() {
+		return len(m.fs.flat)
+	}
+	return len(m.fs.rows)
+}
+
+func (m *model) filesSidebarRows() int {
+	h := m.bodyHeight() - 1 // header line
+	if m.fs.filtering {
+		h--
+	}
+	return max(1, h)
+}
+
+func (m *model) rebuildFilesSidebar() {
+	keep := m.fs.selected
+	q := strings.TrimSpace(m.fs.filter.Value())
+	if q != "" {
+		base := m.fs.entries
+		switch m.fs.kind {
+		case fvDocs:
+			base = filetree.Docs(base)
+		case fvRecent:
+			base = filetree.Recent(m.fs.root, base, m.dirtySet())
+		}
+		m.fs.flat = filetree.Filter(base, q, 500)
+	} else {
+		switch m.fs.kind {
+		case fvTree:
+			if m.fs.tree != nil {
+				m.fs.rows = m.fs.tree.Rows()
+			} else {
+				m.fs.rows = nil
+			}
+			m.fs.flat = nil
+		case fvRecent:
+			m.fs.flat = filetree.Recent(m.fs.root, m.fs.entries, m.dirtySet())
+		case fvDocs:
+			m.fs.flat = filetree.Docs(m.fs.entries)
+		}
+	}
+
+	n := m.filesSidebarLen()
+	if n == 0 {
+		m.fs.cur, m.fs.off = 0, 0
+		return
+	}
+	idx := -1
+	if keep != "" {
+		if m.isFlatFiles() {
+			for i, e := range m.fs.flat {
+				if e.Path == keep {
+					idx = i
+					break
+				}
+			}
+		} else {
+			for i, r := range m.fs.rows {
+				if r.Path == keep {
+					idx = i
+					break
+				}
+			}
+		}
+	}
+	if idx >= 0 {
+		m.fs.cur = idx
+	} else {
+		m.fs.cur = max(0, min(m.fs.cur, n-1))
+	}
+	m.keepFilesInView()
+	m.syncSelectedPath()
+}
+
+func (m *model) keepFilesInView() {
+	h := m.filesSidebarRows()
+	n := m.filesSidebarLen()
+	if m.fs.cur < m.fs.off {
+		m.fs.off = m.fs.cur
+	}
+	if m.fs.cur >= m.fs.off+h {
+		m.fs.off = m.fs.cur - h + 1
+	}
+	m.fs.off = max(0, min(m.fs.off, max(0, n-h)))
+}
+
+func (m *model) syncSelectedPath() {
+	if m.isFlatFiles() {
+		if m.fs.cur >= 0 && m.fs.cur < len(m.fs.flat) {
+			m.fs.selected = m.fs.flat[m.fs.cur].Path
+		}
+		return
+	}
+	if m.fs.cur >= 0 && m.fs.cur < len(m.fs.rows) {
+		m.fs.selected = m.fs.rows[m.fs.cur].Path
+	}
+}
+
+func (m *model) selectedFilePath() (string, bool) {
+	if m.isFlatFiles() {
+		if m.fs.cur >= 0 && m.fs.cur < len(m.fs.flat) {
+			return m.fs.flat[m.fs.cur].Path, true
+		}
+		return "", false
+	}
+	if m.fs.cur >= 0 && m.fs.cur < len(m.fs.rows) && !m.fs.rows[m.fs.cur].Dir {
+		return m.fs.rows[m.fs.cur].Path, true
+	}
+	return "", false
+}
+
+func (m *model) selectFileInTree(rel string, line int, focusPreview bool) tea.Cmd {
+	rel = filepath.ToSlash(strings.TrimPrefix(rel, "./"))
+	m.fs.filtering = false
+	m.fs.filter.Blur()
+	m.fs.filter.SetValue("")
+	m.fs.kind = fvTree
+	if m.fs.tree != nil {
+		m.fs.tree.Reveal(rel)
+	}
+	m.fs.selected = rel
+	m.rebuildFilesSidebar()
+	m.fs.focusPreview = focusPreview
+	if line > 0 {
+		m.pv.pendingL = line
+	}
+	abs := filepath.Join(m.fs.root, filepath.FromSlash(rel))
+	if abs == m.pv.absPath && line > 0 && m.pv.doc != nil {
+		row := m.pv.doc.RowForLine(line)
+		h := m.diffRows()
+		m.pv.pendingL = 0
+		m.pv.scrollTo(max(0, row-h/3), h)
+		m.pv.moveCursor(row, h)
+		return nil
+	}
+	return m.requestPreview(abs, rel, false)
+}
+
+func (m *model) previewSelectedFile() tea.Cmd {
+	rel, ok := m.selectedFilePath()
+	if !ok {
+		return nil
+	}
+	abs := filepath.Join(m.fs.root, filepath.FromSlash(rel))
+	return m.requestPreview(abs, rel, false)
+}
+
+func (m *model) stepFileInFiles(delta int) tea.Cmd {
+	n := m.filesSidebarLen()
+	if n == 0 {
+		return nil
+	}
+	for i := m.fs.cur + delta; i >= 0 && i < n; i += delta {
+		if m.isFlatFiles() || !m.fs.rows[i].Dir {
+			m.fs.cur = i
+			m.keepFilesInView()
+			m.syncSelectedPath()
+			return m.previewSelectedFile()
+		}
+	}
+	return nil
+}
+
+func (m *model) dirtySet() map[string]bool {
+	out := map[string]bool{}
+	if !m.fs.isGit || m.fs.root == "" {
+		return out
+	}
+	if rs := m.states[m.fs.root]; rs != nil && rs.loaded {
+		for _, f := range rs.st.Files {
+			out[f.Path] = true
+		}
+	}
+	return out
+}
+
+func (m *model) fileStatusMap() map[string]byte {
+	out := map[string]byte{}
+	if !m.fs.isGit || m.fs.root == "" {
+		return out
+	}
+	rs := m.states[m.fs.root]
+	if rs == nil || !rs.loaded {
+		return out
+	}
+	for _, f := range rs.st.Files {
+		out[f.Path] = gitFileCode(f)
+	}
+	return out
+}
+
+func gitFileCode(f git.File) byte {
+	switch {
+	case f.Conflict:
+		return 'U'
+	case f.Untrack:
+		return '?'
+	case f.Y != '.':
+		return f.Y
+	default:
+		return f.X
+	}
+}
+
+func (m *model) leaveRepoView() (tea.Model, tea.Cmd) {
+	if m.env.DirectFile && len(m.ix.Places) == 0 {
+		return m.quit()
+	}
+	m.mode = modeList
+	m.repo, m.repos, m.focusDiff, m.changesPreview = "", nil, false, false
+	m.dsel = -1
+	m.dsearch = ""
+	m.dhits = nil
+	m.dhitSet = nil
+	m.rebuild()
+	return m, tea.Batch(m.badgeCmds(), m.previewCmd())
+}
+
+// openPlaceSmart opens a repo in Changes if dirty, or Files if clean.
+func (m *model) openPlaceSmart(repo string) tea.Cmd {
+	if rs := m.states[repo]; rs != nil && rs.loaded && rs.st.Err == nil && !rs.st.Dirty() {
+		return m.openFiles(repo, true, "", 0, false)
+	}
+	return m.openChanges(repo)
+}
+
+func (m *model) openPlaceFiles(p string) tea.Cmd {
+	return m.openFiles(p, discover.IsRepo(p), "", 0, false)
+}
+
+func (m *model) updateFiles(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := k.String()
+	// Inline sidebar filter captures typing cleanly.
+	if m.fs.filtering {
+		switch key {
+		case "esc":
+			m.fs.filtering = false
+			m.fs.filter.Blur()
+			m.fs.filter.SetValue("")
+			m.rebuildFilesSidebar()
+			return m, m.previewSelectedFile()
+		case "enter":
+			m.fs.filtering = false
+			m.fs.filter.Blur()
+			if rel, ok := m.selectedFilePath(); ok {
+				return m, m.selectFileInTree(rel, 0, true)
+			}
+			return m, nil
+		case "up", "ctrl+p", "ctrl+k":
+			m.fs.cur = max(0, m.fs.cur-1)
+			m.keepFilesInView()
+			m.syncSelectedPath()
+			return m, m.previewSelectedFile()
+		case "down", "ctrl+n", "ctrl+j":
+			m.fs.cur = min(max(0, m.filesSidebarLen()-1), m.fs.cur+1)
+			m.keepFilesInView()
+			m.syncSelectedPath()
+			return m, m.previewSelectedFile()
+		}
+		before := m.fs.filter.Value()
+		var cmd tea.Cmd
+		m.fs.filter, cmd = m.fs.filter.Update(k)
+		if m.fs.filter.Value() != before {
+			m.fs.cur = 0
+			m.rebuildFilesSidebar()
+			cmd = tea.Batch(cmd, m.previewSelectedFile())
+		}
+		return m, cmd
+	}
+
+	switch key {
+	case "q":
+		if m.env.KeepOpen {
+			return m.leaveRepoView()
+		}
+		return m.quit()
+	case "tab":
+		m.fs.focusPreview = !m.fs.focusPreview
+		return m, nil
+	case "esc":
+		if m.pv.selStart >= 0 {
+			m.pv.selStart = -1
+			return m, nil
+		}
+		if m.pv.search != "" {
+			m.pv.setSearch("", m.diffRows())
+			return m, nil
+		}
+		if m.fs.focusPreview && !m.hideSide {
+			m.fs.focusPreview = false
+			return m, nil
+		}
+		if m.fs.kind != fvTree {
+			m.fs.kind = fvTree
+			m.rebuildFilesSidebar()
+			return m, nil
+		}
+		if m.env.DirectFile {
+			return m.quit()
+		}
+		return m.leaveRepoView()
+	case "backspace":
+		if m.env.DirectFile {
+			return m.quit()
+		}
+		return m.leaveRepoView()
+	}
+
+	// Preview-focused keys.
+	if m.fs.focusPreview {
+		if handled, cmd := m.updatePreviewKeys(k); handled {
+			return m, cmd
+		}
+		switch key {
+		case "left", "h":
+			if !m.hideSide {
+				m.fs.focusPreview = false
+			}
+			return m, nil
+		case "[":
+			return m, m.stepFileInFiles(-1)
+		case "]":
+			return m, m.stepFileInFiles(1)
+		}
+		return m, nil
+	}
+
+	// Sidebar-focused keys.
+	n := m.filesSidebarLen()
+	switch key {
+	case "up", "k":
+		if n > 0 {
+			m.fs.cur = max(0, m.fs.cur-1)
+			m.keepFilesInView()
+			m.syncSelectedPath()
+			return m, m.previewSelectedFile()
+		}
+	case "down", "j":
+		if n > 0 {
+			m.fs.cur = min(n-1, m.fs.cur+1)
+			m.keepFilesInView()
+			m.syncSelectedPath()
+			return m, m.previewSelectedFile()
+		}
+	case "pgup", "ctrl+u", "K":
+		h := m.diffRows()
+		m.pv.scrollTo(m.pv.scroll-max(1, h/2), h)
+		m.pv.keepCursorInView(h)
+	case "pgdown", "ctrl+d", "J":
+		h := m.diffRows()
+		m.pv.scrollTo(m.pv.scroll+max(1, h/2), h)
+		m.pv.keepCursorInView(h)
+	case "home":
+		m.fs.cur = 0
+		m.keepFilesInView()
+		m.syncSelectedPath()
+		return m, m.previewSelectedFile()
+	case "end", "G":
+		if n > 0 {
+			m.fs.cur = n - 1
+			m.keepFilesInView()
+			m.syncSelectedPath()
+			return m, m.previewSelectedFile()
+		}
+	case "enter", "right", "l":
+		if !m.isFlatFiles() && m.fs.cur >= 0 && m.fs.cur < len(m.fs.rows) && m.fs.rows[m.fs.cur].Dir {
+			r := m.fs.rows[m.fs.cur]
+			if key == "enter" {
+				m.fs.tree.Toggle(r.Path)
+			} else {
+				m.fs.tree.Expand(r.Path)
+			}
+			m.rebuildFilesSidebar()
+			return m, nil
+		}
+		if _, ok := m.selectedFilePath(); ok {
+			m.fs.focusPreview = true
+			return m, m.previewSelectedFile()
+		}
+	case "left", "h":
+		if !m.isFlatFiles() && m.fs.cur >= 0 && m.fs.cur < len(m.fs.rows) {
+			r := m.fs.rows[m.fs.cur]
+			if r.Dir && r.Expanded {
+				m.fs.tree.Collapse(r.Path)
+				m.rebuildFilesSidebar()
+				return m, nil
+			}
+			if parent := path.Dir(r.Path); parent != "." && parent != "" {
+				m.fs.selected = parent
+				m.rebuildFilesSidebar()
+				return m, nil
+			}
+		}
+		if m.env.DirectFile {
+			return m.quit()
+		}
+		return m.leaveRepoView()
+	case "/":
+		m.fs.filtering = true
+		m.fs.filter.Focus()
+		return m, nil
+	case "O":
+		m.openOutlinePicker()
+	}
+	return m, nil
+}
+
+func (m *model) filesMouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
+	inSide := !m.hideSide && e.X < m.sideWidth()
+	h := m.diffRows()
+	switch e.Button {
+	case tea.MouseButtonWheelUp:
+		if inSide {
+			m.fs.cur = max(0, m.fs.cur-1)
+			m.keepFilesInView()
+			m.syncSelectedPath()
+			return m, m.previewSelectedFile()
+		}
+		m.pv.follow = false
+		m.pv.scrollTo(m.pv.scroll-3, h)
+		m.pv.keepCursorInView(h)
+	case tea.MouseButtonWheelDown:
+		if inSide {
+			m.fs.cur = min(max(0, m.filesSidebarLen()-1), m.fs.cur+1)
+			m.keepFilesInView()
+			m.syncSelectedPath()
+			return m, m.previewSelectedFile()
+		}
+		m.pv.scrollTo(m.pv.scroll+3, h)
+		m.pv.keepCursorInView(h)
+	case tea.MouseButtonLeft:
+		if e.Action != tea.MouseActionPress {
+			return m, nil
+		}
+		if !inSide {
+			m.fs.focusPreview = true
+			if row := e.Y - 2; row >= 0 {
+				m.pv.moveCursor(m.pv.scroll+row, h)
+			}
+			return m, m.blameLater()
+		}
+		m.fs.focusPreview = false
+		headerLines := 2 // topBar + sidebar header
+		if m.fs.filtering {
+			headerLines++
+		}
+		idx := m.fs.off + e.Y - headerLines
+		if idx >= 0 && idx < m.filesSidebarLen() {
+			m.fs.cur = idx
+			m.syncSelectedPath()
+			if !m.isFlatFiles() && m.fs.rows[idx].Dir {
+				m.fs.tree.Toggle(m.fs.rows[idx].Path)
+				m.rebuildFilesSidebar()
+				return m, nil
+			}
+			return m, m.previewSelectedFile()
+		}
+	}
+	return m, nil
+}
+
+func (m *model) viewFilesFrame() string {
+	h := m.bodyHeight()
+	body := m.viewFilesBody(h)
+	for len(body) < h {
+		body = append(body, "")
+	}
+	bottom := [2]string{m.filesStatusLine(), m.footer()}
+	if m.prompt.active {
+		bottom = m.promptLines()
+	}
+	return strings.Join(append(append([]string{m.topBar()}, body[:h]...), bottom[0], bottom[1]), "\n")
+}
+
+func (m *model) viewFilesBody(h int) []string {
+	sw, dw := m.sideWidth(), m.diffWidth()
+	left := m.filesSidebar(sw, h)
+	right := m.renderPreviewPane(dw, h, m.fs.focusPreview, false)
+	out := make([]string, h)
+	div := sDivider.Render(" │ ")
+	for i := 0; i < h; i++ {
+		r := ""
+		if i < len(right) {
+			r = right[i]
+		}
+		if sw == 0 {
+			out[i] = r
+			continue
+		}
+		l := strings.Repeat(" ", sw)
+		if i < len(left) {
+			l = left[i]
+		}
+		out[i] = l + div + r
+	}
+	return out
+}
+
+func (m *model) filesSidebar(w, h int) []string {
+	if w == 0 {
+		return nil
+	}
+	out := make([]string, 0, h)
+	// Header: mode label + count + ignored indicator.
+	hdr := " " + sSection.Render(strings.ToUpper(fileViewNames[m.fs.kind]))
+	hdr += sDim.Render(fmt.Sprintf("  %d", m.filesSidebarLen()))
+	if m.fs.showIgnored {
+		hdr += sOrange.Render("  +ignored")
+	}
+	out = append(out, fit(hdr, w))
+
+	if m.fs.filtering {
+		out = append(out, fit(" "+m.fs.filter.View(), w))
+	}
+
+	if m.fs.loading && len(m.fs.entries) == 0 {
+		return append(out, fit(sDim.Render(" scanning files…"), w))
+	}
+	if m.filesSidebarLen() == 0 {
+		if m.fs.filtering {
+			return append(out, fit(sDim.Render(" no matching files"), w))
+		}
+		return append(out, fit(sDim.Render(" (no files)"), w))
+	}
+
+	status := m.fileStatusMap()
+
+	if m.isFlatFiles() {
+		for i := m.fs.off; i < len(m.fs.flat) && len(out) < h; i++ {
+			e := m.fs.flat[i]
+			sel := i == m.fs.cur
+			cursor := seg{"  ", plain}
+			if sel {
+				if m.fs.focusPreview {
+					cursor = seg{"▌ ", sDim}
+				} else {
+					cursor = seg{"▌ ", sAccent}
+				}
+			}
+			name := path.Base(e.Path)
+			dir := path.Dir(e.Path)
+			if dir == "." {
+				dir = ""
+			}
+			nameStyle := plain
+			if e.Ignored {
+				nameStyle = sDimmer
+			}
+			segs := []seg{cursor}
+			if code, ok := status[e.Path]; ok {
+				segs = append(segs, seg{string(code) + " ", statusStyle(code)})
+			} else {
+				segs = append(segs, seg{"  ", plain})
+			}
+			segs = append(segs, seg{name, nameStyle})
+			if dir != "" {
+				used := 4 + len(name) + 1
+				if room := w - used; room > 3 {
+					segs = append(segs, seg{" " + tail(dir, room), sDimmer})
+				}
+			}
+			out = append(out, line(w, sel && !m.fs.focusPreview, segs...))
+		}
+		return out
+	}
+
+	for i := m.fs.off; i < len(m.fs.rows) && len(out) < h; i++ {
+		r := m.fs.rows[i]
+		sel := i == m.fs.cur
+		cursor := seg{"  ", plain}
+		if sel {
+			if m.fs.focusPreview {
+				cursor = seg{"▌ ", sDim}
+			} else {
+				cursor = seg{"▌ ", sAccent}
+			}
+		}
+		indent := strings.Repeat("  ", min(r.Depth, 8))
+		var segs []seg
+		if r.Dir {
+			glyph := "▸ "
+			if r.Expanded {
+				glyph = "▾ "
+			}
+			dirStyle := sOrange
+			if r.Ignored {
+				dirStyle = sDimmer
+			}
+			segs = []seg{cursor, {indent, plain}, {glyph, sDim}, {r.Name, dirStyle}}
+		} else {
+			nameStyle := plain
+			if r.Ignored {
+				nameStyle = sDimmer
+			}
+			segs = []seg{cursor, {indent, plain}}
+			if code, ok := status[r.Path]; ok {
+				segs = append(segs, seg{string(code) + " ", statusStyle(code)})
+			} else {
+				segs = append(segs, seg{"· ", sDimmer})
+			}
+			segs = append(segs, seg{r.Name, nameStyle})
+		}
+		out = append(out, line(w, sel && !m.fs.focusPreview, segs...))
+	}
+	return out
+}
+
+func (m *model) filesStatusLine() string {
+	left := m.previewStatusLeft(m.fs.focusPreview)
+	if left == "" {
+		left = sDim.Render(tildify(m.fs.root))
+	}
+	right := ""
+	if k, _, _, _, _ := m.blameKey(); k != "" && k == m.blameFor && m.blameText != "" {
+		right = sDim.Render("last changed by ") + m.blameText
+	}
+	if m.flash != "" {
+		right = sYellow.Render(m.flash)
+	}
+	if jl := m.jobLine(); jl != "" {
+		right = jl
+	}
+	return joinEnds(" "+left, right, m.width)
+}

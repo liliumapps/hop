@@ -31,23 +31,26 @@ var version = "dev"
 // The cached index is refreshed in the background once it is this old.
 const staleAfter = 6 * time.Hour
 
-const usageText = `hop - jump between git repos and review their changes
+const usageText = `hop - jump between repos, browse files with rich previews, and review git changes
 
   hop              the list: nearby places first, then history, then the rest
-  hop <words>      jump to the best match (opens the list when nothing matches)
-  hop .            the list scoped to this folder (hop -s <dir> for another)
+  hop <file>       preview a file directly (Glamour Markdown, code, JSON, CSV, images…)
+  hop <words>      jump to the best matching place (opens the list when nothing matches)
+  hop .            smart view for here: repo/files view, or workspace dashboard for folders
+  hop -f [path]    browse & preview files in a folder or file (respects .gitignore)
+  hop -c [repo]    open git changes & diff review for a repo (default: current repo)
+  hop -s <dir>     places list scoped to <dir>
   hop -w           scoped to the nearest workspace root (root_markers), else global
   hop -  /  hop +  back / forward in this shell
 
-In the list: type to filter, enter goes there, → opens a folder or a repo's
-changes, / lists every command, esc steps back.
+Inside a repo: 1 Changes · 2 Files · ^p Quick Open · ^f Grep · : or ^k Command palette · ? Help.
 
 Setup (once): add to ~/.zshrc    eval "$(hop init zsh)"
               or ~/.bashrc        eval "$(hop init bash)"
               or config.fish      hop init fish | source
 Add --key '^G' to bind a key to hop -w. "hop init js" sets up JavaScript commands.
 
-Settings: ~/.config/hop/config.toml (/ then "Edit hop settings" creates a
+Settings: ~/.config/hop/config.toml (^k then "Edit hop settings" creates a
 documented one).
 `
 
@@ -85,7 +88,22 @@ func run(args []string) error {
 			}
 			dir, rest = rest[0], rest[1:]
 		}
+		if args[0] == "." && len(rest) == 0 {
+			return interactiveSmartDot()
+		}
 		return interactiveIn(dir, strings.Join(rest, " "))
+	case "-f", "--files", "files", "view":
+		target := "."
+		if len(args) > 1 {
+			target = args[1]
+		}
+		return openTarget(target, "files")
+	case "-c", "--changes", "changes":
+		target := "."
+		if len(args) > 1 {
+			target = args[1]
+		}
+		return openTarget(target, "changes")
 	case "-w", "--workspace":
 		// Scoped to the nearest folder with a root marker, else global.
 		cfg, err := config.Load()
@@ -236,10 +254,14 @@ func jump(words []string) error {
 		}
 	}
 	if len(words) == 1 {
-		// A real directory path just works, like cd.
+		// An existing file opens directly in hop's rich previewer;
+		// an existing directory path jumps like cd.
 		w := config.ExpandHome(words[0])
-		if strings.ContainsRune(words[0], filepath.Separator) || words[0] == "~" || words[0] == ".." {
-			if fi, err := os.Stat(w); err == nil && fi.IsDir() {
+		if fi, err := os.Stat(w); err == nil {
+			if !fi.IsDir() {
+				return openTarget(w, "files")
+			}
+			if strings.ContainsRune(words[0], filepath.Separator) || words[0] == "~" || words[0] == ".." {
 				abs, _ := filepath.Abs(w)
 				return emit(abs)
 			}
@@ -283,45 +305,140 @@ func (s *state) best(words []string) (place.Place, bool) {
 	return place.Place{}, false
 }
 
-func interactive(query string) error { return runList(query, "") }
+type openOpts struct {
+	dir        string
+	mode       string
+	file       string
+	directFile bool
+}
+
+func interactive(query string) error { return runTUI(query, "", openOpts{}) }
 
 // interactiveIn opens the list scoped to dir.
 func interactiveIn(dir, query string) error {
-	abs, err := filepath.Abs(config.ExpandHome(dir))
+	abs, err := resolvePath(dir)
 	if err != nil {
 		return err
-	}
-	if r, err := filepath.EvalSymlinks(abs); err == nil {
-		abs = r
 	}
 	if fi, err := os.Stat(abs); err != nil || !fi.IsDir() {
 		return fmt.Errorf("%s is not a folder", dir)
 	}
-	return runList(query, abs)
+	return runTUI(query, abs, openOpts{})
 }
 
-func runList(query, scope string) error {
+// interactiveSmartDot opens the best view for the current directory:
+// workspace dashboard if it holds child repos, else Repo/Files view directly.
+func interactiveSmartDot() error {
+	dir := cwd()
+	if dir == "" {
+		return interactive("")
+	}
+	s, err := load()
+	if err != nil {
+		return err
+	}
+	// If this folder holds sub-repos (and isn't itself a single leaf repo), show the workspace dashboard.
+	if !discover.IsRepo(dir) {
+		for _, r := range s.ix.ReposUnder(dir) {
+			if r.Path != dir {
+				return runTUI("", dir, openOpts{})
+			}
+		}
+		return runTUI("", "", openOpts{dir: dir, mode: "files"})
+	}
+	return runTUI("", "", openOpts{dir: dir, mode: "files"})
+}
+
+// openTarget opens a file or directory directly in Files or Changes view.
+func openTarget(target, mode string) error {
+	abs, err := resolvePath(target)
+	if err != nil {
+		return err
+	}
+	fi, err := os.Stat(abs)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		dir := filepath.Dir(abs)
+		root := findGitRoot(dir)
+		if root == "" {
+			root = dir
+		}
+		rel, err := filepath.Rel(root, abs)
+		if err != nil {
+			root = dir
+			rel = filepath.Base(abs)
+		}
+		return runTUI("", "", openOpts{
+			dir:        root,
+			mode:       "files",
+			file:       filepath.ToSlash(rel),
+			directFile: true,
+		})
+	}
+	if mode == "changes" {
+		root := findGitRoot(abs)
+		if root == "" {
+			return fmt.Errorf("%s is not inside a git repository", target)
+		}
+		return runTUI("", "", openOpts{dir: root, mode: "changes"})
+	}
+	return runTUI("", "", openOpts{dir: abs, mode: "files"})
+}
+
+func resolvePath(p string) (string, error) {
+	abs, err := filepath.Abs(config.ExpandHome(p))
+	if err != nil {
+		return "", err
+	}
+	if r, err := filepath.EvalSymlinks(abs); err == nil {
+		return r, nil
+	}
+	return abs, nil
+}
+
+func findGitRoot(dir string) string {
+	for d := filepath.Clean(dir); ; d = filepath.Dir(d) {
+		if discover.IsRepo(d) {
+			return d
+		}
+		if filepath.Dir(d) == d {
+			return ""
+		}
+	}
+}
+
+func runTUI(query, scope string, open openOpts) error {
 	s, err := load()
 	if err != nil {
 		return err
 	}
 	env := tui.Env{
-		Index:      s.ix,
-		Usage:      s.usage,
-		Workers:    s.workers(),
-		Handoff:    s.cfg.Handoff,
-		Editor:     s.cfg.Editor,
-		Opener:     s.cfg.Opener,
-		Diff:       s.cfg.Diff,
-		DiffWide:   s.cfg.DiffWide,
-		WideAt:     s.cfg.WideAt,
-		AutoRescan: s.ix.Scanned == 0 || s.stale(),
-		Query:      query,
-		KeepOpen:   s.cfg.KeepOpen,
-		AutoFetch:  s.cfg.AutoFetchEvery(),
-		Commands:   s.cfg.Commands,
-		Cwd:        s.cwd,
-		Links:      s.cfg.Links(),
+		Index:       s.ix,
+		Usage:       s.usage,
+		Workers:     s.workers(),
+		Handoff:     s.cfg.Handoff,
+		Editor:      s.cfg.Editor,
+		Opener:      s.cfg.Opener,
+		Diff:        s.cfg.Diff,
+		DiffWide:    s.cfg.DiffWide,
+		WideAt:      s.cfg.WideAt,
+		AutoRescan:  s.ix.Scanned == 0 || s.stale(),
+		Query:       query,
+		KeepOpen:    s.cfg.KeepOpen,
+		AutoFetch:   s.cfg.AutoFetchEvery(),
+		Commands:    s.cfg.Commands,
+		Cwd:         s.cwd,
+		Links:       s.cfg.Links(),
+		FileIgnore:  s.cfg.FileIgnore,
+		ShowIgnored: s.cfg.ShowIgnored,
+		PreviewWrap: s.cfg.PreviewWrap,
+		Previews:    s.cfg.Previews,
+		OpenDir:     open.dir,
+		OpenMode:    open.mode,
+		OpenFile:    open.file,
+		DirectFile:  open.directFile,
 		Rescan: func() *place.Index {
 			ix, _ := s.rescan()
 			return ix
@@ -382,9 +499,11 @@ func runList(query, scope string) error {
 	if err != nil {
 		return err
 	}
-	last.At = time.Now().Unix()
-	lasts[startKey] = last
-	_ = lasts.Save(lastPath())
+	if open.dir == "" {
+		last.At = time.Now().Unix()
+		lasts[startKey] = last
+		_ = lasts.Save(lastPath())
+	}
 	if dir == "" {
 		return nil
 	}

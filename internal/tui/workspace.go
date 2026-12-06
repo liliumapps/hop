@@ -344,6 +344,9 @@ func (m *model) openMultiChanges(dir, name string) tea.Cmd {
 	if len(dirty) == 1 {
 		return m.openChanges(dirty[0])
 	}
+	m.mode = modeChanges
+	m.changesPreview = false
+	m.dsel = -1
 	m.ccur, m.coff, m.dscroll, m.dcur = 0, 0, 0, 0
 	m.diff, m.diffKey, m.dv, m.dd, m.dfiles, m.selKey = nil, "", nil, nil, nil, ""
 	m.rows = nil

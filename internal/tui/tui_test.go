@@ -216,8 +216,8 @@ func TestPalette(t *testing.T) {
 	if m.pal.open || m.repo != repo {
 		t.Fatalf("enter should run the command: open=%v repo=%q", m.pal.open, m.repo)
 	}
-	// In the changes view: stage all through the palette.
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	// In the changes view: stage all through the palette (: or ctrl+k).
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(":")})
 	for _, r := range "stage all" {
 		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 	}
@@ -322,7 +322,7 @@ func typeText(m *model, s string) {
 
 func runPalette(t *testing.T, m *model, query string) {
 	t.Helper()
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlK})
 	if !m.pal.open {
 		t.Fatal("palette did not open")
 	}
@@ -349,7 +349,7 @@ func TestGitSidebarAndCommands(t *testing.T) {
 	}
 
 	// Category search: "stage" lists Stage commands first.
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(":")})
 	typeText(m, "stage")
 	if c := m.pal.shown[0]; c.cat != "Stage" {
 		t.Errorf("first for 'stage' = %s %s", c.cat, c.name)
@@ -716,7 +716,7 @@ func TestPinsCloneRestoreHelp(t *testing.T) {
 
 	// ? shows the keys for this screen; any key closes it.
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
-	if v := ansi.Strip(m.View()); !strings.Contains(v, "Keys: list") || !strings.Contains(v, "open folder / repo changes") {
+	if v := ansi.Strip(m.View()); !strings.Contains(v, "Keys: list") || !strings.Contains(v, "open folder / repo") {
 		t.Errorf("help not shown:\n%s", v)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyDown})

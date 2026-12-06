@@ -6,10 +6,10 @@ export type Output = "status" | "terminal" | "silent";
 
 /** What is selected when the command runs. */
 export interface Context {
-  screen: "list" | "changes";
+  screen: "list" | "changes" | "files";
   /** The repo the command targets. */
   repo?: string;
-  /** The selected place (list) or the repo (changes view). */
+  /** The selected place (list) or the repo/dir (changes/files view). */
   path?: string;
   /** The opened or selected folder (workspace). */
   folder?: string;

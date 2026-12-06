@@ -158,19 +158,218 @@ func (m *model) cursorText() (text string, line int) {
 	return "", 0
 }
 
+func (m *model) diffSelRange() (lo, hi int, active bool) {
+	if m.dsel < 0 || m.diffLen() == 0 {
+		return m.dcur, m.dcur, false
+	}
+	lo, hi = m.dsel, m.dcur
+	if lo > hi {
+		lo, hi = hi, lo
+	}
+	return lo, hi, true
+}
+
 func (m *model) copyLine(withRef bool) tea.Cmd {
-	text, n := m.cursorText()
+	lo, hi, active := m.diffSelRange()
+	m.dsel = -1
 	if !withRef {
-		return m.copy(text)
+		if !active {
+			text, _ := m.cursorText()
+			return m.copy(text)
+		}
+		var out []string
+		for i := lo; i <= hi; i++ {
+			if m.dv != nil {
+				t, _ := m.dv.TextAt(i)
+				out = append(out, t)
+			} else if i < len(m.diff) {
+				out = append(out, ansi.Strip(m.diff[i]))
+			}
+		}
+		return m.copy(strings.Join(out, "\n"))
 	}
 	ref := m.cursorPath()
 	if ref == "" {
 		return nil
 	}
-	if n > 0 {
-		ref = fmt.Sprintf("%s:%d", ref, n)
+	startLine, endLine := 0, 0
+	for i := lo; i <= hi; i++ {
+		if m.dv != nil {
+			if _, n := m.dv.TextAt(i); n > 0 {
+				if startLine == 0 {
+					startLine = n
+				}
+				endLine = n
+			}
+		}
+	}
+	switch {
+	case startLine > 0 && endLine > startLine:
+		ref = fmt.Sprintf("%s:%d-%d", ref, startLine, endLine)
+	case startLine > 0:
+		ref = fmt.Sprintf("%s:%d", ref, startLine)
 	}
 	return m.copy(ref)
+}
+
+func (m *model) copyDiffSnippet() tea.Cmd {
+	ref := m.cursorPath()
+	if ref == "" {
+		return nil
+	}
+	lo, hi, _ := m.diffSelRange()
+	m.dsel = -1
+	startLine, endLine := 0, 0
+	var body []string
+	for i := lo; i <= hi; i++ {
+		if m.dv != nil {
+			t, n := m.dv.TextAt(i)
+			body = append(body, t)
+			if n > 0 {
+				if startLine == 0 {
+					startLine = n
+				}
+				endLine = n
+			}
+		} else if i < len(m.diff) {
+			body = append(body, ansi.Strip(m.diff[i]))
+		}
+	}
+	loc := ref
+	switch {
+	case startLine > 0 && endLine > startLine:
+		loc = fmt.Sprintf("%s:%d-%d", ref, startLine, endLine)
+	case startLine > 0:
+		loc = fmt.Sprintf("%s:%d", ref, startLine)
+	}
+	lang := strings.TrimPrefix(strings.ToLower(filepath.Ext(ref)), ".")
+	if lx := lexers.Match(filepath.Base(ref)); lx != nil && len(lx.Config().Aliases) > 0 {
+		lang = lx.Config().Aliases[0]
+	}
+	text := strings.Join(body, "\n")
+	fence := "```"
+	if strings.Contains(text, "```") {
+		fence = "~~~~"
+	}
+	return m.copy(fmt.Sprintf("`%s`\n%s%s\n%s\n%s", loc, fence, lang, text, fence))
+}
+
+func (m *model) toggleChangesPreview() tea.Cmd {
+	r, ok := m.currentRow()
+	if !ok || !r.isFile() {
+		m.flash = "select a file to preview"
+		return nil
+	}
+	m.changesPreview = !m.changesPreview
+	m.dsel = -1
+	if !m.changesPreview {
+		m.flash = "diff view"
+		return m.requestDiff()
+	}
+	m.flash = "preview view (p for diff · m raw)"
+	return m.requestPreview(filepath.Join(r.repo, filepath.FromSlash(r.file.Path)), r.file.Path, false)
+}
+
+func (m *model) openDiffSearch() {
+	m.ask("Search in diff", "enter search · esc cancel", m.dsearch, func(m *model, q string) (tea.Model, tea.Cmd) {
+		n := m.setDiffSearch(q)
+		if n == 0 {
+			m.flash = fmt.Sprintf("no matches for %q", q)
+		} else {
+			m.focusDiff = true
+			m.flash = fmt.Sprintf("%d match%s (n/N next/prev)", n, pluralES(n))
+		}
+		return m, nil
+	})
+}
+
+func (m *model) setDiffSearch(q string) int {
+	m.dsearch = q
+	m.dhits = nil
+	m.dhitSet = nil
+	if q == "" {
+		return 0
+	}
+	lower := q == strings.ToLower(q)
+	needle := q
+	if lower {
+		needle = strings.ToLower(q)
+	}
+	total := m.diffLen()
+	for i := 0; i < total; i++ {
+		var txt string
+		if m.dv != nil {
+			txt, _ = m.dv.TextAt(i)
+		} else if i < len(m.diff) {
+			txt = ansi.Strip(m.diff[i])
+		}
+		hay := txt
+		if lower {
+			hay = strings.ToLower(txt)
+		}
+		if strings.Contains(hay, needle) {
+			m.dhits = append(m.dhits, i)
+		}
+	}
+	if len(m.dhits) > 0 {
+		m.dhitSet = make(map[int]bool, len(m.dhits))
+		for _, r := range m.dhits {
+			m.dhitSet[r] = true
+		}
+		target := m.dhits[0]
+		for _, r := range m.dhits {
+			if r >= m.dcur {
+				target = r
+				break
+			}
+		}
+		m.moveCursor(target)
+	}
+	return len(m.dhits)
+}
+
+func (m *model) nextMatchOrHunk(dir int) tea.Cmd {
+	if m.changesPreview {
+		if m.pv.search != "" {
+			if idx, tot, ok := m.pv.nextHit(dir, m.diffRows()); ok {
+				m.flash = fmt.Sprintf("match %d/%d", idx, tot)
+			} else {
+				m.flash = "no matches"
+			}
+		}
+		return nil
+	}
+	if m.dsearch != "" {
+		if len(m.dhits) == 0 {
+			m.flash = "no matches"
+			return nil
+		}
+		if dir > 0 {
+			for i, r := range m.dhits {
+				if r > m.dcur {
+					m.moveCursor(r)
+					m.flash = fmt.Sprintf("match %d/%d", i+1, len(m.dhits))
+					return m.blameLater()
+				}
+			}
+			m.moveCursor(m.dhits[0])
+			m.flash = fmt.Sprintf("match 1/%d", len(m.dhits))
+			return m.blameLater()
+		}
+		for i := len(m.dhits) - 1; i >= 0; i-- {
+			if m.dhits[i] < m.dcur {
+				m.moveCursor(m.dhits[i])
+				m.flash = fmt.Sprintf("match %d/%d", i+1, len(m.dhits))
+				return m.blameLater()
+			}
+		}
+		last := len(m.dhits) - 1
+		m.moveCursor(m.dhits[last])
+		m.flash = fmt.Sprintf("match %d/%d", len(m.dhits), len(m.dhits))
+		return m.blameLater()
+	}
+	m.jumpHunk(dir)
+	return m.blameLater()
 }
 
 func (m *model) setDiff(r diffMsg) {
@@ -209,15 +408,18 @@ func (m *model) setDiff(r diffMsg) {
 }
 
 func (m *model) leaveChanges() (tea.Model, tea.Cmd) {
-	m.repo, m.repos, m.focusDiff = "", nil, false
-	m.rebuild()
-	return m, tea.Batch(m.badgeCmds(), m.previewCmd())
+	return m.leaveRepoView()
 }
 
 // refreshRepo reloads status and history after a change to repo.
 func (m *model) refreshRepo(repo string) tea.Cmd {
 	m.diffKey = ""
-	return tea.Batch(m.requestStatus(repo, true), m.requestGitInfo(repo))
+	cmds := []tea.Cmd{m.requestStatus(repo, true), m.requestGitInfo(repo)}
+	if m.changesPreview && m.pv.absPath != "" {
+		m.pv.key = ""
+		cmds = append(cmds, m.requestPreview(m.pv.absPath, m.pv.relPath, true))
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -231,16 +433,67 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m.quit()
 	case "esc":
-		if m.focusDiff {
+		if m.changesPreview {
+			if m.pv.selStart >= 0 {
+				m.pv.selStart = -1
+				return m, nil
+			}
+			if m.pv.search != "" {
+				m.pv.setSearch("", m.diffRows())
+				return m, nil
+			}
+		}
+		if m.dsel >= 0 {
+			m.dsel = -1
+			return m, nil
+		}
+		if m.dsearch != "" {
+			m.setDiffSearch("")
+			return m, nil
+		}
+		if m.focusDiff && !m.hideSide {
 			m.focusDiff = false
 			return m, nil
 		}
 		return m.leaveChanges()
 	case "backspace":
 		return m.leaveChanges()
+	case "tab":
+		m.focusDiff = !m.focusDiff
+		return m, nil
+	case "/":
+		if m.changesPreview {
+			m.openPreviewSearch()
+		} else {
+			m.openDiffSearch()
+		}
+		return m, nil
+	}
+
+	if m.changesPreview && m.focusDiff {
+		if handled, cmd := m.updatePreviewKeys(k); handled {
+			return m, cmd
+		}
+		if key == "left" || key == "h" {
+			if !m.hideSide {
+				m.focusDiff = false
+			}
+			return m, nil
+		}
+		return m, nil
+	}
+
+	switch key {
 	case "left", "h":
 		if m.focusDiff {
-			m.dx = max(0, m.dx-8)
+			if m.dx > 0 {
+				m.dx = max(0, m.dx-8)
+				return m, nil
+			}
+			if !m.hideSide {
+				m.focusDiff = false
+				return m, nil
+			}
 			return m, nil
 		}
 		return m.leaveChanges()
@@ -250,8 +503,6 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		} else {
 			m.focusDiff = true
 		}
-	case "tab":
-		m.focusDiff = !m.focusDiff
 	case "enter":
 		return m.choose(m.rowRepo())
 	case "up", "k":
@@ -267,15 +518,35 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.selectFile(1)
 	case "J", "ctrl+d", "pgdown":
+		if m.changesPreview {
+			m.pv.scrollTo(m.pv.scroll+half, m.diffRows())
+			m.pv.keepCursorInView(m.diffRows())
+			return m, nil
+		}
 		m.scrollTo(m.dscroll + half)
 		m.moveCursor(m.dcur + half)
 	case "K", "ctrl+u", "pgup":
+		if m.changesPreview {
+			m.pv.scrollTo(m.pv.scroll-half, m.diffRows())
+			m.pv.keepCursorInView(m.diffRows())
+			return m, nil
+		}
 		m.scrollTo(m.dscroll - half)
 		m.moveCursor(m.dcur - half)
 	case "home":
 		m.moveCursor(0)
-	case "end":
+	case "end", "G":
 		m.moveCursor(m.diffLen())
+	case "V":
+		if m.focusDiff {
+			if m.dsel >= 0 {
+				m.dsel = -1
+			} else {
+				m.dsel = m.dcur
+				m.flash = "visual select: j/k extend · y copy · Y ref · C snippet · esc clear"
+			}
+			return m, nil
+		}
 	}
 	return m, blame
 }
@@ -302,7 +573,11 @@ func (m *model) toggleStage(stage bool) tea.Cmd {
 // editHere opens the editor at the cursor's file and line, or the repo.
 func (m *model) editHere() tea.Cmd {
 	if p := m.cursorPath(); p != "" {
-		return m.edit(m.rowRepo(), p, m.editLine())
+		ln := m.editLine()
+		if m.changesPreview && m.pv.doc != nil {
+			ln = m.pv.doc.LineAt(m.pv.cur)
+		}
+		return m.edit(m.rowRepo(), p, ln)
 	}
 	return m.edit(m.rowRepo(), "", 0)
 }
@@ -324,6 +599,9 @@ func (m *model) toggleSidebar() tea.Cmd {
 		m.focusDiff = true
 	}
 	m.relayout()
+	if m.changesPreview && m.pv.absPath != "" {
+		return m.requestPreview(m.pv.absPath, m.pv.relPath, true)
+	}
 	if m.env.Diff != "" {
 		m.diffKey = ""
 		return m.requestDiff() // filters render for a width
@@ -333,7 +611,7 @@ func (m *model) toggleSidebar() tea.Cmd {
 
 // mouse scrolls the pane under the pointer and selects clicked rows.
 func (m *model) mouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
-	if m.repo == "" {
+	if m.mode != modeChanges {
 		return m, nil
 	}
 	inSide := e.X < m.sideWidth()
@@ -342,11 +620,21 @@ func (m *model) mouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 		if inSide {
 			return m, m.selectFile(-1)
 		}
+		if m.changesPreview {
+			m.pv.scrollTo(m.pv.scroll-3, m.diffRows())
+			m.pv.keepCursorInView(m.diffRows())
+			return m, nil
+		}
 		m.scrollTo(m.dscroll - 3)
 		m.keepCursorInView()
 	case tea.MouseButtonWheelDown:
 		if inSide {
 			return m, m.selectFile(1)
+		}
+		if m.changesPreview {
+			m.pv.scrollTo(m.pv.scroll+3, m.diffRows())
+			m.pv.keepCursorInView(m.diffRows())
+			return m, nil
 		}
 		m.scrollTo(m.dscroll + 3)
 		m.keepCursorInView()
@@ -357,7 +645,11 @@ func (m *model) mouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 		if !inSide {
 			m.focusDiff = true
 			if row := e.Y - 2; row >= 0 { // top bar, diff header
-				m.moveCursor(m.dscroll + row)
+				if m.changesPreview {
+					m.pv.moveCursor(m.pv.scroll+row, m.diffRows())
+				} else {
+					m.moveCursor(m.dscroll + row)
+				}
 			}
 			return m, m.blameLater()
 		}
@@ -381,8 +673,31 @@ type blameMsg struct {
 
 // blameKey identifies the file line under the cursor, or "" when blame does not apply.
 func (m *model) blameKey() (key, repo, path string, line int, rev string) {
+	if m.mode == modeFiles {
+		if !m.fs.isGit || !m.fs.focusPreview || m.pv.doc == nil || m.pv.doc.NumWidth == 0 || m.pv.relPath == "" {
+			return
+		}
+		n := m.pv.doc.LineAt(m.pv.cur)
+		if n <= 0 {
+			return
+		}
+		return fmt.Sprintf("%s\x00%s\x00%d\x00", m.fs.root, m.pv.relPath, n), m.fs.root, m.pv.relPath, n, ""
+	}
 	r, ok := m.currentRow()
-	if !ok || !r.isFile() || r.file.Untrack || m.dv == nil || !m.focusDiff {
+	if !ok || !r.isFile() || r.file.Untrack || !m.focusDiff {
+		return
+	}
+	if m.changesPreview {
+		if m.pv.doc == nil || m.pv.doc.NumWidth == 0 {
+			return
+		}
+		n := m.pv.doc.LineAt(m.pv.cur)
+		if n <= 0 {
+			return
+		}
+		return fmt.Sprintf("%s\x00%s\x00%d\x00", r.repo, r.file.Path, n), r.repo, r.file.Path, n, ""
+	}
+	if m.dv == nil {
 		return
 	}
 	_, n := m.dv.TextAt(m.dcur)
@@ -437,16 +752,41 @@ func (m *model) viewChangesFrame() string {
 	return strings.Join(append(append([]string{m.topBar()}, body[:h]...), bottom[0], bottom[1]), "\n")
 }
 
-// topBar: where you are on the left, the branch and its sync state on the right.
+// topBar: where you are and active tab on the left, branch and sync state on the right.
 func (m *model) topBar() string {
-	name := filepath.Base(m.repo)
-	if len(m.repos) > 1 {
-		name = m.multiRoot + " › all changes"
+	var name, repo string
+	isGit := true
+	if m.mode == modeFiles {
+		name = filepath.Base(m.fs.root)
+		isGit = m.fs.isGit
+		if isGit {
+			repo = m.fs.root
+		}
+	} else {
+		name = filepath.Base(m.repo)
+		if len(m.repos) > 1 {
+			name = m.multiRoot + " › all changes"
+		}
+		repo = m.rowRepo()
 	}
 	left := sTitle.Render(" hop") + sDim.Render(" › ") + sAccent.Render(name)
+	if len(m.repos) <= 1 {
+		if isGit {
+			chgLabel := "1 Changes"
+			if rs := m.states[repo]; rs != nil && rs.loaded && len(rs.st.Files) > 0 {
+				chgLabel += fmt.Sprintf(" ●%d", len(rs.st.Files))
+			}
+			if m.mode == modeChanges {
+				left += "   " + sSel.Render(" "+chgLabel+" ") + "  " + sDim.Render("2 Files")
+			} else {
+				left += "   " + sDim.Render(chgLabel) + "  " + sSel.Render(" 2 Files ")
+			}
+		} else {
+			left += "   " + sSel.Render(" Files ")
+		}
+	}
 	right := ""
-	repo := m.rowRepo()
-	if rs := m.states[repo]; rs != nil && rs.loaded && rs.st.Err == nil {
+	if rs := m.states[repo]; isGit && rs != nil && rs.loaded && rs.st.Err == nil {
 		st := rs.st
 		if len(m.repos) > 1 {
 			right = sAccent.Render(filepath.Base(repo)) + "  "
@@ -591,11 +931,14 @@ func (m *model) fileList(w, h int) []string {
 	return out
 }
 
-// diffPane draws the diff header and rows.
+// diffPane draws the diff header and rows (or rich preview when toggled via p).
 func (m *model) diffPane(w, h int) []string {
 	r, ok := m.currentRow()
 	if !ok {
 		return []string{sDim.Render(" nothing selected")}
+	}
+	if m.changesPreview && r.isFile() {
+		return m.renderPreviewPane(w, h, m.focusDiff, true)
 	}
 	title := sTitle
 	if !m.focusDiff {
@@ -637,6 +980,12 @@ func (m *model) diffPane(w, h int) []string {
 		}
 		hdr += "  " + sDim.Render(fmt.Sprintf("%d files ", len(m.dfiles))) + sGreen.Render(fmt.Sprintf("+%d", add)) + " " + sRed.Render(fmt.Sprintf("−%d", del))
 	}
+	if lo, hi, ok := m.diffSelRange(); ok {
+		hdr += "  " + sYellow.Render(fmt.Sprintf("[VISUAL %d lines]", hi-lo+1))
+	}
+	if m.dsearch != "" {
+		hdr += "  " + sYellow.Render(fmt.Sprintf("/%s (%d)", m.dsearch, len(m.dhits)))
+	}
 	if m.dx > 0 {
 		hdr += sDimmer.Render(fmt.Sprintf("  →%d", m.dx))
 	}
@@ -649,8 +998,12 @@ func (m *model) diffPane(w, h int) []string {
 				return out
 			}
 			m.dv.Cursor = -1
+			m.dv.SelStart, m.dv.SelEnd = -1, -1
 			if m.focusDiff {
 				m.dv.Cursor = m.dcur
+				if lo, hi, ok := m.diffSelRange(); ok {
+					m.dv.SelStart, m.dv.SelEnd = lo, hi
+				}
 			}
 			out = append(out, m.dv.Render(j, w, m.dx))
 		case j < len(m.diff):
@@ -674,6 +1027,13 @@ func (m *model) statusLine() string {
 	switch {
 	case !ok:
 	case r.isFile():
+		if m.changesPreview {
+			left = m.previewStatusLeft(m.focusDiff)
+			if k, _, _, _, _ := m.blameKey(); k != "" && k == m.blameFor && m.blameText != "" {
+				right = sDim.Render("last changed by ") + m.blameText
+			}
+			break
+		}
 		path := m.cursorPath()
 		_, n := m.cursorText()
 		left = sAccent.Render(filepath.Base(path))

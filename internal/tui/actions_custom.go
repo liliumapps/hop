@@ -45,9 +45,9 @@ func (m *model) customActions() []action {
 			a.on = onList
 			a.when = func(c *actx) bool { return c.hasWS }
 		case "any":
-			a.on = onBoth
+			a.on = onAny
 		default: // repo
-			a.on = onBoth
+			a.on = onAny
 			a.when = hasRepo
 		}
 		if q := cc.Confirm; q != "" {
@@ -64,13 +64,18 @@ func customEnv(c *actx, repo string) []string {
 	env := os.Environ()
 	set := func(k, v string) { env = append(env, k+"="+v) }
 	screen := "list"
-	if c.screen == onChanges {
+	switch c.screen {
+	case onChanges:
 		screen = "changes"
+	case onFiles:
+		screen = "files"
 	}
 	set("HOP_SCREEN", screen)
 	set("HOP_REPO", repo)
 	path := repo
-	if c.hasPlace {
+	if c.screen == onFiles && m.fs.root != "" {
+		path = m.fs.root
+	} else if c.hasPlace {
 		path = c.place.Path
 	}
 	set("HOP_PATH", path)
@@ -80,7 +85,8 @@ func customEnv(c *actx, repo string) []string {
 	if rs := m.states[repo]; rs != nil && rs.loaded {
 		set("HOP_BRANCH", rs.st.Branch)
 	}
-	if c.screen == onChanges {
+	switch c.screen {
+	case onChanges:
 		if p := m.cursorPath(); p != "" {
 			set("HOP_FILE", p)
 			if _, n := m.cursorText(); n > 0 {
@@ -89,6 +95,15 @@ func customEnv(c *actx, repo string) []string {
 		}
 		if c.hasRow && c.row.sec == secHistory && !c.row.base && !c.row.more {
 			set("HOP_COMMIT", c.row.commit.Hash)
+		}
+	case onFiles:
+		if m.pv.relPath != "" {
+			set("HOP_FILE", m.pv.relPath)
+			if m.pv.doc != nil {
+				if n := m.pv.doc.LineAt(m.pv.cur); n > 0 {
+					set("HOP_LINE", strconv.Itoa(n))
+				}
+			}
 		}
 	}
 	return env
@@ -101,6 +116,8 @@ func customDir(c *actx, cc config.Command) string {
 		return c.ws.Path
 	case c.repo != "":
 		return c.repo
+	case c.screen == onFiles && c.m.fs.root != "":
+		return c.m.fs.root
 	case c.hasPlace:
 		return c.place.Path
 	}

@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -101,8 +102,12 @@ func (m *model) openChanges(repo string) tea.Cmd {
 	if repo == "" {
 		return nil
 	}
+	m.mode = modeChanges
 	if repo != m.repo {
 		m.ccur, m.coff, m.dscroll, m.dcur = 0, 0, 0, 0
+		m.dsel = -1
+		m.dsearch, m.dhits, m.dhitSet = "", nil, nil
+		m.changesPreview = false
 		m.diff, m.diffKey, m.dv, m.dd, m.dfiles = nil, "", nil, nil, nil
 		m.rows = nil
 		m.selKey = ""
@@ -289,6 +294,7 @@ func (m *model) jumpSection(dir int) tea.Cmd {
 // selectionChanged loads what the new selection needs.
 func (m *model) selectionChanged() tea.Cmd {
 	m.dx = 0
+	m.dsel = -1
 	r, ok := m.currentRow()
 	if !ok {
 		return nil
@@ -298,6 +304,12 @@ func (m *model) selectionChanged() tea.Cmd {
 		g := m.gitInfo(r.repo)
 		g.n += historyPage
 		return m.requestGitInfo(r.repo)
+	}
+	if m.changesPreview {
+		if r.isFile() {
+			return m.requestPreview(filepath.Join(r.repo, filepath.FromSlash(r.file.Path)), r.file.Path, false)
+		}
+		m.changesPreview = false
 	}
 	return m.requestDiff()
 }

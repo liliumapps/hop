@@ -80,7 +80,8 @@ func listenJS(h *plugins.Host) tea.Cmd {
 func jsContext(c *actx) plugins.Context {
 	m := c.m
 	ctx := plugins.Context{Screen: "list", Repo: c.repo, Path: c.repo, Files: []plugins.File{}}
-	if c.screen == onChanges {
+	switch c.screen {
+	case onChanges:
 		ctx.Screen = "changes"
 		if p := m.cursorPath(); p != "" {
 			ctx.File = p
@@ -91,6 +92,19 @@ func jsContext(c *actx) plugins.Context {
 		if c.hasRow && c.row.sec == secHistory && !c.row.base && !c.row.more {
 			cm := c.row.commit
 			ctx.Commit = &plugins.Commit{Hash: cm.Hash, Subject: cm.Subject, Author: cm.Author, When: cm.When}
+		}
+	case onFiles:
+		ctx.Screen = "files"
+		if m.fs.root != "" {
+			ctx.Path = m.fs.root
+		}
+		if m.pv.relPath != "" {
+			ctx.File = m.pv.relPath
+			if m.pv.doc != nil {
+				if n := m.pv.doc.LineAt(m.pv.cur); n > 0 {
+					ctx.Line = n
+				}
+			}
 		}
 	}
 	if c.hasPlace {
@@ -126,7 +140,7 @@ func (m *model) jsActions(c *actx) []action {
 	var out []action
 	for _, jc := range cmds {
 		jc := jc
-		a := action{cat: jc.Category, key: jc.Key, name: named(jc.Name), on: onBoth,
+		a := action{cat: jc.Category, key: jc.Key, name: named(jc.Name), on: onAny,
 			run: func(c *actx) tea.Cmd { return m.runJS(jc, ctx) }}
 		switch jc.Where {
 		case "folder", "each":

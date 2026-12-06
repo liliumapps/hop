@@ -55,6 +55,12 @@ type Config struct {
 	// Node is the node binary for JavaScript commands (default: node on PATH).
 	Node string `toml:"node"`
 
+	// File preview & explorer settings.
+	FileIgnore  []string      `toml:"file_ignore"`  // extra junk globs/dirs hidden in Files view alongside .gitignore
+	ShowIgnored bool          `toml:"show_ignored"` // start Files view showing gitignored/junk files
+	PreviewWrap bool          `toml:"preview_wrap"` // soft-wrap long lines in code preview by default
+	Previews    []PreviewRule `toml:"preview"`      // custom external previewers ([[preview]] blocks)
+
 	// Commands are custom palette commands ([[command]] blocks).
 	Commands []Command `toml:"command"`
 
@@ -79,6 +85,13 @@ type Command struct {
 	Output  string `toml:"output"`
 	Confirm string `toml:"confirm"` // a question asked first; empty runs right away
 	Key     string `toml:"key"`     // optional key, e.g. "^t" or "ctrl+t" (in the list, control keys only)
+}
+
+// PreviewRule maps a filename/path glob to an external command for rendering
+// that file type in hop's preview pane.
+type PreviewRule struct {
+	Match string `toml:"match"` // glob matched against filename or relative path, e.g. "*.parquet"
+	Run   string `toml:"run"`   // shell command; {file} {width} {height} filled in
 }
 
 var (
@@ -193,6 +206,15 @@ func Load() (Config, error) {
 		cmds = append(cmds, cmd)
 	}
 	c.Commands = cmds
+	var previews []PreviewRule
+	for i, pr := range c.Previews {
+		if strings.TrimSpace(pr.Match) == "" || strings.TrimSpace(pr.Run) == "" {
+			c.Unknown = append(c.Unknown, fmt.Sprintf("preview #%d needs match and run", i+1))
+			continue
+		}
+		previews = append(previews, pr)
+	}
+	c.Previews = previews
 	if c.WideAt <= 0 {
 		c.WideAt = 120
 	}
@@ -380,6 +402,20 @@ const Template = `# hop settings. Everything is optional; the values shown are t
 # An external renderer reading a plain diff on stdin ({width} = pane width):
 # diff      = "delta --paging=never --line-numbers --width={width}"
 # diff_wide = "delta --paging=never --side-by-side --width={width}"
+
+# File browser & preview: respects .gitignore and hides common build/OS junk
+# (node_modules, dist, build, target, vendor, .DS_Store, *.swp, ...) by default.
+# Press "." in the Files view to temporarily reveal ignored files.
+# file_ignore  = ["*.lock", "generated/"]
+# show_ignored = false
+# preview_wrap = false
+
+# Custom previewers run before built-in renderers (Glamour Markdown, Chroma
+# code, JSON/JSONL, CSV/TSV, logs, images, archives, PDF, SQLite, binary hex).
+# {file}, {width}, and {height} are substituted (and set as HOP_PREVIEW_* env).
+# [[preview]]
+# match = "*.parquet"
+# run   = "duckdb -c \"SELECT * FROM '{file}' LIMIT 50\""
 
 # Fetch repos you look at in the background when their last fetch is older
 # than this ("30m", "2h"). Empty: never fetch on its own.

@@ -29,8 +29,17 @@ func init() {
 			run:  func(c *actx) tea.Cmd { return c.m.openSelected() }},
 		action{cat: "Review", key: "→", on: onList, suggest: hasPlace,
 			when: func(c *actx) bool { return c.hasPlace && c.repo != "" },
-			name: named("Show changes"),
-			run:  func(c *actx) tea.Cmd { return c.m.openSelected() }},
+			name: func(c *actx) string {
+				if c.st != nil && !c.st.Dirty() {
+					return "Open files"
+				}
+				return "Show changes"
+			},
+			run: func(c *actx) tea.Cmd { return c.m.openSelected() }},
+		action{cat: "Review", on: onList,
+			when: func(c *actx) bool { return c.hasPlace && c.repo != "" },
+			name: named("Show changes (git)"),
+			run:  func(c *actx) tea.Cmd { return c.m.openChanges(c.repo) }},
 		action{cat: "Go", key: "←", on: onList,
 			when: func(c *actx) bool { return c.m.canLeaveScope() },
 			name: func(c *actx) string { return "Back out of " + c.m.scopes[len(c.m.scopes)-1].place.Name },
@@ -88,12 +97,16 @@ func init() {
 			},
 			run: func(c *actx) tea.Cmd { return call(c.m, c.m.openRemote(c.repo, "", 0)) }},
 		action{cat: "Open", name: named("Open terminal here"),
-			when: func(c *actx) bool { return c.hasPlace || c.screen == onChanges },
+			when: func(c *actx) bool { return c.hasPlace || c.screen == onChanges || c.screen == onFiles },
 			run: func(c *actx) tea.Cmd {
-				if c.screen == onChanges {
+				switch c.screen {
+				case onChanges:
 					return c.m.terminal(c.repo)
+				case onFiles:
+					return c.m.terminal(c.m.fs.root)
+				default:
+					return c.m.terminal(c.place.Path)
 				}
-				return c.m.terminal(c.place.Path)
 			}},
 
 		// Copy

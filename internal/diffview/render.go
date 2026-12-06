@@ -49,6 +49,9 @@ type View struct {
 
 	// Cursor is the highlighted row, or -1 for none.
 	Cursor int
+	// SelStart and SelEnd define an inclusive visual selection range (-1 = none).
+	SelStart int
+	SelEnd   int
 }
 
 // TextAt returns the text of row i (the new side when a split row has both)
@@ -134,7 +137,7 @@ func patchPath(lines []string) string {
 // LayoutFiles lays out several files with a header row each, after optional
 // header lines (a commit's subject first, then its details).
 func LayoutFiles(files []FileDiff, mode Mode, header []string) *View {
-	v := &View{mode: mode, Cursor: -1, numW: 3}
+	v := &View{mode: mode, Cursor: -1, SelStart: -1, SelEnd: -1, numW: 3}
 	for _, f := range files {
 		v.numW = max(v.numW, len(strconv.Itoa(f.Diff.MaxLine)))
 		v.paths = append(v.paths, f.Path)
@@ -180,7 +183,7 @@ func (v *View) FileAt(i int) string {
 func (d *Diff) Layout(mode Mode) *View { return d.layout(mode, true) }
 
 func (d *Diff) layout(mode Mode, allowFile bool) *View {
-	v := &View{mode: mode, diff: d, numW: max(3, len(strconv.Itoa(d.MaxLine))), Cursor: -1}
+	v := &View{mode: mode, diff: d, numW: max(3, len(strconv.Itoa(d.MaxLine))), Cursor: -1, SelStart: -1, SelEnd: -1}
 	for _, m := range d.Meta {
 		v.rows = append(v.rows, row{kind: rowMeta, text: m})
 	}
@@ -320,6 +323,13 @@ func (v *View) Render(i, width, xoff int) string {
 	}
 	r := v.rows[i]
 	sel := i == v.Cursor
+	if !sel && v.SelStart >= 0 {
+		lo, hi := v.SelStart, v.SelEnd
+		if lo > hi {
+			lo, hi = hi, lo
+		}
+		sel = i >= lo && i <= hi
+	}
 	switch r.kind {
 	case rowTitle:
 		b := cDefault

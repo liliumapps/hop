@@ -28,18 +28,39 @@ func init() {
 				return nil
 			}}
 	}
+	inDiff := func(c *actx) bool { return !c.m.changesPreview }
 	hasPath := func(c *actx) bool { return c.m.cursorPath() != "" }
 	register(
-		action{cat: "Review", key: "n", on: onChanges, name: named("Next hunk"), run: func(c *actx) tea.Cmd { c.m.jumpHunk(1); return c.m.blameLater() }},
-		action{cat: "Review", key: "N", alias: []string{"p"}, on: onChanges, name: named("Previous hunk"), run: func(c *actx) tea.Cmd { c.m.jumpHunk(-1); return c.m.blameLater() }},
+		action{cat: "Review", key: "n", on: onChanges,
+			name: func(c *actx) string {
+				if c.m.changesPreview && c.m.pv.search != "" {
+					return "Next match"
+				}
+				if !c.m.changesPreview && c.m.dsearch != "" {
+					return "Next match"
+				}
+				return "Next hunk"
+			},
+			run: func(c *actx) tea.Cmd { return c.m.nextMatchOrHunk(1) }},
+		action{cat: "Review", key: "N", on: onChanges,
+			name: func(c *actx) string {
+				if c.m.changesPreview && c.m.pv.search != "" {
+					return "Previous match"
+				}
+				if !c.m.changesPreview && c.m.dsearch != "" {
+					return "Previous match"
+				}
+				return "Previous hunk"
+			},
+			run: func(c *actx) tea.Cmd { return c.m.nextMatchOrHunk(-1) }},
 		action{cat: "Review", key: "]", on: onChanges, name: named("Next file"), run: func(c *actx) tea.Cmd { return c.m.selectFile(1) }},
 		action{cat: "Review", key: "[", on: onChanges, name: named("Previous file"), run: func(c *actx) tea.Cmd { return c.m.selectFile(-1) }},
 		action{cat: "Review", key: "}", on: onChanges, name: named("Next section"), run: func(c *actx) tea.Cmd { return c.m.jumpSection(1) }},
 		action{cat: "Review", key: "{", on: onChanges, name: named("Previous section"), run: func(c *actx) tea.Cmd { return c.m.jumpSection(-1) }},
-		action{cat: "Review", key: "v", on: onChanges, hidden: true, name: named("Next layout"), run: func(c *actx) tea.Cmd { c.m.cycleLayout(); return nil }},
+		action{cat: "Review", key: "v", on: onChanges, when: inDiff, hidden: true, name: named("Next layout"), run: func(c *actx) tea.Cmd { c.m.cycleLayout(); return nil }},
 		setLayout(layoutAuto), setLayout(layoutInline), setLayout(layoutSplit),
 		action{cat: "Review", on: onChanges, name: named("Go to line…"), run: goToLine},
-		action{cat: "Review", key: "c", on: onChanges,
+		action{cat: "Review", key: "c", on: onChanges, when: inDiff,
 			name: func(c *actx) string {
 				if c.m.fullCtx {
 					return "Show changes only"
@@ -56,8 +77,18 @@ func init() {
 			},
 			run: func(c *actx) tea.Cmd { return c.m.toggleSidebar() }},
 
-		action{cat: "Copy", key: "y", on: onChanges, when: hasPath, name: named("Copy line"), run: func(c *actx) tea.Cmd { return c.m.copyLine(false) }},
-		action{cat: "Copy", key: "Y", on: onChanges, when: hasPath, name: named("Copy line reference (path:line)"), run: func(c *actx) tea.Cmd { return c.m.copyLine(true) }},
+		action{cat: "Copy", key: "y", on: onChanges, when: hasPath, name: named("Copy line / selection"), run: func(c *actx) tea.Cmd {
+			if c.m.changesPreview {
+				return c.m.copyPreview(false, false)
+			}
+			return c.m.copyLine(false)
+		}},
+		action{cat: "Copy", key: "Y", on: onChanges, when: hasPath, name: named("Copy line reference (path:line)"), run: func(c *actx) tea.Cmd {
+			if c.m.changesPreview {
+				return c.m.copyPreview(true, false)
+			}
+			return c.m.copyLine(true)
+		}},
 		action{cat: "Copy", on: onChanges, when: hasPath, name: named("Copy file path"),
 			run: func(c *actx) tea.Cmd { return c.m.copy(filepath.Join(c.repo, c.m.cursorPath())) }},
 		action{cat: "Copy", on: onChanges, when: hasPath, name: named("Copy relative path"),

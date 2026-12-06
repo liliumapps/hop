@@ -21,7 +21,10 @@ type screen uint8
 const (
 	onList    screen = 1 << iota // the list (global, scoped, or a folder)
 	onChanges                    // a repo's changes view
+	onFiles                      // a repo or folder's files & preview view
+	onRepo    = onChanges | onFiles
 	onBoth    = onList | onChanges
+	onAny     = onList | onChanges | onFiles
 )
 
 // actx is what an action sees when the palette opens.
@@ -78,7 +81,7 @@ func register(as ...action) {
 			a.warn = true
 		}
 		if a.on == 0 {
-			a.on = onBoth
+			a.on = onAny
 		}
 		registry = append(registry, a)
 	}
@@ -104,21 +107,28 @@ func hasRepo(c *actx) bool { return c.repo != "" }
 // context captures the current screen for the actions.
 func (m *model) context() *actx {
 	c := &actx{m: m, screen: onList}
-	if m.repo != "" {
+	switch m.mode {
+	case modeChanges:
 		c.screen = onChanges
 		c.row, c.hasRow = m.currentRow()
 		c.repo = m.rowRepo()
 		c.gi = m.gits[c.repo]
-	} else if p, ok := m.selected(); ok {
-		c.place, c.hasPlace = p, true
-		c.repo = place.RepoOf(p)
+	case modeFiles:
+		c.screen = onFiles
+		if m.fs.isGit {
+			c.repo = m.fs.root
+			c.gi = m.gits[c.repo]
+		}
+	default:
+		if p, ok := m.selected(); ok {
+			c.place, c.hasPlace = p, true
+			c.repo = place.RepoOf(p)
+		}
+		c.ws, c.hasWS = m.wsDir()
 	}
 	if rs := m.states[c.repo]; c.repo != "" && rs != nil && rs.loaded && rs.st.Err == nil {
 		st := rs.st
 		c.st = &st
-	}
-	if m.repo == "" {
-		c.ws, c.hasWS = m.wsDir()
 	}
 	return c
 }
@@ -185,9 +195,9 @@ func keyName(k string) string {
 var navigation = map[string]bool{
 	"enter": true, "esc": true, "tab": true, "shift+tab": true, "→": true, "←": true,
 	"up": true, "down": true, "left": true, "right": true, "pgup": true, "pgdown": true,
-	"home": true, "end": true, "/": true, "^c": true, "backspace": true,
-	// moving in the changes view
-	"j": true, "k": true, "h": true, "l": true, "J": true, "K": true, "^d": true, "^u": true, "q": true,
+	"home": true, "end": true, "/": true, ":": true, "^c": true, "^k": true, "backspace": true,
+	// moving & visual selection in changes / files views
+	"j": true, "k": true, "h": true, "l": true, "J": true, "K": true, "G": true, "^d": true, "^u": true, "q": true, "V": true,
 }
 
 // dispatchKey runs the action bound to a key, if any. In the list only
@@ -197,7 +207,7 @@ func (m *model) dispatchKey(k tea.KeyMsg) (tea.Cmd, bool) {
 	if navigation[name] {
 		return nil, false
 	}
-	if m.repo == "" && !strings.HasPrefix(name, "^") && !strings.HasPrefix(name, "alt+") &&
+	if m.mode == modeList && !strings.HasPrefix(name, "^") && !strings.HasPrefix(name, "alt+") &&
 		!(name == "?" && m.input.Value() == "") {
 		return nil, false
 	}

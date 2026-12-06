@@ -59,6 +59,29 @@ func TestLoadUnknownAndDefaults(t *testing.T) {
 	if c, err := Load(); err != nil || len(c.Unknown) != 0 {
 		t.Errorf("template: %v %v", err, c.Unknown)
 	}
+	// Preview rules and file_ignore parse cleanly and validate missing fields.
+	os.WriteFile(filepath.Join(dir, "hop", "config.toml"), []byte(`
+file_ignore = ["*.lock", "tmp/"]
+preview_wrap = true
+show_ignored = false
+
+[[preview]]
+match = "*.parquet"
+run = "echo ok {file}"
+
+[[preview]]
+match = "*.broken"
+`), 0o644)
+	c, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.FileIgnore) != 2 || !c.PreviewWrap || len(c.Previews) != 1 || c.Previews[0].Match != "*.parquet" {
+		t.Errorf("preview config = %+v", c)
+	}
+	if len(c.Unknown) != 1 {
+		t.Errorf("expected 1 validation warning for incomplete preview rule, got %v", c.Unknown)
+	}
 }
 
 func TestFindRoot(t *testing.T) {

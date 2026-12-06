@@ -34,13 +34,26 @@ func (m *model) refreshLater() tea.Cmd {
 // history and stashes in the changes view.
 func (m *model) refreshNow(all bool) tea.Cmd {
 	var cmds []tea.Cmd
-	if m.repo != "" {
+	switch m.mode {
+	case modeChanges:
 		for _, r := range m.repos {
 			cmds = append(cmds, m.requestStatus(r, true))
 			if all {
 				cmds = append(cmds, m.requestGitInfo(r))
 			}
 		}
+		if m.changesPreview {
+			cmds = append(cmds, m.checkPreviewReload())
+		}
+		return tea.Batch(cmds...)
+	case modeFiles:
+		if m.fs.isGit && m.fs.root != "" {
+			cmds = append(cmds, m.requestStatus(m.fs.root, true))
+		}
+		if all && m.fs.root != "" {
+			cmds = append(cmds, m.loadFileTree(m.fs.root, m.fs.isGit))
+		}
+		cmds = append(cmds, m.checkPreviewReload())
 		return tea.Batch(cmds...)
 	}
 	for i := m.loff; i < min(len(m.items), m.loff+m.listRows()); i++ {
@@ -54,7 +67,7 @@ func (m *model) handleRefresh(msg tea.Msg) (tea.Cmd, bool) {
 	case refreshTick:
 		m.ticks++
 		var cmd tea.Cmd
-		if m.repo != "" || m.ticks%listEvery == 0 {
+		if m.mode != modeList || m.ticks%listEvery == 0 {
 			cmd = m.refreshNow(false)
 		}
 		return tea.Batch(cmd, m.refreshLater()), true
@@ -63,7 +76,7 @@ func (m *model) handleRefresh(msg tea.Msg) (tea.Cmd, bool) {
 	case autoFetchMsg:
 		delete(m.ws, msg.repo)
 		cmds := []tea.Cmd{m.requestStatus(msg.repo, true)}
-		if m.inChanges(msg.repo) {
+		if m.mode == modeChanges && m.inChanges(msg.repo) {
 			cmds = append(cmds, m.requestGitInfo(msg.repo))
 		}
 		return tea.Batch(cmds...), true

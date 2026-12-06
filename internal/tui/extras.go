@@ -129,8 +129,18 @@ func (m *model) LastState() place.Last {
 	if p, ok := m.selected(); ok {
 		l.Selected = p.Path
 	}
-	if m.repo != "" && len(m.repos) <= 1 {
-		l.Repo = m.repo
+	switch m.mode {
+	case modeChanges:
+		if m.repo != "" && len(m.repos) <= 1 {
+			l.Repo = m.repo
+			l.Mode = "changes"
+		}
+	case modeFiles:
+		if m.fs.root != "" && m.fs.isGit {
+			l.Repo = m.fs.root
+			l.Mode = "files"
+			l.File = m.fs.selected
+		}
 	}
 	return l
 }
@@ -159,6 +169,9 @@ func (m *model) restore(l *place.Last) tea.Cmd {
 	m.keepListInView()
 	if l.Repo != "" {
 		if _, err := os.Stat(l.Repo); err == nil && discover.IsRepo(l.Repo) {
+			if l.Mode == "files" {
+				return m.openFiles(l.Repo, true, l.File, 0, false)
+			}
 			return m.openChanges(l.Repo)
 		}
 	}
@@ -170,33 +183,62 @@ func (m *model) restore(l *place.Last) tea.Cmd {
 type keyHelp struct{ key, what string }
 
 func (m *model) helpKeys() (string, []keyHelp) {
-	if m.repo != "" {
+	switch m.mode {
+	case modeFiles:
 		common := []keyHelp{
-			{"/", "all commands"}, {"tab", "switch focus: files ↔ diff"}, {"esc", "step back"},
+			{":  ^k", "command palette"}, {"^p", "quick open file"}, {"^f", "grep across files"},
+			{"1", "switch to Changes (git)"}, {"tab", "focus: tree ↔ preview"}, {"b", "hide / show sidebar"},
+			{"e", "edit file at line"}, {"o", "open folder"}, {"g", "git tool"}, {"r", "refresh"},
+			{"esc", "step back"}, {"q  ^c", "quit"},
+		}
+		if m.fs.focusPreview {
+			return "Keys: file preview", append([]keyHelp{
+				{"↑↓  j k", "move cursor"}, {"J K  ^d ^u", "half a page"},
+				{"home  G", "top / bottom"}, {"← →  h l", "scroll sideways"},
+				{"/", "search in file (n / N next / prev)"}, {"O", "jump to heading / symbol"},
+				{"m", "toggle rendered ↔ raw"}, {"w", "toggle soft wrap"}, {"F", "follow (tail) updates"},
+				{"V", "visual select range"}, {"y  Y  C", "copy text / path:line / AI snippet"},
+				{"enter", "follow local Markdown link"}, {"[ ]", "previous / next file"},
+			}, common...)
+		}
+		return "Keys: files", append([]keyHelp{
+			{"↑↓  j k", "select file or folder"}, {"enter  →", "expand folder / focus preview"},
+			{"←  h", "collapse folder / back"}, {"/", "fuzzy filter sidebar"},
+			{"t", "cycle Tree / Recent / Docs"}, {"d", "docs & Markdown only"},
+			{".", "toggle gitignored & junk files"},
+		}, common...)
+	case modeChanges:
+		common := []keyHelp{
+			{":  ^k", "command palette"}, {"2", "switch to Files"}, {"^p", "quick open file"},
+			{"^f", "grep across files"}, {"p", "toggle diff ↔ rich preview"},
+			{"tab", "focus: files ↔ pane"}, {"esc", "step back"},
 			{"enter", "go to the repo"}, {"e", "edit at the line"}, {"space", "stage / unstage file"},
 			{"[ ]", "previous / next file"}, {"{ }", "previous / next section"},
-			{"n  N", "next / previous hunk"}, {"v", "layout: auto, inline, side by side"},
+			{"n  N", "next / prev hunk or match"}, {"v", "layout: auto, inline, split"},
 			{"c", "whole file / changes only"}, {"b", "hide / show sidebar"},
 			{"o", "open repo folder"}, {"g", "open git tool"}, {"f", "fetch"}, {"r", "refresh"},
 		}
 		if m.focusDiff {
-			return "Keys: diff", append([]keyHelp{
-				{"↑↓  j k", "move the line cursor"}, {"J K  ^d ^u", "half a page"},
-				{"home  end", "top / bottom"}, {"← →", "scroll sideways"},
-				{"s  u", "stage / unstage the hunk"}, {"y  Y", "copy line / path:line"},
+			return "Keys: diff / preview", append([]keyHelp{
+				{"↑↓  j k", "move cursor"}, {"J K  ^d ^u", "half a page"},
+				{"home  G", "top / bottom"}, {"← →", "scroll sideways"},
+				{"/", "search"}, {"V", "visual select range"},
+				{"s  u", "stage / unstage hunk"}, {"y  Y  C", "copy text / path:line / AI snippet"},
 			}, common...)
 		}
 		return "Keys: changes", append([]keyHelp{{"↑↓  j k", "select file, stash, or commit"}}, common...)
+	default:
+		keys := []keyHelp{
+			{"type", "filter"}, {"↑↓", "move"}, {"enter", "go there (cd)"},
+			{"→", "open folder / repo (changes or files)"}, {"←", "back out of a folder"},
+			{"^p", "browse files in selected place"}, {"^f", "grep across files"},
+			{"tab", "only repos with changes"}, {"^k  /", "command palette"},
+			{"^e", "open in editor"}, {"^o", "open folder"}, {"^g", "git tool"},
+			{"^r", "rescan for repos"}, {"esc", "step back"},
+			{"click  dbl-click", "select / go"}, {"^c", "quit"},
+		}
+		return "Keys: list", keys
 	}
-	keys := []keyHelp{
-		{"type", "filter"}, {"↑↓", "move"}, {"enter", "go there"},
-		{"→", "open folder / repo changes"}, {"←", "back out of a folder"},
-		{"tab", "only repos with changes"}, {"/", "all commands"},
-		{"^e", "open in editor"}, {"^o", "open folder"}, {"^g", "git tool"},
-		{"^f", "fetch"}, {"^r", "rescan for repos"}, {"esc", "step back"},
-		{"click  dbl-click", "select / go"}, {"^c", "quit"},
-	}
-	return "Keys: list", keys
 }
 
 func (m *model) helpBox(w int) []string {

@@ -302,7 +302,9 @@ func (p Pins) Set() map[string]bool {
 type Last struct {
 	Scopes   []string `json:"scopes,omitempty"`   // opened folders, outermost first
 	Selected string   `json:"selected,omitempty"` // selected place
-	Repo     string   `json:"repo,omitempty"`     // repo whose changes were open
+	Repo     string   `json:"repo,omitempty"`     // repo whose view was open
+	Mode     string   `json:"mode,omitempty"`     // "changes" or "files"
+	File     string   `json:"file,omitempty"`     // last selected file in files view
 	At       int64    `json:"at"`
 }
 

@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"os"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/liliumapps/hop/internal/git"
 	"github.com/liliumapps/hop/internal/place"
+	"github.com/liliumapps/hop/internal/preview"
 )
 
 // The list screen: the list on the left, a preview of the selected place on
@@ -84,17 +84,18 @@ func (m *model) breadcrumb() string {
 	return sOrange.Render(strings.Join(parts, " › ")) + sDim.Render(" › ")
 }
 
-type preview struct {
-	commits []git.Commit
-	fetched time.Time
-	readme  string
-	loading bool
-	err     error
+type previewCache struct {
+	commits    []git.Commit
+	fetched    time.Time
+	readme     string
+	readmeIsMD bool
+	loading    bool
+	err        error
 }
 
 type previewMsg struct {
 	path string
-	pv   preview
+	pv   previewCache
 }
 
 // limit is how many places the list keeps.
@@ -131,7 +132,7 @@ func (m *model) keepListInView() {
 
 // previewCmd loads what the preview of the selected place needs.
 func (m *model) previewCmd() tea.Cmd {
-	if !m.showPreview() || m.repo != "" {
+	if !m.showPreview() || m.mode != modeList {
 		return nil
 	}
 	p, ok := m.selected()
@@ -145,10 +146,10 @@ func (m *model) previewCmd() tea.Cmd {
 		cmds = append(cmds, m.requestStatus(place.RepoOf(p), false))
 	}
 	if pv := m.previews[p.Path]; pv == nil {
-		m.previews[p.Path] = &preview{loading: true}
+		m.previews[p.Path] = &previewCache{loading: true}
 		path, repo, unit := p.Path, place.RepoOf(p), p.Kind == place.Unit
 		cmds = append(cmds, func() tea.Msg {
-			var pv preview
+			var pv previewCache
 			if repo != "" {
 				scope := ""
 				if unit {
@@ -157,46 +158,27 @@ func (m *model) previewCmd() tea.Cmd {
 				pv.commits, pv.err = git.Log(context.Background(), repo, previewCommits, scope)
 				pv.fetched = git.LastFetch(context.Background(), repo)
 			}
-			pv.readme = readmeSummary(path)
+			pv.readme, pv.readmeIsMD = readReadme(path)
 			return previewMsg{path, pv}
 		})
 	}
 	return tea.Batch(cmds...)
 }
 
-// readmeSummary returns the first sentence-like line of a README in dir.
-func readmeSummary(dir string) string {
-	for _, n := range []string{"README.md", "README", "readme.md", "README.markdown", "README.txt", "README.rst"} {
+// readReadme returns up to 4 KiB of the README in dir and whether it is Markdown.
+func readReadme(dir string) (string, bool) {
+	for _, n := range []string{"README.md", "readme.md", "README.markdown", "README", "README.txt", "README.rst"} {
 		f, err := os.Open(filepath.Join(dir, n))
 		if err != nil {
 			continue
 		}
-		line := firstProse(f)
+		buf := make([]byte, 4096)
+		k, _ := f.Read(buf)
 		f.Close()
-		return line
+		isMD := strings.HasSuffix(strings.ToLower(n), ".md") || strings.HasSuffix(strings.ToLower(n), ".markdown")
+		return strings.TrimSpace(string(buf[:k])), isMD
 	}
-	return ""
-}
-
-// firstProse returns the first line of a README that is prose, not a heading,
-// badge, code, quote, table, or HTML.
-func firstProse(f *os.File) string {
-	sc := bufio.NewScanner(f)
-	inCode := false
-	for i := 0; sc.Scan() && i < 80; i++ {
-		l := strings.TrimSpace(sc.Text())
-		if strings.HasPrefix(l, "```") {
-			inCode = !inCode
-			continue
-		}
-		if inCode || l == "" || strings.HasPrefix(l, "#") || strings.HasPrefix(l, "[!") ||
-			strings.HasPrefix(l, "<") || strings.HasPrefix(l, "![") || strings.HasPrefix(l, "===") ||
-			strings.HasPrefix(l, "---") || strings.HasPrefix(l, ">") || strings.HasPrefix(l, "|") {
-			continue
-		}
-		return l
-	}
-	return ""
+	return "", false
 }
 
 // listMouse handles the mouse in the list: wheel moves, click selects,
@@ -410,9 +392,18 @@ func (m *model) previewBody(w, h int) []string {
 	}
 
 	if pv != nil && pv.readme != "" {
-		section("README")
-		for _, l := range wrap(pv.readme, w-2, 3) {
-			add("  " + sDim.Render(l))
+		rem := h - len(out) - 2
+		if rem > 1 {
+			section("README")
+			if pv.readmeIsMD {
+				for _, l := range preview.RenderExcerpt(pv.readme, w-2, min(rem, 14)) {
+					add("  " + l)
+				}
+			} else {
+				for _, l := range wrap(pv.readme, w-2, min(rem, 6)) {
+					add("  " + sDim.Render(l))
+				}
+			}
 		}
 	}
 	if len(out) > h {

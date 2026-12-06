@@ -258,10 +258,18 @@ func (m *model) terminal(dir string) tea.Cmd {
 
 // ---- palette mechanics ----
 
-// paletteAllowed: always in the changes view; in the list only with an empty
-// filter, so "/" can still be typed into a query.
-func (m *model) paletteAllowed() bool {
-	return m.repo != "" || m.input.Value() == ""
+// isPaletteKey reports whether key opens the command palette on the current screen.
+// ctrl+k works everywhere; ":" works in repo views; "/" works in the list when empty.
+func (m *model) isPaletteKey(key string) bool {
+	switch key {
+	case "ctrl+k":
+		return true
+	case ":":
+		return m.mode != modeList
+	case "/":
+		return m.mode == modeList && m.input.Value() == ""
+	}
+	return false
 }
 
 func (m *model) openPalette() { m.openPicker("Commands", m.commands()) }

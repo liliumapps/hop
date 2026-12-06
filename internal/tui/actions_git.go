@@ -91,7 +91,7 @@ func branchActions() []action {
 				return "Pull with rebase"
 			},
 			run: gitOp("rebased", git.PullRebase)},
-		{cat: "Branch", key: "^f", on: onList, when: hasRepo, name: named("Fetch"),
+		{cat: "Branch", on: onList, when: hasRepo, name: named("Fetch"),
 			run: func(c *actx) tea.Cmd { return c.m.fetch(c.repo) }},
 		{cat: "Branch", key: "f", on: onChanges, name: named("Fetch"),
 			run: func(c *actx) tea.Cmd { return c.m.fetch(c.repo) }},
@@ -171,9 +171,9 @@ func stageActions() []action {
 	}
 }
 
-// hunkable: the diff has focus on a file with hunks (not a new file).
+// hunkable: the diff has focus on a file with hunks (not a new file or preview mode).
 func hunkable(c *actx) bool {
-	return c.m.focusDiff && c.file() && !c.row.file.Untrack && c.m.dd != nil && c.m.dv != nil
+	return !c.m.changesPreview && c.m.focusDiff && c.file() && !c.row.file.Untrack && c.m.dd != nil && c.m.dv != nil
 }
 
 // hunkAction stages, unstages, or discards the hunk under the diff cursor.
