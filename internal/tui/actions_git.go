@@ -15,9 +15,24 @@ import (
 func init() {
 	register(commitActions()...)
 	register(branchActions()...)
+	register(worktreeActions()...)
 	register(stageActions()...)
 	register(stashActions()...)
 	register(historyActions()...)
+}
+
+func worktreeActions() []action {
+	return []action{
+		{cat: "Worktree", on: onAny, when: hasRepo,
+			name: named("Switch worktree…"),
+			run:  func(c *actx) tea.Cmd { return c.m.worktreePicker(c.repo) }},
+		{cat: "Worktree", on: onAny, when: hasRepo,
+			name: named("New worktree…"),
+			run:  func(c *actx) tea.Cmd { return c.m.newWorktreePrompt(c.repo) }},
+		{cat: "Worktree", on: onAny, when: hasRepo, warn: true,
+			name: named("Remove worktree…"),
+			run:  func(c *actx) tea.Cmd { return c.m.removeWorktreePicker(c.repo) }},
+	}
 }
 
 func commitActions() []action {

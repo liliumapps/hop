@@ -38,6 +38,7 @@ type palette struct {
 	all   []command
 	shown []command
 	cur   int
+	off   int
 
 	onCancel func(m *model) (tea.Model, tea.Cmd) // esc, when set (pickers)
 }
@@ -276,13 +277,21 @@ func (m *model) openPalette() { m.openPicker("Commands", m.commands()) }
 
 // openPicker shows the palette with a given list (also used for branches).
 func (m *model) openPicker(title string, cs []command) {
+	m.openPickerAt(title, cs, 0)
+}
+
+func (m *model) openPickerAt(title string, cs []command, cur int) {
 	ti := textinput.New()
 	ti.Prompt = "/ "
 	ti.PromptStyle = sAccent
-	ti.Placeholder = "type a command or category"
+	ti.Placeholder = "filter…"
+	if title == "Commands" {
+		ti.Placeholder = "type a command or category"
+	}
 	ti.Focus()
-	m.pal = palette{open: true, title: title, input: ti, all: cs}
+	m.pal = palette{open: true, title: title, input: ti, all: cs, cur: max(0, cur)}
 	m.filterPalette()
+	m.keepPaletteInView()
 }
 
 // paletteScore ranks a command for the query words; lower is better, -1 is no match.
@@ -338,6 +347,30 @@ func (m *model) filterPalette() {
 		}
 	}
 	m.pal.cur = max(0, min(m.pal.cur, len(m.pal.shown)-1))
+	m.keepPaletteInView()
+}
+
+func (m *model) paletteMaxRows() int {
+	maxH := max(7, m.height-6)
+	n := len(m.pal.shown)
+	return max(1, min(max(1, n), maxH-6))
+}
+
+func (m *model) keepPaletteInView() {
+	rows := m.paletteMaxRows()
+	n := len(m.pal.shown)
+	if n == 0 {
+		m.pal.cur, m.pal.off = 0, 0
+		return
+	}
+	m.pal.cur = max(0, min(m.pal.cur, n-1))
+	if m.pal.cur < m.pal.off {
+		m.pal.off = m.pal.cur
+	}
+	if m.pal.cur >= m.pal.off+rows {
+		m.pal.off = m.pal.cur - rows + 1
+	}
+	m.pal.off = max(0, min(m.pal.off, max(0, n-rows)))
 }
 
 func subseq(hay, needle string) bool {
@@ -354,6 +387,7 @@ func subseq(hay, needle string) bool {
 }
 
 func (m *model) updatePalette(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	n := len(m.pal.shown)
 	switch k.String() {
 	case "esc", "ctrl+c":
 		m.pal.open = false
@@ -363,18 +397,22 @@ func (m *model) updatePalette(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "up", "ctrl+p", "ctrl+k", "shift+tab":
 		m.pal.cur = max(0, m.pal.cur-1)
+		m.keepPaletteInView()
 		return m, nil
 	case "down", "ctrl+n", "ctrl+j", "tab":
-		m.pal.cur = min(len(m.pal.shown)-1, m.pal.cur+1)
+		m.pal.cur = max(0, min(n-1, m.pal.cur+1))
+		m.keepPaletteInView()
 		return m, nil
 	case "pgup":
 		m.pal.cur = max(0, m.pal.cur-10)
+		m.keepPaletteInView()
 		return m, nil
 	case "pgdown":
-		m.pal.cur = max(0, min(len(m.pal.shown)-1, m.pal.cur+10))
+		m.pal.cur = max(0, min(n-1, m.pal.cur+10))
+		m.keepPaletteInView()
 		return m, nil
 	case "enter":
-		if m.pal.cur < len(m.pal.shown) {
+		if m.pal.cur >= 0 && m.pal.cur < n {
 			m.pal.open = false
 			return m.pal.shown[m.pal.cur].run(m)
 		}
@@ -384,44 +422,79 @@ func (m *model) updatePalette(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.pal.input, cmd = m.pal.input.Update(k)
 	if m.pal.input.Value() != before {
-		m.pal.cur = 0
+		m.pal.cur, m.pal.off = 0, 0
 		m.filterPalette()
 	}
 	return m, cmd
 }
 
-const catW = 9
+func (m *model) paletteMouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
+	n := len(m.pal.shown)
+	switch e.Button {
+	case tea.MouseButtonWheelUp:
+		m.pal.cur = max(0, m.pal.cur-1)
+		m.keepPaletteInView()
+	case tea.MouseButtonWheelDown:
+		m.pal.cur = max(0, min(n-1, m.pal.cur+1))
+		m.keepPaletteInView()
+	case tea.MouseButtonLeft:
+		if e.Action != tea.MouseActionPress {
+			return m, nil
+		}
+		w := min(80, m.width-4)
+		x0 := (m.width - w) / 2
+		rows := m.paletteMaxRows()
+		if e.X < x0 || e.X >= x0+w || e.Y < 2 || e.Y >= 2+rows+6 {
+			m.pal.open = false
+			if c := m.pal.onCancel; c != nil {
+				return c(m)
+			}
+			return m, nil
+		}
+		idx := m.pal.off + (e.Y - 5)
+		if e.Y >= 5 && e.Y < 5+rows && idx >= 0 && idx < n {
+			m.pal.open = false
+			return m.pal.shown[idx].run(m)
+		}
+	}
+	return m, nil
+}
+
+const catW = 10
 
 // paletteBox draws the palette as a bordered box w columns wide.
 func (m *model) paletteBox(w, maxH int) []string {
 	border := lipgloss.NewStyle().Foreground(cAccent2)
 	inner := w - 2
+	side := border.Render("│")
+	sepLine := border.Render("├") + sDivider.Render(strings.Repeat("─", inner)) + border.Render("┤")
 	var out []string
 	title := " " + m.pal.title + " "
 	out = append(out, border.Render("╭─"+title+strings.Repeat("─", max(0, inner-1-lipgloss.Width(title)))+"╮"))
-	side := border.Render("│")
-	out = append(out, side+fit(" "+m.pal.input.View(), inner)+side)
-	out = append(out, side+sDivider.Render(strings.Repeat("─", inner))+side)
-	rows := max(1, min(len(m.pal.shown), maxH-4))
-	off := max(0, m.pal.cur-rows+1)
-	if len(m.pal.shown) == 0 {
-		out = append(out, side+fit(sDim.Render("  no matching command"), inner)+side)
+	out = append(out, side+fit("  "+m.pal.input.View(), inner)+side)
+	out = append(out, sepLine)
+	n := len(m.pal.shown)
+	rows := max(1, min(max(1, n), maxH-6))
+	m.keepPaletteInView()
+	off := m.pal.off
+	if n == 0 {
+		out = append(out, side+fit("  "+sDim.Render("no matching command"), inner)+side)
 	}
-	for i := off; i < min(len(m.pal.shown), off+rows); i++ {
+	for i := off; i < min(n, off+rows); i++ {
 		c := m.pal.shown[i]
 		hint := c.key
 		hintStyle := sDimmer
 		if c.warn {
 			hint, hintStyle = "⚠ confirm", sYellow
 		}
-		nameW := inner - 3 - catW - lipgloss.Width(hint) - 2
+		nameW := inner - 2 - catW - lipgloss.Width(hint) - 3
 		sel := i == m.pal.cur
-		segs := []seg{{"  ", plain}, {fit(c.cat, catW), sDim}, {fit(c.name, max(4, nameW)), plain}, {" " + hint + " ", hintStyle}}
-		if sel {
-			segs[0] = seg{"▌ ", sAccent}
-		}
+		segs := []seg{rowCursor(sel, true), {fit(c.cat, catW), sDim}, {fit(c.name, max(4, nameW)), plain}, {" " + hint + "  ", hintStyle}}
 		out = append(out, side+line(inner, sel, segs...)+side)
 	}
+	out = append(out, sepLine)
+	hint := fmt.Sprintf("  %d item%s  ·  ↑↓ move  ·  enter select  ·  esc close", n, plural(n))
+	out = append(out, side+fit(sDim.Render(hint), inner)+side)
 	out = append(out, border.Render("╰"+strings.Repeat("─", inner)+"╯"))
 	return out
 }
@@ -452,7 +525,7 @@ func (m *model) withPalette(frame string) string {
 	if w < 30 {
 		return frame
 	}
-	box := m.paletteBox(w, m.height-4)
+	box := m.paletteBox(w, max(7, m.height-6))
 	return overlay(frame, box, (m.width-w)/2, 2, m.width)
 }
 

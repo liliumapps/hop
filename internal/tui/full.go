@@ -101,12 +101,18 @@ type previewMsg struct {
 // limit is how many places the list keeps.
 func (m *model) limit() int { return fullCap }
 
-// listRows is how many list rows are visible.
+// listRows is the height of the list body between the top and bottom hairline rules.
 func (m *model) listRows() int {
+	return max(1, m.height-4) // input line, top rule, bottom rule, footer
+}
+
+// visibleListRows is how many selectable item rows fit in the list body
+// (one less when the workspace dashboard shows its column header).
+func (m *model) visibleListRows() int {
 	if len(m.scopes) > 0 {
-		return max(1, m.height-3) // input line, workspace status, footer
+		return max(1, m.listRows()-1)
 	}
-	return max(1, m.height-2) // input line and footer
+	return m.listRows()
 }
 
 func (m *model) showPreview() bool { return m.width >= previewMinW }
@@ -120,7 +126,7 @@ func (m *model) listWidth() int {
 
 // keepListInView scrolls the list so the cursor is visible.
 func (m *model) keepListInView() {
-	h := m.listRows()
+	h := m.visibleListRows()
 	if m.cur < m.loff {
 		m.loff = m.cur
 	}
@@ -188,12 +194,17 @@ func (m *model) listMouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 	case tea.MouseButtonWheelUp:
 		m.cur = max(0, m.cur-1)
 	case tea.MouseButtonWheelDown:
-		m.cur = min(len(m.items)-1, m.cur+1)
+		if len(m.items) > 0 {
+			m.cur = min(len(m.items)-1, m.cur+1)
+		}
 	case tea.MouseButtonLeft:
 		if e.Action != tea.MouseActionPress || e.X >= m.listWidth() {
 			return m, nil
 		}
-		i := m.loff + e.Y - 1
+		if e.Y < 2 || e.Y >= 2+m.listRows() {
+			return m, nil
+		}
+		i := m.loff + e.Y - 2 // input line + top rule
 		if len(m.scopes) > 0 {
 			i-- // the dashboard's column header
 		}
@@ -222,21 +233,28 @@ func (m *model) viewFull() string {
 	if m.scanning {
 		count += "  scanning…"
 	}
-	top := " " + m.breadcrumb() + m.input.View() + sDimmer.Render(count)
-	if m.env.Cwd != "" {
-		where := tildify(m.env.Cwd)
-		if gap := m.width - lipgloss.Width(top) - lipgloss.Width(where) - 2; gap > 1 {
-			top += strings.Repeat(" ", gap) + sDim.Render(where)
+	top := " " + sTitle.Render("hop") + "  " + m.breadcrumb() + m.input.View() + sDimmer.Render(count)
+	rightTop := ""
+	if len(m.scopes) > 0 {
+		rightTop = m.wsHeaderSummary()
+	} else if m.env.Cwd != "" {
+		rightTop = sDim.Render(tildify(m.env.Cwd))
+	}
+	if rightTop != "" {
+		if gap := m.width - lipgloss.Width(top) - lipgloss.Width(rightTop) - 2; gap > 1 {
+			top += strings.Repeat(" ", gap) + rightTop
 		}
 	}
 	h := m.listRows()
 	lw := m.listWidth()
 	left := m.listBody(lw, h)
 	var right []string
+	splitAt := -1
 	if m.showPreview() {
 		right = m.previewBody(m.width-lw-3, h)
+		splitAt = lw + 1
 	}
-	lines := []string{fit(top, m.width)}
+	lines := []string{fit(top, m.width), hRule(m.width, splitAt, "┬")}
 	div := sDivider.Render(" │ ")
 	for i := 0; i < h; i++ {
 		l := ""
@@ -253,10 +271,7 @@ func (m *model) viewFull() string {
 		}
 		lines = append(lines, fit(l, lw)+div+r)
 	}
-	if len(m.scopes) > 0 {
-		lines = append(lines, m.wsStatusLine())
-	}
-	lines = append(lines, m.footer())
+	lines = append(lines, hRule(m.width, splitAt, "┴"), m.footer())
 	return strings.Join(lines, "\n")
 }
 
@@ -292,8 +307,15 @@ func (m *model) previewBody(w, h int) []string {
 	if !ok || w < 20 {
 		return nil
 	}
+	iw := max(1, w-1)
 	var out []string
-	add := func(s string) { out = append(out, fit(s, w)) }
+	add := func(s string) {
+		if s == "" {
+			out = append(out, fit("", w))
+			return
+		}
+		out = append(out, fit(" "+s, w))
+	}
 	section := func(t string) {
 		if len(out) > 0 {
 			add("")
@@ -360,7 +382,7 @@ func (m *model) previewBody(w, h int) []string {
 					case f.Y == '.':
 						code = f.X
 					}
-					add("  " + statusStyle(code).Render(string(code)) + " " + tail(f.Path, w-5))
+					add("  " + statusStyle(code).Render(string(code)) + " " + tail(f.Path, iw-5))
 				}
 			}
 		}
@@ -372,8 +394,12 @@ func (m *model) previewBody(w, h int) []string {
 		for _, c := range pv.commits {
 			when := shortWhen(c.When)
 			subj := c.Subject
-			room := w - 2 - 8 - lipgloss.Width(when) - 2
-			add("  " + sOrange.Render(fit(c.Hash, 8)) + fit(subj, max(4, room)) + "  " + sDim.Render(when))
+			hash := c.Hash
+			if len(hash) > 7 {
+				hash = hash[:7]
+			}
+			room := iw - 2 - 8 - lipgloss.Width(when) - 2
+			add("  " + sOrange.Render(fit(hash, 7)) + " " + fit(subj, max(4, room)) + "  " + sDim.Render(when))
 		}
 	}
 
@@ -385,10 +411,10 @@ func (m *model) previewBody(w, h int) []string {
 			for _, u := range units {
 				names = append(names, strings.TrimPrefix(u.Name, p.Name+"/"))
 			}
-			add("  " + sCyan.Render(wrapJoin(names, w-2)))
+			add("  " + sCyan.Render(wrapJoin(names, iw-2)))
 		}
 	case place.Group:
-		m.wsPreview(p, w, add, section)
+		m.wsPreview(p, iw, add, section)
 	}
 
 	if pv != nil && pv.readme != "" {
@@ -396,11 +422,11 @@ func (m *model) previewBody(w, h int) []string {
 		if rem > 1 {
 			section("README")
 			if pv.readmeIsMD {
-				for _, l := range preview.RenderExcerpt(pv.readme, w-2, min(rem, 14)) {
+				for _, l := range preview.RenderExcerpt(pv.readme, iw-2, min(rem, 14)) {
 					add("  " + l)
 				}
 			} else {
-				for _, l := range wrap(pv.readme, w-2, min(rem, 6)) {
+				for _, l := range wrap(pv.readme, iw-2, min(rem, 6)) {
 					add("  " + sDim.Render(l))
 				}
 			}
@@ -475,10 +501,7 @@ func (m *model) dashBody(sc place.Place, w, h, end int) []string {
 	for i := m.loff; i < end && len(out) < h; i++ {
 		p := m.items[i]
 		sel := i == m.cur
-		cursor := seg{"  ", plain}
-		if sel {
-			cursor = seg{"▌ ", sAccent}
-		}
+		cursor := rowCursor(sel, true)
 		label := rel(p)
 		if m.pinned(p.Path) {
 			label = "★ " + label

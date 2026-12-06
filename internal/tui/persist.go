@@ -72,6 +72,7 @@ func (m *model) applyGlobalState() {
 		m.pv.wrap = *g.PreviewWrap
 	}
 	m.hideSide = g.HideSidebar
+	m.sideW = g.SidebarWidth
 }
 
 func (m *model) syncGlobalState() {
@@ -81,6 +82,7 @@ func (m *model) syncGlobalState() {
 	m.st.Global.DiffLayout = layoutToString(m.layout)
 	m.st.Global.FullContext = m.fullCtx
 	m.st.Global.HideSidebar = m.hideSide
+	m.st.Global.SidebarWidth = m.sideW
 }
 
 // activeProjectRoot returns the canonical repo/folder currently being viewed, or "".
@@ -287,6 +289,10 @@ func (m *model) resetAllState() tea.Cmd {
 	m.layout = layoutAuto
 	m.fullCtx = false
 	m.hideSide = false
+	m.sideW = 0
+	m.focusDiff = false
+	m.fs.focusPreview = false
+	m.sr.focusRight = false
 	m.pv.wrap = m.env.PreviewWrap
 	m.pv.raw = false
 	m.changesPreview = false

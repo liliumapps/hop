@@ -546,3 +546,86 @@ func DiscardUnstaged(ctx context.Context, dir string, untracked bool) error {
 	}
 	return nil
 }
+
+// ---- worktrees ----
+
+// Worktree describes one git worktree attached to a repository.
+type Worktree struct {
+	Path     string
+	Head     string
+	Branch   string // short branch name, or "" if detached/bare
+	Bare     bool
+	Detached bool
+	Main     bool // first entry from git worktree list
+}
+
+// Worktrees returns all worktrees belonging to dir's repository.
+func Worktrees(ctx context.Context, dir string) []Worktree {
+	ctx, cancel := quick(ctx)
+	defer cancel()
+	out, err := runIn(ctx, dir, "", "worktree", "list", "--porcelain")
+	if err != nil || out == "" {
+		return nil
+	}
+	var list []Worktree
+	var cur *Worktree
+	flush := func() {
+		if cur != nil && cur.Path != "" {
+			if r, err := filepath.EvalSymlinks(cur.Path); err == nil {
+				cur.Path = r
+			}
+			cur.Main = len(list) == 0
+			list = append(list, *cur)
+		}
+		cur = nil
+	}
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			flush()
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line, "worktree "):
+			flush()
+			cur = &Worktree{Path: strings.TrimPrefix(line, "worktree ")}
+		case cur == nil:
+		case strings.HasPrefix(line, "HEAD "):
+			h := strings.TrimPrefix(line, "HEAD ")
+			if len(h) > 7 {
+				h = h[:7]
+			}
+			cur.Head = h
+		case strings.HasPrefix(line, "branch "):
+			cur.Branch = strings.TrimPrefix(strings.TrimPrefix(line, "branch "), "refs/heads/")
+		case line == "bare":
+			cur.Bare = true
+		case line == "detached":
+			cur.Detached = true
+		}
+	}
+	flush()
+	return list
+}
+
+// WorktreeAdd creates a linked worktree at dest on branch (creating the branch
+// when it does not exist locally yet).
+func WorktreeAdd(ctx context.Context, dir, dest, branch string) error {
+	ctx, cancel := quick(ctx)
+	defer cancel()
+	// If branch already exists locally, check it out directly; else create -b.
+	if _, err := runIn(ctx, dir, "", "show-ref", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
+		_, err = runIn(ctx, dir, "", "worktree", "add", dest, branch)
+		return err
+	}
+	_, err := runIn(ctx, dir, "", "worktree", "add", "-b", branch, dest)
+	return err
+}
+
+// WorktreeRemove removes a linked worktree at dest.
+func WorktreeRemove(ctx context.Context, dir, dest string) error {
+	ctx, cancel := quick(ctx)
+	defer cancel()
+	_, err := runIn(ctx, dir, "", "worktree", "remove", dest)
+	return err
+}

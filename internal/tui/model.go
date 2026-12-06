@@ -168,6 +168,17 @@ type model struct {
 	pv             previewPane
 	find           finder
 	changesPreview bool // show rich file preview instead of diff inside Changes
+	filesDiff      bool // show live git diff peek instead of rich preview inside Files
+
+	// AI review tray, file jump history, resizable sidebar, and Log commit filter
+	tray         []trayItem
+	navHist      []navLoc
+	navIdx       int
+	navigating   bool
+	sideW        int  // user sidebar width override (0 = auto)
+	draggingSide bool // mouse drag on │ divider
+	logFiltering bool
+	logFilter    textinput.Model
 
 	// changes (active when mode == modeChanges)
 	repo      string
@@ -236,6 +247,10 @@ func newModel(env Env) *model {
 	if st == nil {
 		st = state.New()
 	}
+	lf := textinput.New()
+	lf.Prompt = "/ "
+	lf.PromptStyle = sAccent
+	lf.Placeholder = "filter commits"
 	m := &model{
 		env:         env,
 		st:          st,
@@ -252,6 +267,8 @@ func newModel(env Env) *model {
 		fs:          newFilesState(env.ShowIgnored),
 		sr:          newSearchState(),
 		pv:          newPreviewPane(env.PreviewWrap),
+		logFilter:   lf,
+		navIdx:      -1,
 		dsel:        -1,
 	}
 	m.pins = env.Pins
@@ -378,9 +395,8 @@ func (m *model) selected() (place.Place, bool) {
 	return m.items[m.cur], true
 }
 
-// bodyHeight is the changes view's body (it runs full screen).
-// bodyHeight is the changes view's body: all but the top bar, status line, and keys.
-func (m *model) bodyHeight() int { return max(1, m.height-3) }
+// bodyHeight is a repo view's body: all but the top bar, top/bottom rules, and footer.
+func (m *model) bodyHeight() int { return max(1, m.height-4) }
 
 // inChanges reports whether the changes view shows repo.
 func (m *model) inChanges(repo string) bool {
@@ -431,7 +447,7 @@ func (m *model) badgeCmds() tea.Cmd {
 			}
 		}
 	}
-	for i := m.loff; i < min(len(m.items), m.loff+m.listRows()); i++ {
+	for i := m.loff; i < min(len(m.items), m.loff+m.visibleListRows()); i++ {
 		cmds = append(cmds, m.requestStatus(place.RepoOf(m.items[i]), false))
 	}
 	return tea.Batch(cmds...)
@@ -546,10 +562,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(cmds...)
 		case modeFiles:
 			m.keepFilesInView()
-			if m.pv.absPath != "" {
-				return m, m.requestPreview(m.pv.absPath, m.pv.relPath, true)
+			var cmds []tea.Cmd
+			if m.filesDiff {
+				m.relayout()
+				cmds = append(cmds, m.requestFilesDiff())
+			} else if m.pv.absPath != "" {
+				cmds = append(cmds, m.requestPreview(m.pv.absPath, m.pv.relPath, true))
 			}
-			return m, nil
+			return m, tea.Batch(cmds...)
 		case modeSearch:
 			m.keepSearchInView()
 			if m.pv.absPath != "" {
@@ -605,6 +625,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case cloneMsg:
 		return m.finishClone(msg)
 
+	case worktreeAddedMsg:
+		return m, m.finishWorktreeAdd(msg)
+
 	case editedMsg:
 		return m, m.finishEdited(msg)
 
@@ -617,8 +640,29 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.MouseMsg:
+		// Modals and prompts capture mouse input so clicks/scroll never leak underneath.
+		if m.prompt.active {
+			return m, nil
+		}
+		if m.helpOpen {
+			if msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress {
+				m.helpOpen = false
+			}
+			return m, nil
+		}
+		if m.pal.open {
+			return m.paletteMouse(msg)
+		}
+		if m.find.mode != finderNone {
+			return m.finderMouse(msg)
+		}
 		if m.mode != modeList && msg.Y == 0 && msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress {
 			if cmd, ok := m.handleTopBarClick(msg.X); ok {
+				return m, cmd
+			}
+		}
+		if m.mode != modeList {
+			if cmd, handled := m.handleDividerDrag(msg); handled {
 				return m, cmd
 			}
 		}
@@ -643,8 +687,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.buildRows()
 			return m, m.requestDiff()
 		}
-		if m.mode == modeFiles && m.fs.root == msg.dir && (m.fs.kind == fvRecent || m.fs.view.Sort == "recent") {
-			m.rebuildFilesSidebar()
+		if m.mode == modeFiles && m.fs.root == msg.dir {
+			if m.fs.kind == fvRecent || m.fs.view.Sort == "recent" {
+				m.rebuildFilesSidebar()
+			}
+			if m.filesDiff {
+				m.diffKey = ""
+				return m, m.requestFilesDiff()
+			}
 		}
 		return m, nil
 
@@ -747,6 +797,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Inline filter / search inputs take priority over single-key shortcuts.
 		if m.mode == modeFiles && m.fs.filtering {
 			return m.updateFiles(msg)
+		}
+		if m.mode == modeLog && m.logFiltering {
+			return m.updateLogFilter(msg)
 		}
 		if m.mode == modeSearch && m.sr.editing {
 			return m.updateSearch(msg)
@@ -874,9 +927,9 @@ func (m *model) updateList(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "down", "ctrl+n", "ctrl+j":
 		m.cur = min(len(m.items)-1, m.cur+1)
 	case "pgup":
-		m.cur = max(0, m.cur-m.listRows())
+		m.cur = max(0, m.cur-m.visibleListRows())
 	case "pgdown":
-		m.cur = max(0, min(len(m.items)-1, m.cur+m.listRows()))
+		m.cur = max(0, min(len(m.items)-1, m.cur+m.visibleListRows()))
 	case "right":
 		if p, ok := m.selected(); ok && m.input.Position() == len(m.input.Value()) {
 			if p.Kind == place.Group {

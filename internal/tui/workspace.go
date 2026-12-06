@@ -200,8 +200,12 @@ func (m *model) wsPreview(p place.Place, w int, add, section func(string)) {
 				break
 			}
 			when := shortWhen(x.c.When)
+			hash := x.c.Hash
+			if len(hash) > 7 {
+				hash = hash[:7]
+			}
 			room := max(4, w-2-nameW-2-8-len(when)-2)
-			add("  " + fit(rel(x.repo), nameW) + "  " + sOrange.Render(fit(x.c.Hash, 8)) + fit(x.c.Subject, room) + "  " + sDim.Render(when))
+			add("  " + fit(rel(x.repo), nameW) + "  " + sOrange.Render(fit(hash, 7)) + " " + fit(x.c.Subject, room) + "  " + sDim.Render(when))
 		}
 	}
 }
@@ -220,23 +224,22 @@ func parseAgo(s string) time.Duration {
 	return time.Duration(n) * d
 }
 
-// wsStatusLine summarises the opened folder in full screen.
-func (m *model) wsStatusLine() string {
+// wsHeaderSummary summarises the opened folder for the right side of the top bar.
+func (m *model) wsHeaderSummary() string {
 	sc, ok := m.scope()
 	if !ok {
 		return ""
 	}
 	att, loaded, total := m.wsSummary(sc.Path)
-	left := " " + sAccent.Render(sc.Name) + "  "
+	var summary string
 	switch {
 	case loaded < total:
-		left += sDim.Render(fmt.Sprintf("checking %d of %d repos…", loaded, total))
+		summary = sDim.Render(fmt.Sprintf("checking %d of %d repos…", loaded, total))
 	case att == 0:
-		left += sGreen.Render(fmt.Sprintf("all %d repos clean and in sync", total))
+		summary = sGreen.Render(fmt.Sprintf("all %d repos clean and in sync", total))
 	default:
-		left += sYellow.Render(fmt.Sprintf("%d of %d repos need attention", att, total))
+		summary = sYellow.Render(fmt.Sprintf("%d of %d repos need attention", att, total))
 	}
-	right := ""
 	if ws := m.ws[sc.Path]; ws != nil && ws.fetched != nil {
 		var newest time.Time
 		never := 0
@@ -248,21 +251,12 @@ func (m *model) wsStatusLine() string {
 			}
 		}
 		if !newest.IsZero() {
-			right = "fetched " + git.Ago(newest)
-		}
-		if never > 0 {
-			right += fmt.Sprintf(" (%d never)", never)
+			summary += sDimmer.Render("  ·  fetched " + shortWhen(git.Ago(newest)))
+		} else if never > 0 {
+			summary += sDimmer.Render(fmt.Sprintf("  ·  %d never fetched", never))
 		}
 	}
-	switch jl := m.jobLine(); {
-	case jl != "":
-		right = jl
-	case m.flash != "":
-		right = sYellow.Render(m.flash)
-	default:
-		right = sDimmer.Render(right)
-	}
-	return joinEnds(left, right, m.width)
+	return summary
 }
 
 // forAll runs fn on every repo in dir in parallel. Progress shows in the
@@ -345,6 +339,7 @@ func (m *model) openMultiChanges(dir, name string) tea.Cmd {
 		return m.openChanges(dirty[0])
 	}
 	m.mode = modeChanges
+	m.focusDiff = m.hideSide
 	m.changesPreview = false
 	m.dsel = -1
 	m.ccur, m.coff, m.dscroll, m.dcur = 0, 0, 0, 0

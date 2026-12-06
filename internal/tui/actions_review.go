@@ -56,8 +56,36 @@ func init() {
 			run: func(c *actx) tea.Cmd { return c.m.nextMatchOrHunk(-1) }},
 		action{cat: "Review", key: "]", on: onDiff, name: named("Next file / commit"), run: func(c *actx) tea.Cmd { return c.m.selectFile(1) }},
 		action{cat: "Review", key: "[", on: onDiff, name: named("Previous file / commit"), run: func(c *actx) tea.Cmd { return c.m.selectFile(-1) }},
-		action{cat: "Review", key: "}", on: onDiff, name: named("Next section"), run: func(c *actx) tea.Cmd { return c.m.jumpSection(1) }},
-		action{cat: "Review", key: "{", on: onDiff, name: named("Previous section"), run: func(c *actx) tea.Cmd { return c.m.jumpSection(-1) }},
+		action{cat: "Review", key: "}", on: onDiff,
+			name: func(c *actx) string {
+				if c.m.focusDiff && c.m.dv != nil && len(c.m.dv.FileRows()) > 0 {
+					return "Next file in diff"
+				}
+				return "Next section"
+			},
+			run: func(c *actx) tea.Cmd {
+				if c.m.focusDiff && c.m.dv != nil && len(c.m.dv.FileRows()) > 0 {
+					return c.m.jumpDiffFile(1)
+				}
+				return c.m.jumpSection(1)
+			}},
+		action{cat: "Review", key: "{", on: onDiff,
+			name: func(c *actx) string {
+				if c.m.focusDiff && c.m.dv != nil && len(c.m.dv.FileRows()) > 0 {
+					return "Previous file in diff"
+				}
+				return "Previous section"
+			},
+			run: func(c *actx) tea.Cmd {
+				if c.m.focusDiff && c.m.dv != nil && len(c.m.dv.FileRows()) > 0 {
+					return c.m.jumpDiffFile(-1)
+				}
+				return c.m.jumpSection(-1)
+			}},
+		action{cat: "Review", key: "O", on: onDiff,
+			when: func(c *actx) bool { return !c.m.changesPreview && c.m.dv != nil && len(c.m.dv.FileRows()) > 0 },
+			name: named("Jump to file in diff…"),
+			run:  func(c *actx) tea.Cmd { c.m.openCommitFilesPicker(); return nil }},
 		action{cat: "Review", key: "v", on: onDiff, when: inDiff, hidden: true, name: named("Next layout"), run: func(c *actx) tea.Cmd { c.m.cycleLayout(); return nil }},
 		setLayout(layoutAuto), setLayout(layoutInline), setLayout(layoutSplit),
 		action{cat: "Review", on: onDiff, name: named("Go to line…"), run: goToLine},

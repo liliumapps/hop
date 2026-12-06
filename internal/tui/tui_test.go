@@ -79,8 +79,8 @@ func TestListAndChanges(t *testing.T) {
 	if !strings.Contains(lines[0], "›") {
 		t.Errorf("input should be the first line:\n%s", view)
 	}
-	// Visited place is the best match, on the first row under the input.
-	if !strings.Contains(lines[1], "demo") || !strings.Contains(lines[1], "main ●1") {
+	// Visited place is the best match, on the first row under the input + top rule.
+	if !strings.Contains(lines[2], "demo") || !strings.Contains(lines[2], "main ●1") {
 		t.Errorf("best match should be on top:\n%s", view)
 	}
 	if p, _ := m.selected(); p.Path != repo {
@@ -172,12 +172,12 @@ func TestFullScreenPreview(t *testing.T) {
 			t.Errorf("preview missing %q:\n%s", want, view)
 		}
 	}
-	// Click the second row, then double-click it to go.
-	m.Update(tea.MouseMsg{X: 3, Y: 2, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	// Click the second row (under input + top rule), then double-click it to go.
+	m.Update(tea.MouseMsg{X: 3, Y: 3, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
 	if m.cur != 1 {
 		t.Fatalf("click should select row 2, cur = %d", m.cur)
 	}
-	_, cmd = m.Update(tea.MouseMsg{X: 3, Y: 2, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	_, cmd = m.Update(tea.MouseMsg{X: 3, Y: 3, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
 	if m.result != "/nowhere/other" || cmd == nil {
 		t.Errorf("double-click should choose, got %q", m.result)
 	}

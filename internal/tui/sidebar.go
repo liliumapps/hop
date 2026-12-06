@@ -35,6 +35,7 @@ const historyPage = 50
 // fileRow is a row of the sidebar.
 type fileRow struct {
 	header bool
+	spacer bool
 	sec    section
 	count  int
 	repo   string
@@ -47,8 +48,12 @@ type fileRow struct {
 	more   bool       // "load more history"
 }
 
+func (r fileRow) selectable() bool {
+	return !r.header && !r.spacer
+}
+
 func (r fileRow) isFile() bool {
-	return !r.header && (r.sec == secConflict || r.sec == secChanges || r.sec == secStaged)
+	return r.selectable() && (r.sec == secConflict || r.sec == secChanges || r.sec == secStaged)
 }
 
 // repoGit is the per-repo history and stash state the sidebar shows.
@@ -136,10 +141,8 @@ func (m *model) openChangesWithView(repo string, v views.View) tea.Cmd {
 				m.selKey = p.ChangesSel
 			}
 		}
-		if m.hideSide {
-			m.focusDiff = true
-		}
 	}
+	m.focusDiff = m.hideSide
 	m.repo = repo
 	m.repos = []string{repo}
 	m.multiRoot = ""
@@ -174,9 +177,10 @@ func (m *model) openLogWithView(repo string, v views.View) tea.Cmd {
 	}
 	m.ccur, m.coff = 0, 0
 	m.selKey = ""
-	if m.hideSide {
-		m.focusDiff = true
-	}
+	m.focusDiff = m.hideSide
+	m.logFiltering = false
+	m.logFilter.Blur()
+	m.logFilter.SetValue("")
 	m.repo = repo
 	m.repos = []string{repo}
 	m.multiRoot = ""
@@ -214,7 +218,7 @@ func (m *model) buildRows() {
 	// Keep the selection: same row, else the same file in another section.
 	idx := -1
 	for i, r := range m.rows {
-		if !r.header && rowKey(r) == keep {
+		if r.selectable() && rowKey(r) == keep {
 			idx = i
 			break
 		}
@@ -222,6 +226,15 @@ func (m *model) buildRows() {
 	if idx < 0 && keepPath != "" {
 		for i, r := range m.rows {
 			if r.isFile() && r.file.Path == keepPath {
+				idx = i
+				break
+			}
+		}
+	}
+	// On initial Log load, highlight the latest commit first (compare with base stays right above).
+	if idx < 0 && m.mode == modeLog && keep == "" {
+		for i, r := range m.rows {
+			if r.selectable() && r.sec == secHistory && !r.base && !r.more {
 				idx = i
 				break
 			}
@@ -240,6 +253,9 @@ func (m *model) buildRows() {
 func (m *model) appendRepoRows(repo string) {
 	multi := len(m.repos) > 1
 	if multi {
+		if len(m.rows) > 0 {
+			m.rows = append(m.rows, fileRow{spacer: true})
+		}
 		m.rows = append(m.rows, fileRow{header: true, sec: -1, repo: repo})
 	}
 	if m.mode != modeLog {
@@ -270,6 +286,9 @@ func (m *model) appendRepoRows(repo string) {
 					}
 					return files[i].Path < files[j].Path
 				})
+				if len(m.rows) > 0 && !(multi && m.rows[len(m.rows)-1].header && m.rows[len(m.rows)-1].sec < 0) {
+					m.rows = append(m.rows, fileRow{spacer: true})
+				}
 				m.rows = append(m.rows, fileRow{header: true, sec: section(s), count: len(files), repo: repo})
 				for _, f := range files {
 					m.rows = append(m.rows, fileRow{sec: section(s), file: f, repo: repo})
@@ -280,6 +299,9 @@ func (m *model) appendRepoRows(repo string) {
 			return // stashes belong to one repo's view
 		}
 		if g := m.gits[repo]; g != nil && g.loaded && len(g.stashes) > 0 {
+			if len(m.rows) > 0 {
+				m.rows = append(m.rows, fileRow{spacer: true})
+			}
 			m.rows = append(m.rows, fileRow{header: true, sec: secStash, count: len(g.stashes), repo: repo})
 			for _, st := range g.stashes {
 				m.rows = append(m.rows, fileRow{sec: secStash, stash: st, repo: repo})
@@ -288,21 +310,46 @@ func (m *model) appendRepoRows(repo string) {
 		return
 	}
 
-	// Log view: compare with base + branch commit history.
+	// Log view: compare with base + branch commit history (with optional inline filter).
 	g := m.gits[repo]
 	if g == nil || !g.loaded {
 		return
 	}
-	m.rows = append(m.rows, fileRow{header: true, sec: secHistory, count: len(g.commits), repo: repo})
-	if g.path == "" {
+	q := strings.ToLower(strings.TrimSpace(m.logFilter.Value()))
+	var commits []git.Commit
+	if q == "" {
+		commits = g.commits
+	} else {
+		for _, c := range g.commits {
+			if strings.Contains(strings.ToLower(c.Subject), q) ||
+				strings.Contains(strings.ToLower(c.Hash), q) ||
+				strings.Contains(strings.ToLower(c.Author), q) {
+				commits = append(commits, c)
+			}
+		}
+	}
+	m.rows = append(m.rows, fileRow{header: true, sec: secHistory, count: len(commits), repo: repo})
+	if g.path == "" && q == "" {
 		m.rows = append(m.rows, fileRow{sec: secHistory, base: true, repo: repo})
 	}
-	for _, c := range g.commits {
+	for _, c := range commits {
 		m.rows = append(m.rows, fileRow{sec: secHistory, commit: c, ahead: g.unpushed[c.Hash], repo: repo})
 	}
-	if len(g.commits) >= g.n {
+	if q == "" && len(g.commits) >= g.n {
 		m.rows = append(m.rows, fileRow{sec: secHistory, more: true, repo: repo})
 	}
+}
+
+func (m *model) logSidebarHasFilter() bool {
+	return m.mode == modeLog && (m.logFiltering || strings.TrimSpace(m.logFilter.Value()) != "")
+}
+
+func (m *model) changesSidebarHeight() int {
+	h := m.bodyHeight()
+	if m.logSidebarHasFilter() {
+		h -= 2 // filter input + hairline separator
+	}
+	return max(1, h)
 }
 
 func (m *model) fixFileCursor(dir int) {
@@ -311,8 +358,13 @@ func (m *model) fixFileCursor(dir int) {
 		m.ccur, m.coff = 0, 0
 		return
 	}
+	if dir < 0 {
+		dir = -1
+	} else {
+		dir = 1
+	}
 	m.ccur = max(0, min(m.ccur, n-1))
-	for i := 0; i < n && m.rows[m.ccur].header; i++ {
+	for i := 0; i < n && !m.rows[m.ccur].selectable(); i++ {
 		next := m.ccur + dir
 		if next < 0 || next >= n {
 			dir = -dir
@@ -320,7 +372,7 @@ func (m *model) fixFileCursor(dir int) {
 		}
 		m.ccur = max(0, min(next, n-1))
 	}
-	h := m.bodyHeight()
+	h := m.changesSidebarHeight()
 	if m.ccur < m.coff {
 		m.coff = m.ccur
 		if m.coff > 0 && m.rows[m.coff-1].header {
@@ -330,10 +382,11 @@ func (m *model) fixFileCursor(dir int) {
 	if m.ccur >= m.coff+h {
 		m.coff = m.ccur - h + 1
 	}
+	m.coff = max(0, min(m.coff, max(0, n-h)))
 }
 
 func (m *model) currentRow() (fileRow, bool) {
-	if m.ccur < 0 || m.ccur >= len(m.rows) || m.rows[m.ccur].header {
+	if m.ccur < 0 || m.ccur >= len(m.rows) || !m.rows[m.ccur].selectable() {
 		return fileRow{}, false
 	}
 	return m.rows[m.ccur], true
@@ -350,7 +403,7 @@ func (m *model) rowRepo() string {
 // jumpSection moves the selection to the first row of the next or previous section.
 func (m *model) jumpSection(dir int) tea.Cmd {
 	for i := m.ccur + dir; i >= 0 && i < len(m.rows); i += dir {
-		if m.rows[i].header && i+1 < len(m.rows) && !m.rows[i+1].header {
+		if m.rows[i].header && i+1 < len(m.rows) && m.rows[i+1].selectable() {
 			if dir < 0 && i+1 >= m.ccur {
 				continue
 			}
@@ -424,15 +477,14 @@ func (m *model) requestDiff() tea.Cmd {
 		st := r.stash
 		return func() tea.Msg {
 			patch, err := git.StashPatch(context.Background(), repo, st.Index)
-			hdr := []string{fmt.Sprintf("stash@{%d}  %s", st.Index, st.Message), st.When}
-			return diffMsg{key: key, res: git.DiffResult{Raw: patch}, err: err, multi: true, header: hdr}
+			return diffMsg{key: key, res: git.DiffResult{Raw: patch}, err: err, multi: true}
 		}
 	case r.base:
 		return func() tea.Msg {
 			patch, base, err := git.BaseDiff(context.Background(), repo)
-			hdr := []string{"Everything this branch changed since " + base}
+			var hdr []string
 			if err == nil && strings.TrimSpace(patch) == "" {
-				hdr = append(hdr, "nothing: the branch has no commits beyond "+base)
+				hdr = []string{"No commits on this branch beyond " + base}
 			}
 			return diffMsg{key: key, res: git.DiffResult{Raw: patch}, err: err, multi: true, header: hdr}
 		}
@@ -441,12 +493,14 @@ func (m *model) requestDiff() tea.Cmd {
 		return func() tea.Msg {
 			info, patch, err := git.Show(context.Background(), repo, hash)
 			var hdr []string
-			if len(info.Message) > 0 {
-				hdr = append(hdr, info.Message[0])
+			if info.Author != "" || info.When != "" {
+				// Pane header already shows hash + subject; body shows author/date + extended message only.
+				hdr = append(hdr, fmt.Sprintf("%s · %s · %s", info.Author, info.When, info.Date))
+			}
+			if len(info.Message) > 1 {
 				for _, l := range info.Message[1:] {
-					hdr = append(hdr, "  "+l)
+					hdr = append(hdr, l)
 				}
-				hdr = append(hdr, fmt.Sprintf("%s · %s · %s · %s", info.Hash, info.Author, info.When, info.Date))
 			}
 			return diffMsg{key: key, res: git.DiffResult{Raw: patch}, err: err, multi: true, header: hdr}
 		}

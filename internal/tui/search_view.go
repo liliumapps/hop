@@ -10,10 +10,20 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/liliumapps/hop/internal/git"
 	"github.com/liliumapps/hop/internal/views"
 )
+
+// searchRow is one visible row in the grouped Search sidebar: either a file
+// group header or a single line match belonging to that file.
+type searchRow struct {
+	header   bool
+	path     string
+	count    int
+	matchIdx int // index into searchState.matches when !header
+}
 
 // searchState powers the persistent split-pane Search view (built-in "search"
 // and custom kind="grep" views like TODOs).
@@ -22,15 +32,17 @@ type searchState struct {
 	isGit      bool
 	viewID     string
 	regex      bool
+	caseSens   bool
 	include    []string
 	input      textinput.Model
 	editing    bool // typing in query box vs navigating results
 	matches    []git.GrepMatch
+	rows       []searchRow // grouped display rows built from matches
 	loading    bool
 	err        error
 	seq        int
-	cur        int
-	off        int
+	cur        int // index into matches
+	off        int // first visible row index into rows
 	focusRight bool
 }
 
@@ -52,8 +64,24 @@ func newSearchState() searchState {
 	ti := textinput.New()
 	ti.Prompt = "› "
 	ti.PromptStyle = sAccent
-	ti.Placeholder = "search across files…"
+	ti.Placeholder = "query  (-- *.go)"
 	return searchState{input: ti}
+}
+
+// parseSearchInput splits optional inline path globs after " -- " (e.g. "Update -- *.go,*.md").
+func parseSearchInput(raw string) (query string, extraGlobs []string) {
+	raw = strings.TrimSpace(raw)
+	if idx := strings.Index(raw, " -- "); idx >= 0 {
+		query = strings.TrimSpace(raw[:idx])
+		rest := strings.TrimSpace(raw[idx+4:])
+		for _, tok := range strings.FieldsFunc(rest, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
+			if tok = strings.TrimSpace(tok); tok != "" {
+				extraGlobs = append(extraGlobs, tok)
+			}
+		}
+		return query, extraGlobs
+	}
+	return raw, nil
 }
 
 func (m *model) setSearchEditing(on bool) {
@@ -61,11 +89,11 @@ func (m *model) setSearchEditing(on bool) {
 	if on {
 		m.sr.focusRight = false
 		m.sr.input.PromptStyle = sAccent
-		m.sr.input.Placeholder = "search across files…"
+		m.sr.input.Placeholder = "query  (-- *.go)"
 		m.sr.input.Focus()
 	} else {
 		m.sr.input.PromptStyle = sDim
-		m.sr.input.Placeholder = "/ to search"
+		m.sr.input.Placeholder = "/ to search…"
 		m.sr.input.Blur()
 	}
 }
@@ -79,6 +107,7 @@ func (m *model) openSearchView(root string, isGit bool, v views.View, focusInput
 	m.mode = modeSearch
 	m.activeView = v
 	m.changesPreview = false
+	m.filesDiff = false
 	if isGit {
 		if m.repo != root {
 			m.repo = root
@@ -113,26 +142,27 @@ func (m *model) openSearchView(root string, isGit bool, v views.View, focusInput
 		}
 	}
 
-	if focusInput || (!sameSession && strings.TrimSpace(m.sr.input.Value()) == "") {
+	if focusInput {
 		m.setSearchEditing(true)
 	} else {
 		m.setSearchEditing(false)
-		if m.hideSide {
-			m.sr.focusRight = true
-		}
+		m.sr.focusRight = m.hideSide
 		if len(m.sr.matches) > 0 {
 			cmds = append(cmds, m.previewSearchMatch())
+		} else {
+			m.pv.clear()
 		}
 	}
 	return tea.Batch(cmds...)
 }
 
 func (m *model) runSearchNow() tea.Cmd {
-	q := strings.TrimSpace(m.sr.input.Value())
+	q, extra := parseSearchInput(m.sr.input.Value())
 	m.sr.seq++
 	seq := m.sr.seq
 	if q == "" {
 		m.sr.matches = nil
+		m.sr.rows = nil
 		m.sr.loading = false
 		m.sr.err = nil
 		m.sr.cur, m.sr.off = 0, 0
@@ -142,11 +172,15 @@ func (m *model) runSearchNow() tea.Cmd {
 	m.sr.loading = true
 	m.sr.err = nil
 	root, isGit := m.sr.root, m.sr.isGit
+	include := make([]string, 0, len(m.sr.include)+len(extra))
+	include = append(include, m.sr.include...)
+	include = append(include, extra...)
 	opts := git.GrepOptions{
-		Query:   q,
-		Regex:   m.sr.regex,
-		Include: m.sr.include,
-		Limit:   300,
+		Query:         q,
+		Regex:         m.sr.regex,
+		CaseSensitive: m.sr.caseSens,
+		Include:       include,
+		Limit:         300,
 	}
 	return func() tea.Msg {
 		matches, err := git.Grep(context.Background(), root, isGit, opts)
@@ -155,11 +189,12 @@ func (m *model) runSearchNow() tea.Cmd {
 }
 
 func (m *model) scheduleSearch() tea.Cmd {
-	q := strings.TrimSpace(m.sr.input.Value())
+	q, _ := parseSearchInput(m.sr.input.Value())
 	m.sr.seq++
 	seq, root := m.sr.seq, m.sr.root
 	if q == "" {
 		m.sr.matches = nil
+		m.sr.rows = nil
 		m.sr.loading = false
 		m.sr.err = nil
 		m.sr.cur, m.sr.off = 0, 0
@@ -170,6 +205,34 @@ func (m *model) scheduleSearch() tea.Cmd {
 	return tea.Tick(120*time.Millisecond, func(time.Time) tea.Msg {
 		return searchTickMsg{seq: seq, root: root, query: q}
 	})
+}
+
+func (m *model) rebuildSearchRows() {
+	m.sr.rows = m.sr.rows[:0]
+	if len(m.sr.matches) == 0 {
+		return
+	}
+	for i := 0; i < len(m.sr.matches); {
+		p := m.sr.matches[i].Path
+		j := i + 1
+		for j < len(m.sr.matches) && m.sr.matches[j].Path == p {
+			j++
+		}
+		m.sr.rows = append(m.sr.rows, searchRow{header: true, path: p, count: j - i})
+		for k := i; k < j; k++ {
+			m.sr.rows = append(m.sr.rows, searchRow{matchIdx: k})
+		}
+		i = j
+	}
+}
+
+func (m *model) searchRowForMatch(matchIdx int) int {
+	for i, r := range m.sr.rows {
+		if !r.header && r.matchIdx == matchIdx {
+			return i
+		}
+	}
+	return 0
 }
 
 func (m *model) applySearchMsg(msg tea.Msg) (tea.Cmd, bool) {
@@ -186,6 +249,7 @@ func (m *model) applySearchMsg(msg tea.Msg) (tea.Cmd, bool) {
 		m.sr.loading = false
 		m.sr.err = msg.err
 		m.sr.matches = msg.matches
+		m.rebuildSearchRows()
 		m.sr.cur, m.sr.off = 0, 0
 		if len(msg.matches) == 0 {
 			m.pv.clear()
@@ -197,17 +261,25 @@ func (m *model) applySearchMsg(msg tea.Msg) (tea.Cmd, bool) {
 }
 
 func (m *model) searchRowsAvail() int {
-	return max(1, m.bodyHeight()-2) // header + input line
+	return max(1, m.bodyHeight()-3) // header + input + hairline separator
 }
 
 func (m *model) keepSearchInView() {
 	h := m.searchRowsAvail()
-	n := len(m.sr.matches)
-	if m.sr.cur < m.sr.off {
-		m.sr.off = m.sr.cur
+	n := len(m.sr.rows)
+	if n == 0 {
+		m.sr.off = 0
+		return
 	}
-	if m.sr.cur >= m.sr.off+h {
-		m.sr.off = m.sr.cur - h + 1
+	rowIdx := m.searchRowForMatch(m.sr.cur)
+	if rowIdx < m.sr.off {
+		m.sr.off = rowIdx
+		if m.sr.off > 0 && m.sr.rows[m.sr.off-1].header {
+			m.sr.off--
+		}
+	}
+	if rowIdx >= m.sr.off+h {
+		m.sr.off = rowIdx - h + 1
 	}
 	m.sr.off = max(0, min(m.sr.off, max(0, n-h)))
 }
@@ -226,7 +298,7 @@ func (m *model) previewSearchMatch() tea.Cmd {
 	}
 	abs := filepath.Join(m.sr.root, filepath.FromSlash(hit.Path))
 	m.pv.pendingL = hit.Line
-	q := strings.TrimSpace(m.sr.input.Value())
+	q, _ := parseSearchInput(m.sr.input.Value())
 	if !m.sr.regex {
 		m.pv.search = q
 	} else {
@@ -274,7 +346,7 @@ func (m *model) updateSearch(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "down", "ctrl+n", "ctrl+j":
 			if len(m.sr.matches) > 0 {
 				m.setSearchEditing(false)
-				m.sr.cur = min(len(m.sr.matches)-1, m.sr.cur+1)
+				m.sr.cur = max(0, min(len(m.sr.matches)-1, m.sr.cur))
 				m.keepSearchInView()
 				return m, m.previewSearchMatch()
 			}
@@ -296,12 +368,30 @@ func (m *model) updateSearch(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m.quit()
 	case "tab":
+		if m.hideSide {
+			m.flash = "sidebar hidden — press b to show"
+			return m, nil
+		}
 		m.sr.focusRight = !m.sr.focusRight
+		if !m.sr.focusRight {
+			m.pv.selStart = -1
+		}
 		return m, nil
 	case "esc":
 		if m.pv.selStart >= 0 {
 			m.pv.selStart = -1
 			return m, nil
+		}
+		if m.sr.focusRight && m.pv.search != "" {
+			grepQ, _ := parseSearchInput(m.sr.input.Value())
+			if m.sr.regex || m.pv.search != grepQ {
+				restore := ""
+				if !m.sr.regex {
+					restore = grepQ
+				}
+				m.pv.setSearch(restore, m.diffRows())
+				return m, nil
+			}
 		}
 		if m.sr.focusRight && !m.hideSide {
 			m.sr.focusRight = false
@@ -315,20 +405,6 @@ func (m *model) updateSearch(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.sr.focusRight {
 		if handled, cmd := m.updatePreviewKeys(k); handled {
 			return m, cmd
-		}
-		switch key {
-		case "[":
-			if m.sr.cur > 0 {
-				m.sr.cur--
-				m.keepSearchInView()
-				return m, m.previewSearchMatch()
-			}
-		case "]":
-			if m.sr.cur < len(m.sr.matches)-1 {
-				m.sr.cur++
-				m.keepSearchInView()
-				return m, m.previewSearchMatch()
-			}
 		}
 		return m, nil
 	}
@@ -348,6 +424,14 @@ func (m *model) updateSearch(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.flash = "literal search"
 		}
 		return m, m.runSearchNow()
+	case "I":
+		m.sr.caseSens = !m.sr.caseSens
+		if m.sr.caseSens {
+			m.flash = "case-sensitive search"
+		} else {
+			m.flash = "smart-case search"
+		}
+		return m, m.runSearchNow()
 	case "up", "k":
 		if n > 0 {
 			m.sr.cur = max(0, m.sr.cur-1)
@@ -360,11 +444,25 @@ func (m *model) updateSearch(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.keepSearchInView()
 			return m, m.previewSearchMatch()
 		}
-	case "pgup", "ctrl+u", "K":
+	case "pgup", "ctrl+u":
+		if n > 0 {
+			step := max(1, m.searchRowsAvail()/2)
+			m.sr.cur = max(0, m.sr.cur-step)
+			m.keepSearchInView()
+			return m, m.previewSearchMatch()
+		}
+	case "pgdown", "ctrl+d":
+		if n > 0 {
+			step := max(1, m.searchRowsAvail()/2)
+			m.sr.cur = min(n-1, m.sr.cur+step)
+			m.keepSearchInView()
+			return m, m.previewSearchMatch()
+		}
+	case "K":
 		h := m.diffRows()
 		m.pv.scrollTo(m.pv.scroll-max(1, h/2), h)
 		m.pv.keepCursorInView(h)
-	case "pgdown", "ctrl+d", "J":
+	case "J":
 		h := m.diffRows()
 		m.pv.scrollTo(m.pv.scroll+max(1, h/2), h)
 		m.pv.keepCursorInView(h)
@@ -412,27 +510,34 @@ func (m *model) searchMouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 		m.pv.scrollTo(m.pv.scroll+3, h)
 		m.pv.keepCursorInView(h)
 	case tea.MouseButtonLeft:
-		if e.Action != tea.MouseActionPress {
+		if e.Action != tea.MouseActionPress || e.Y < 2 || e.Y >= 2+m.bodyHeight() {
 			return m, nil
 		}
 		if !inSide {
 			m.setSearchEditing(false)
 			m.sr.focusRight = true
-			if row := e.Y - 2; row >= 0 {
+			if row := e.Y - 3; row >= 0 { // topBar + topRule + preview header
 				m.pv.moveCursor(m.pv.scroll+row, h)
 			}
-			return m, nil
+			return m, m.blameLater()
 		}
 		m.sr.focusRight = false
-		if e.Y == 2 {
+		m.pv.selStart = -1
+		if e.Y == 3 { // topBar + topRule + sidebar header -> input line
 			m.setSearchEditing(true)
 			return m, nil
 		}
 		m.setSearchEditing(false)
-		idx := m.sr.off + e.Y - 3 // topBar + header + input
-		if idx >= 0 && idx < len(m.sr.matches) {
-			m.sr.cur = idx
-			return m, m.previewSearchMatch()
+		rowIdx := m.sr.off + e.Y - 5 // topBar + topRule + header + input + hairline
+		if rowIdx >= 0 && rowIdx < len(m.sr.rows) {
+			r := m.sr.rows[rowIdx]
+			if r.header && rowIdx+1 < len(m.sr.rows) && !m.sr.rows[rowIdx+1].header {
+				r = m.sr.rows[rowIdx+1]
+			}
+			if !r.header {
+				m.sr.cur = r.matchIdx
+				return m, m.previewSearchMatch()
+			}
 		}
 	}
 	return m, nil
@@ -444,11 +549,19 @@ func (m *model) viewSearchFrame() string {
 	for len(body) < h {
 		body = append(body, "")
 	}
-	bottom := [2]string{m.searchStatusLine(), m.footer()}
+	splitAt := -1
+	if sw := m.sideWidth(); sw > 0 {
+		splitAt = sw + 1
+	}
+	bottom := [2]string{hRule(m.width, splitAt, "┴"), m.footer()}
 	if m.prompt.active {
 		bottom = m.promptLines()
 	}
-	return strings.Join(append(append([]string{m.topBar()}, body[:h]...), bottom[0], bottom[1]), "\n")
+	lines := make([]string, 0, h+4)
+	lines = append(lines, m.topBar(), hRule(m.width, splitAt, "┬"))
+	lines = append(lines, body[:h]...)
+	lines = append(lines, bottom[0], bottom[1])
+	return strings.Join(lines, "\n")
 }
 
 func (m *model) viewSearchBody(h int) []string {
@@ -480,7 +593,8 @@ func (m *model) searchSidebar(w, h int) []string {
 		return nil
 	}
 	out := make([]string, 0, h)
-	hdr := " " + sSection.Render(strings.ToUpper(m.activeView.Name))
+	sideFocused := !m.sr.focusRight
+	hdr := "  " + sideHeaderStyle(sideFocused).Render(strings.ToUpper(m.activeView.Name))
 	if m.sr.loading {
 		hdr += sDim.Render("  searching…")
 	} else {
@@ -489,54 +603,64 @@ func (m *model) searchSidebar(w, h int) []string {
 	if m.sr.regex {
 		hdr += sOrange.Render("  re")
 	}
+	if m.sr.caseSens {
+		hdr += sCyan.Render("  Aa")
+	}
 	out = append(out, fit(hdr, w))
-	out = append(out, fit(" "+m.sr.input.View(), w))
+	out = append(out, fit("  "+m.sr.input.View(), w))
+	out = append(out, fit("  "+sDivider.Render(strings.Repeat("─", max(0, w-3))), w))
 
 	if m.sr.err != nil {
-		return append(out, fit(" "+sErr.Render(m.sr.err.Error()), w))
+		return append(out, fit("  "+sErr.Render(m.sr.err.Error()), w))
 	}
-	if strings.TrimSpace(m.sr.input.Value()) == "" {
+	if q, _ := parseSearchInput(m.sr.input.Value()); q == "" {
 		if m.sr.editing {
-			return append(out, fit(sDim.Render(" type to grep · esc to unfocus"), w))
+			return append(out, fit("  "+sDim.Render("type to grep · -- *.go"), w))
 		}
-		return append(out, fit(sDim.Render(" / to search · 1-9 switch views"), w))
+		return append(out, fit("  "+sDim.Render("press / or ^f to grep"), w))
 	}
 	if len(m.sr.matches) == 0 && !m.sr.loading {
-		return append(out, fit(sDim.Render(" no matches"), w))
+		return append(out, fit("  "+sDim.Render("no matches"), w))
 	}
 
-	for i := m.sr.off; i < len(m.sr.matches) && len(out) < h; i++ {
-		hit := m.sr.matches[i]
-		sel := i == m.sr.cur
-		cursor := seg{"  ", plain}
-		if sel {
-			if m.sr.focusRight || m.sr.editing {
-				cursor = seg{"▌ ", sDim}
-			} else {
-				cursor = seg{"▌ ", sAccent}
+	listFocused := !m.sr.focusRight && !m.sr.editing
+	listH := m.searchRowsAvail()
+	total := len(m.sr.rows)
+	hasBar := total > listH && w > 12
+	cw := w
+	if hasBar {
+		cw = w - 2
+	}
+
+	for i := m.sr.off; i < total && len(out) < h; i++ {
+		r := m.sr.rows[i]
+		var rowStr string
+		if r.header {
+			base := path.Base(r.path)
+			dir := path.Dir(r.path)
+			if dir == "." {
+				dir = ""
 			}
+			cnt := fmt.Sprintf(" %d", r.count)
+			segs := []seg{{"  ", plain}, {base, sCyan}, {cnt, sDimmer}}
+			if dir != "" {
+				used := 2 + lipgloss.Width(base) + len(cnt) + 1
+				if room := cw - used; room > 3 {
+					segs = append(segs, seg{" " + tail(dir, room), sDimmer})
+				}
+			}
+			rowStr = line(cw, false, segs...)
+		} else {
+			hit := m.sr.matches[r.matchIdx]
+			sel := r.matchIdx == m.sr.cur
+			lnStr := fmt.Sprintf("%4d ", hit.Line)
+			segs := []seg{rowCursor(sel, listFocused), {lnStr, sDim}, {hit.Text, plain}}
+			rowStr = styledLine(cw, rowHL(sel, listFocused), segs...)
 		}
-		name := fmt.Sprintf("%s:%d", path.Base(hit.Path), hit.Line)
-		segs := []seg{cursor, {name, sCyan}}
-		if room := w - 2 - len(name) - 1; room > 4 && hit.Text != "" {
-			segs = append(segs, seg{" " + hit.Text, sDim})
+		if hasBar {
+			rowStr += " " + scrollThumbCell(i-m.sr.off, listH, m.sr.off, total)
 		}
-		out = append(out, line(w, sel && !m.sr.focusRight && !m.sr.editing, segs...))
+		out = append(out, rowStr)
 	}
 	return out
-}
-
-func (m *model) searchStatusLine() string {
-	left := m.previewStatusLeft(m.sr.focusRight)
-	if left == "" {
-		left = sDim.Render(tildify(m.sr.root))
-	}
-	right := ""
-	if m.flash != "" {
-		right = sYellow.Render(m.flash)
-	}
-	if jl := m.jobLine(); jl != "" {
-		right = jl
-	}
-	return joinEnds(" "+left, right, m.width)
 }

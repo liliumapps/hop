@@ -32,11 +32,12 @@ type Store struct {
 
 // Global holds user-wide viewing preferences shared across all repos.
 type Global struct {
-	DiffLayout  string   `json:"diffLayout,omitempty"`  // "auto" | "inline" | "split"
-	FullContext bool     `json:"fullContext,omitempty"` // whole file vs changes-only diff
-	PreviewWrap *bool    `json:"previewWrap,omitempty"` // nil = use config.toml default
-	HideSidebar bool     `json:"hideSidebar,omitempty"` // sidebar collapsed
-	TopBar      []string `json:"topBar,omitempty"`      // customized global top-bar view IDs
+	DiffLayout   string   `json:"diffLayout,omitempty"`   // "auto" | "inline" | "split"
+	FullContext  bool     `json:"fullContext,omitempty"`  // whole file vs changes-only diff
+	PreviewWrap  *bool    `json:"previewWrap,omitempty"`  // nil = use config.toml default
+	HideSidebar  bool     `json:"hideSidebar,omitempty"`  // sidebar collapsed
+	SidebarWidth int      `json:"sidebarWidth,omitempty"` // 0 = auto, else user width in columns
+	TopBar       []string `json:"topBar,omitempty"`       // customized global top-bar view IDs
 }
 
 // FilePos remembers the reading position and raw toggle inside a file.

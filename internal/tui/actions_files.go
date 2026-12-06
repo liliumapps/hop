@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strconv"
 
@@ -19,7 +20,7 @@ func init() {
 		return c.screen == onFiles && (c.m.fs.view.ID == "" || c.m.fs.view.ID == "files")
 	}
 	inPreviewScreen := func(c *actx) bool {
-		return c.screen == onFiles || c.screen == onSearch || (c.screen == onChanges && c.m.changesPreview)
+		return (c.screen == onFiles && !c.m.filesDiff) || c.screen == onSearch || (c.screen == onChanges && c.m.changesPreview)
 	}
 	hasPreviewDoc := func(c *actx) bool {
 		return inPreviewScreen(c) && c.m.pv.relPath != ""
@@ -87,7 +88,7 @@ func init() {
 				return cmd
 			}},
 
-		// Changes rendered preview toggle
+		// Changes rendered preview toggle & Files git diff peek toggle (symmetric p)
 		action{cat: "Preview", key: "p", on: onChanges,
 			when: func(c *actx) bool { return c.file() },
 			name: func(c *actx) string {
@@ -97,6 +98,87 @@ func init() {
 				return "Show rendered file preview"
 			},
 			run: func(c *actx) tea.Cmd { return c.m.toggleChangesPreview() }},
+		action{cat: "Preview", key: "p", on: onFiles,
+			when: func(c *actx) bool { return c.m.fs.isGit },
+			name: func(c *actx) string {
+				if c.m.filesDiff {
+					return "Show file preview"
+				}
+				return "Peek git diff for file"
+			},
+			run: func(c *actx) tea.Cmd { return c.m.toggleFilesDiff() }},
+
+		// Resizable sidebar & navigation history
+		action{cat: "View", key: "<", on: onRepo,
+			when: func(c *actx) bool { return !c.m.hideSide },
+			name: named("Narrow sidebar"),
+			run:  func(c *actx) tea.Cmd { return c.m.resizeSidebar(-3) }},
+		action{cat: "View", key: ">", on: onRepo,
+			when: func(c *actx) bool { return !c.m.hideSide },
+			name: named("Widen sidebar"),
+			run:  func(c *actx) tea.Cmd { return c.m.resizeSidebar(3) }},
+		action{cat: "View", on: onRepo,
+			when: func(c *actx) bool { return c.m.sideW > 0 },
+			name: named("Reset sidebar width"),
+			run: func(c *actx) tea.Cmd {
+				c.m.sideW = 0
+				c.m.syncGlobalState()
+				c.m.flash = "sidebar width reset"
+				return c.m.refreshAfterSidebarResize()
+			}},
+		action{cat: "Go", key: "alt+left", on: onRepo,
+			when: func(c *actx) bool { return len(c.m.navHist) > 0 && c.m.navIdx > 0 },
+			name: named("Previous file in jump history"),
+			run:  func(c *actx) tea.Cmd { return c.m.navBack() }},
+		action{cat: "Go", key: "alt+right", on: onRepo,
+			when: func(c *actx) bool { return c.m.navIdx >= 0 && c.m.navIdx+1 < len(c.m.navHist) },
+			name: named("Next file in jump history"),
+			run:  func(c *actx) tea.Cmd { return c.m.navForward() }},
+
+		// AI Review / Context Tray
+		action{cat: "Tray", key: "A", on: onRepo,
+			when: func(c *actx) bool { return c.m.canAddToTray() },
+			name: named("Add selection / hunk to AI review tray…"),
+			run:  func(c *actx) tea.Cmd { return c.m.addToTrayPrompt() }},
+		action{cat: "Tray", key: "^y", on: onRepo,
+			when:    func(c *actx) bool { return len(c.m.tray) > 0 },
+			suggest: func(c *actx) bool { return len(c.m.tray) > 0 },
+			name: func(c *actx) string {
+				return fmt.Sprintf("Copy AI review tray (%d item%s)", len(c.m.tray), plural(len(c.m.tray)))
+			},
+			run: func(c *actx) tea.Cmd { return c.m.copyTray() }},
+		action{cat: "Tray", on: onRepo,
+			when: func(c *actx) bool { return len(c.m.tray) > 0 },
+			name: func(c *actx) string {
+				return fmt.Sprintf("Inspect / edit AI review tray (%d)…", len(c.m.tray))
+			},
+			run: func(c *actx) tea.Cmd { c.m.openTrayPicker(); return nil }},
+		action{cat: "Tray", on: onRepo,
+			when: func(c *actx) bool { return len(c.m.tray) > 0 },
+			name: named("Clear AI review tray"),
+			run: func(c *actx) tea.Cmd {
+				c.m.tray = nil
+				c.m.flash = "cleared AI tray"
+				return nil
+			}},
+
+		// Basic file operations in Files view (palette-first)
+		action{cat: "Files", on: onFiles,
+			when: func(c *actx) bool { return c.m.fs.root != "" },
+			name: named("New file…"),
+			run:  func(c *actx) tea.Cmd { return c.m.newFilePrompt() }},
+		action{cat: "Files", on: onFiles,
+			when: func(c *actx) bool { _, ok := c.m.selectedFilePath(); return ok },
+			name: named("Rename / move file…"),
+			run:  func(c *actx) tea.Cmd { return c.m.renameFilePrompt() }},
+		action{cat: "Files", on: onFiles,
+			when: func(c *actx) bool { _, ok := c.m.selectedFilePath(); return ok },
+			name: named("Duplicate file…"),
+			run:  func(c *actx) tea.Cmd { return c.m.duplicateFilePrompt() }},
+		action{cat: "Files", on: onFiles, warn: true,
+			when: func(c *actx) bool { _, ok := c.m.selectedFilePath(); return ok },
+			name: named("Delete file…"),
+			run:  func(c *actx) tea.Cmd { return c.m.deleteFileConfirm() }},
 
 		// Search view helpers
 		action{cat: "Search", on: onSearch,
@@ -129,6 +211,7 @@ func init() {
 			},
 			run: func(c *actx) tea.Cmd {
 				c.m.fs.showIgnored = !c.m.fs.showIgnored
+				c.m.fs.focusPreview = c.m.hideSide
 				if c.m.fs.root != "" && (c.m.fs.view.ID == "" || c.m.fs.view.ID == "files") {
 					c.m.st.EnsureProject(c.m.fs.root).ShowIgnored = state.BoolPtr(c.m.fs.showIgnored)
 				}
@@ -147,6 +230,7 @@ func init() {
 			run: func(c *actx) tea.Cmd {
 				c.m.fs.kind = (c.m.fs.kind + 1) % 3
 				c.m.fs.cur, c.m.fs.off = 0, 0
+				c.m.fs.focusPreview = c.m.hideSide
 				c.m.rebuildFilesSidebar()
 				c.m.saveProjectState()
 				c.m.flash = "files: " + fileViewNames[c.m.fs.kind]
@@ -166,6 +250,7 @@ func init() {
 					c.m.fs.kind = fvDocs
 				}
 				c.m.fs.cur, c.m.fs.off = 0, 0
+				c.m.fs.focusPreview = c.m.hideSide
 				c.m.rebuildFilesSidebar()
 				c.m.saveProjectState()
 				c.m.flash = "files: " + fileViewNames[c.m.fs.kind]
@@ -181,12 +266,13 @@ func init() {
 			run: func(c *actx) tea.Cmd {
 				c.m.hideSide = !c.m.hideSide
 				c.m.syncGlobalState()
-				if c.m.hideSide {
-					if c.screen == onFiles {
-						c.m.fs.focusPreview = true
-					} else {
-						c.m.sr.focusRight = true
-					}
+				if c.screen == onFiles {
+					c.m.fs.focusPreview = c.m.hideSide
+				} else {
+					c.m.sr.focusRight = c.m.hideSide
+				}
+				if !c.m.hideSide {
+					c.m.pv.selStart = -1
 				}
 				if c.m.pv.absPath != "" {
 					return c.m.requestPreview(c.m.pv.absPath, c.m.pv.relPath, true)
@@ -273,7 +359,9 @@ func init() {
 		// Copy (AI-friendly)
 		action{cat: "Copy", key: "C", on: onRepo,
 			when: func(c *actx) bool {
-				return (inPreviewScreen(c) && c.m.pv.doc != nil) || ((c.screen == onChanges || c.screen == onLog) && c.m.cursorPath() != "")
+				return (inPreviewScreen(c) && c.m.pv.doc != nil) ||
+					(c.screen == onFiles && c.m.filesDiff && c.m.diffLen() > 0) ||
+					((c.screen == onChanges || c.screen == onLog) && c.m.cursorPath() != "")
 			},
 			name: named("Copy AI code snippet (fenced + path:line)"),
 			run: func(c *actx) tea.Cmd {
@@ -282,12 +370,28 @@ func init() {
 				}
 				return c.m.copyDiffSnippet()
 			}},
-		action{cat: "Copy", key: "Y", on: onFiles | onSearch, when: hasPreviewDoc,
+		action{cat: "Copy", key: "Y", on: onFiles | onSearch,
+			when: func(c *actx) bool {
+				return hasPreviewDoc(c) || (c.screen == onFiles && c.m.filesDiff && c.m.diffLen() > 0)
+			},
 			name: named("Copy path:line reference"),
-			run:  func(c *actx) tea.Cmd { return c.m.copyPreview(true, false) }},
-		action{cat: "Copy", key: "y", on: onFiles | onSearch, when: hasPreviewDoc,
+			run: func(c *actx) tea.Cmd {
+				if c.screen == onFiles && c.m.filesDiff {
+					return c.m.copyLine(true)
+				}
+				return c.m.copyPreview(true, false)
+			}},
+		action{cat: "Copy", key: "y", on: onFiles | onSearch,
+			when: func(c *actx) bool {
+				return hasPreviewDoc(c) || (c.screen == onFiles && c.m.filesDiff && c.m.diffLen() > 0)
+			},
 			name: named("Copy line / selection"),
-			run:  func(c *actx) tea.Cmd { return c.m.copyPreview(false, false) }},
+			run: func(c *actx) tea.Cmd {
+				if c.screen == onFiles && c.m.filesDiff {
+					return c.m.copyLine(false)
+				}
+				return c.m.copyPreview(false, false)
+			}},
 		action{cat: "Copy", on: onFiles | onSearch, when: hasPreviewDoc,
 			name: named("Copy file path"),
 			run:  func(c *actx) tea.Cmd { return c.m.copy(c.m.pv.absPath) }},
@@ -338,6 +442,28 @@ func init() {
 			run: func(c *actx) tea.Cmd { return c.m.stepFileInFiles(-1) }},
 		action{cat: "Files", key: "]", on: onFiles, when: inFiles, name: named("Next file"),
 			run: func(c *actx) tea.Cmd { return c.m.stepFileInFiles(1) }},
+		action{cat: "Search", key: "[", on: onSearch,
+			when: func(c *actx) bool { return len(c.m.sr.matches) > 0 },
+			name: named("Previous match"),
+			run: func(c *actx) tea.Cmd {
+				if c.m.sr.cur > 0 {
+					c.m.sr.cur--
+					c.m.keepSearchInView()
+					return c.m.previewSearchMatch()
+				}
+				return nil
+			}},
+		action{cat: "Search", key: "]", on: onSearch,
+			when: func(c *actx) bool { return len(c.m.sr.matches) > 0 },
+			name: named("Next match"),
+			run: func(c *actx) tea.Cmd {
+				if c.m.sr.cur < len(c.m.sr.matches)-1 {
+					c.m.sr.cur++
+					c.m.keepSearchInView()
+					return c.m.previewSearchMatch()
+				}
+				return nil
+			}},
 	)
 }
 

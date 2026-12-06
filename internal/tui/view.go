@@ -60,25 +60,133 @@ type seg struct {
 
 var plain = lipgloss.NewStyle()
 
-// line renders segments to width w; selected rows get the selection background.
+type rowHighlight uint8
+
+const (
+	hlNone      rowHighlight = iota
+	hlFocused                // active focused row: brand violet background + lifted legible foregrounds
+	hlUnfocused              // selected row in an unfocused pane: quiet slate tint
+)
+
+func rowCursor(sel, focused bool) seg {
+	if !sel {
+		return seg{"  ", plain}
+	}
+	if focused {
+		return seg{"▌ ", sAccent}
+	}
+	return seg{"▎ ", sDim}
+}
+
+// scrollThumbCell returns a whisper-quiet 1-cell floating scrollbar thumb for
+// row i of a viewH-tall viewport over total items (blank on non-thumb rows).
+func scrollThumbCell(i, viewH, offset, total int) string {
+	if total <= viewH || viewH < 2 {
+		return ""
+	}
+	thumbH := max(1, (viewH*viewH+total-1)/total)
+	if thumbH > viewH {
+		thumbH = viewH
+	}
+	maxOff := max(1, total-viewH)
+	clamped := max(0, min(offset, maxOff))
+	thumbTop := (clamped * (viewH - thumbH)) / maxOff
+	if i >= thumbTop && i < thumbTop+thumbH {
+		return sDimmer.Render("┃")
+	}
+	return " "
+}
+
+func rowHL(sel, focused bool) rowHighlight {
+	if !sel {
+		return hlNone
+	}
+	if focused {
+		return hlFocused
+	}
+	return hlUnfocused
+}
+
+// line renders segments to width w; selected rows get the active highlight.
 func line(w int, selected bool, segs ...seg) string {
+	if selected {
+		return styledLine(w, hlFocused, segs...)
+	}
+	return styledLine(w, hlNone, segs...)
+}
+
+// styledLine renders segments to exactly width w with focus-aware contrast lifting
+// and clean truncation that preserves the highlight background.
+func styledLine(w int, hl rowHighlight, segs ...seg) string {
+	if w <= 0 {
+		return ""
+	}
 	var b strings.Builder
 	for _, s := range segs {
 		st := s.style
-		if selected {
+		switch hl {
+		case hlFocused:
 			st = st.Background(cSelBg)
+			switch st.GetForeground() {
+			case lipgloss.NoColor{}:
+				st = st.Foreground(cSelFg)
+			case cDim:
+				st = st.Foreground(cSelSubFg)
+			case cDimmer:
+				st = st.Foreground(cSelMutedFg)
+			}
+		case hlUnfocused:
+			st = st.Background(cUnfocusedBg)
 		}
 		b.WriteString(st.Render(s.text))
 	}
-	out := ansi.Truncate(b.String(), w, "…")
+	out := b.String()
+	if lipgloss.Width(out) > w {
+		if w == 1 {
+			switch hl {
+			case hlFocused:
+				return sSelMuted.Render("…")
+			case hlUnfocused:
+				return sDim.Background(cUnfocusedBg).Render("…")
+			default:
+				return sDim.Render("…")
+			}
+		}
+		out = ansi.Truncate(out, w-1, "")
+		switch hl {
+		case hlFocused:
+			out += sSelMuted.Render("…")
+		case hlUnfocused:
+			out += sDim.Background(cUnfocusedBg).Render("…")
+		default:
+			out += sDim.Render("…")
+		}
+	}
 	if pad := w - lipgloss.Width(out); pad > 0 {
 		fill := strings.Repeat(" ", pad)
-		if selected {
+		switch hl {
+		case hlFocused:
 			fill = sSel.Render(fill)
+		case hlUnfocused:
+			fill = sUnfocusedSel.Render(fill)
 		}
 		out += fill
 	}
 	return out
+}
+
+// hRule renders a full-width hairline divider, optionally placing a T-joint
+// (e.g. "┬" or "┴") at column splitAt to meet a vertical pane divider seamlessly.
+func hRule(w, splitAt int, joint string) string {
+	if w <= 0 {
+		return ""
+	}
+	if splitAt >= 0 && splitAt < w && joint != "" {
+		left := strings.Repeat("─", splitAt)
+		right := strings.Repeat("─", max(0, w-splitAt-1))
+		return sDivider.Render(left + joint + right)
+	}
+	return sDivider.Render(strings.Repeat("─", w))
 }
 
 func (m *model) View() string {
@@ -89,7 +197,7 @@ func (m *model) View() string {
 }
 
 // withPrompt draws an open prompt (a question or a text box) over the last
-// two lines of the list screens; the changes/files screens place it themselves.
+// two lines of the list screens; the repo screens place it themselves.
 func (m *model) withPrompt(frame string) string {
 	if !m.prompt.active || m.mode != modeList {
 		return frame
@@ -125,116 +233,304 @@ func indexOf(keys [][2]string, k string) int {
 	return 0
 }
 
+// renderShortcuts formats contextual key hints on the left and global utility
+// hints on the right with clean spacing, dropping lower-priority left hints
+// gracefully on narrow terminals so nothing is truncated mid-label.
+func renderShortcuts(left, right [][2]string, w int) string {
+	if w <= 0 {
+		return ""
+	}
+	sep := sDivider.Render("  ·  ")
+	sepW := 5
+	pair := func(k [2]string) string {
+		return sKey.Render(k[0]) + " " + sDim.Render(k[1])
+	}
+
+	build := func(items [][2]string) (string, int) {
+		if len(items) == 0 {
+			return "", 0
+		}
+		var b strings.Builder
+		for i, it := range items {
+			if i > 0 {
+				b.WriteString(sep)
+			}
+			b.WriteString(pair(it))
+		}
+		s := b.String()
+		return s, lipgloss.Width(s)
+	}
+
+	rStr, rW := build(right)
+	// Reserve 1 space outer padding on both edges and at least 3 spaces between left and right.
+	innerW := max(0, w-2)
+	if rW > 0 && rW+3 > innerW {
+		// Terminal very narrow: drop right-side hints to preserve primary left hints.
+		rStr, rW = "", 0
+	}
+	maxLeft := innerW
+	if rW > 0 {
+		maxLeft = innerW - rW - 3
+	}
+
+	var lBuf strings.Builder
+	lW := 0
+	for i, it := range left {
+		p := pair(it)
+		pw := lipgloss.Width(p)
+		need := pw
+		if i > 0 {
+			need += sepW
+		}
+		if lW+need > maxLeft {
+			if i == 0 {
+				// Always show at least the first hint even on tiny widths.
+				lBuf.WriteString(p)
+				lW = pw
+			}
+			break
+		}
+		if i > 0 {
+			lBuf.WriteString(sep)
+			lW += sepW
+		}
+		lBuf.WriteString(p)
+		lW += pw
+	}
+
+	if rW == 0 {
+		return fit(" "+lBuf.String(), w)
+	}
+	gap := max(2, innerW-lW-rW)
+	return fit(" "+lBuf.String()+strings.Repeat(" ", gap)+rStr+" ", w)
+}
+
+// renderFooterWithNote renders contextual left shortcuts alongside a quiet
+// right-aligned status note (e.g. resting-cursor git blame).
+func renderFooterWithNote(left [][2]string, note string, w int) string {
+	if w <= 0 {
+		return ""
+	}
+	sep := sDivider.Render("  ·  ")
+	sepW := 5
+	pair := func(k [2]string) string {
+		return sKey.Render(k[0]) + " " + sDim.Render(k[1])
+	}
+	innerW := max(0, w-2)
+	maxNote := min(lipgloss.Width(note), max(12, innerW/2))
+	rStr := ansi.Truncate(note, maxNote, "…")
+	rW := lipgloss.Width(rStr)
+	maxLeft := max(0, innerW-rW-3)
+
+	var lBuf strings.Builder
+	lW := 0
+	for i, it := range left {
+		p := pair(it)
+		pw := lipgloss.Width(p)
+		need := pw
+		if i > 0 {
+			need += sepW
+		}
+		if lW+need > maxLeft {
+			break
+		}
+		if i > 0 {
+			lBuf.WriteString(sep)
+			lW += sepW
+		}
+		lBuf.WriteString(p)
+		lW += pw
+	}
+	gap := max(2, innerW-lW-rW)
+	return fit(" "+lBuf.String()+strings.Repeat(" ", gap)+rStr+" ", w)
+}
+
 func (m *model) footer() string {
-	// The global list has no status line: running jobs take the key line.
-	if jl := m.jobLine(); jl != "" && m.mode == modeList && len(m.scopes) == 0 {
+	// Single clean bottom bar across all screens: running job or transient flash
+	// takes over briefly, then returns cleanly to contextual shortcuts.
+	if jl := m.jobLine(); jl != "" {
 		return fit(" "+jl, m.width)
 	}
 	if m.flash != "" {
-		return fit(sYellow.Render(" "+m.flash), m.width)
+		return fit(" "+sYellow.Render(m.flash), m.width)
 	}
-	var keys [][2]string
+
+	var left, right [][2]string
 	switch m.mode {
 	case modeChanges:
-		focus := "diff"
-		if m.changesPreview {
-			focus = "preview"
-		}
-		if m.focusDiff {
-			focus = "files"
-		}
 		pvLabel := "preview"
 		if m.changesPreview {
 			pvLabel = "diff"
 		}
-		keys = [][2]string{{":", "commands"}, {"^v", "views"}, {"p", pvLabel}, {"space", "stage"}, {"tab", focus}, {"/", "search"}, {"^p", "open"}, {"e", "edit"}, {"0", "places"}}
+		right = [][2]string{{":", "cmd"}, {"?", "help"}}
 		if m.focusDiff {
-			keys = [][2]string{{":", "commands"}, {"p", pvLabel}, {"V", "select"}, {"Y", "ref"}, {"C", "snippet"}, {"/", "search"}}
-			if m.hideSide {
-				keys = append(keys, [2]string{"b", "sidebar"})
+			if m.changesPreview {
+				left = [][2]string{{"p", "diff"}, {"V", "select"}, {"A", "tray"}, {"Y", "ref"}, {"C", "snippet"}, {"/", "search"}}
+				if m.pv.doc != nil && m.pv.doc.CanToggleRaw {
+					lbl := "raw"
+					if m.pv.raw {
+						lbl = "rendered"
+					}
+					left = append(left, [2]string{"m", lbl})
+				}
 			} else {
-				keys = append(keys, [2]string{"tab", "sidebar"})
+				left = [][2]string{}
+				if r, ok := m.currentRow(); ok && r.isFile() && !r.file.Untrack && m.dd != nil {
+					if r.sec == secStaged {
+						left = append(left, [2]string{"u", "unstage hunk"})
+					} else {
+						left = append(left, [2]string{"s", "stage hunk"})
+					}
+				}
+				left = append(left, [2]string{"V", "select"}, [2]string{"A", "tray"}, [2]string{"Y", "ref"}, [2]string{"C", "snippet"}, [2]string{"/", "search"}, [2]string{"p", pvLabel})
 			}
-			keys = append(keys, [2]string{"e", "edit"}, [2]string{"esc", "back"})
+			if m.hideSide {
+				left = append(left, [2]string{"b", "sidebar"})
+			} else {
+				left = append(left, [2]string{"esc", "sidebar"})
+			}
+			left = append(left, [2]string{"e", "edit"})
+		} else {
+			stageLabel := "stage"
+			if r, ok := m.currentRow(); ok && r.sec == secStaged {
+				stageLabel = "unstage"
+			}
+			left = [][2]string{{"space", stageLabel}, {"enter", pvLabel}, {"p", pvLabel}, {"A", "tray"}, {"e", "edit"}, {"^p", "open"}, {"0", "places"}}
+			right = [][2]string{{"^v", "views"}, {":", "cmd"}, {"?", "help"}}
 		}
 	case modeLog:
+		if m.logFiltering {
+			left = [][2]string{{"↑↓", "select"}, {"enter", "apply"}, {"esc", "clear"}}
+			right = [][2]string{{"^v", "views"}, {"^k", "cmd"}}
+			return renderShortcuts(left, right, m.width)
+		}
+		right = [][2]string{{":", "cmd"}, {"?", "help"}}
 		if m.focusDiff {
-			keys = [][2]string{{":", "commands"}, {"V", "select"}, {"Y", "ref"}, {"C", "snippet"}, {"/", "search"}}
-			if m.hideSide {
-				keys = append(keys, [2]string{"b", "sidebar"})
-			} else {
-				keys = append(keys, [2]string{"tab", "sidebar"})
+			left = [][2]string{}
+			if len(m.dfiles) > 1 {
+				left = append(left, [2]string{"O", "files"}, [2]string{"{ }", "file"})
 			}
-			keys = append(keys, [2]string{"e", "edit"}, [2]string{"esc", "back"})
+			left = append(left, [2]string{"V", "select"}, [2]string{"A", "tray"}, [2]string{"Y", "ref"}, [2]string{"C", "snippet"}, [2]string{"/", "search"}, [2]string{"e", "edit"})
+			if m.hideSide {
+				left = append(left, [2]string{"b", "sidebar"})
+			} else {
+				left = append(left, [2]string{"esc", "sidebar"})
+			}
 		} else {
-			keys = [][2]string{{":", "commands"}, {"^v", "views"}, {"tab", "diff"}, {"/", "search"}, {"^p", "open"}, {"r", "refresh"}, {"0", "places"}}
+			left = [][2]string{{"enter", "diff"}, {"/", "filter"}}
+			if len(m.dfiles) > 1 {
+				left = append(left, [2]string{"O", "files"})
+			}
+			left = append(left, [2]string{"e", "edit"}, [2]string{"^p", "open"})
+			if g := m.gits[m.rowRepo()]; g != nil && g.path != "" {
+				left = append(left, [2]string{"esc", "full log"})
+			} else if strings.TrimSpace(m.logFilter.Value()) != "" {
+				left = append(left, [2]string{"esc", "clear filter"})
+			}
+			left = append(left, [2]string{"0", "places"})
+			right = [][2]string{{"^v", "views"}, {":", "cmd"}, {"?", "help"}}
 		}
 	case modeFiles:
 		if m.fs.filtering {
-			keys = [][2]string{{"enter", "focus in tree"}, {"↑↓", "select"}, {"esc", "clear filter"}}
+			left = [][2]string{{"↑↓", "select"}, {"enter", "open in tree"}, {"esc", "clear"}}
+			right = [][2]string{{"^v", "views"}, {"^k", "cmd"}}
 		} else if m.fs.focusPreview {
-			keys = [][2]string{{":", "commands"}, {"/", "search"}, {"V", "select"}, {"Y", "ref"}, {"C", "snippet"}}
-			if m.pv.doc != nil && m.pv.doc.CanToggleRaw {
-				lbl := "raw"
-				if m.pv.raw {
-					lbl = "rendered"
+			if m.filesDiff {
+				left = [][2]string{{"p", "preview"}, {"V", "select"}, {"A", "tray"}, {"Y", "ref"}, {"C", "snippet"}, {"/", "search"}, {"e", "edit"}}
+			} else {
+				left = [][2]string{{"/", "search"}, {"V", "select"}, {"A", "tray"}, {"Y", "ref"}, {"C", "snippet"}}
+				if m.pv.doc != nil && m.pv.doc.CanToggleRaw {
+					lbl := "raw"
+					if m.pv.raw {
+						lbl = "rendered"
+					}
+					left = append(left, [2]string{"m", lbl})
 				}
-				keys = append(keys, [2]string{"m", lbl})
-			}
-			if m.pv.doc != nil && len(m.pv.doc.Outline) > 0 {
-				keys = append(keys, [2]string{"O", "outline"})
+				if m.pv.doc != nil && len(m.pv.doc.Outline) > 0 {
+					left = append(left, [2]string{"O", "outline"})
+				}
+				left = append(left, [2]string{"w", "wrap"}, [2]string{"e", "edit"})
 			}
 			if m.hideSide {
-				keys = append(keys, [2]string{"b", "sidebar"})
+				left = append(left, [2]string{"b", "sidebar"})
+			} else {
+				left = append(left, [2]string{"esc", "tree"})
 			}
-			keys = append(keys, [2]string{"w", "wrap"}, [2]string{"e", "edit"}, [2]string{"esc", "tree"})
+			right = [][2]string{{":", "cmd"}, {"?", "help"}}
 		} else {
-			keys = [][2]string{{":", "commands"}, {"^v", "views"}, {"/", "filter"}, {"^p", "open"}, {"^f", "grep"}}
-			if m.fs.view.ID == "" || m.fs.view.ID == "files" {
-				keys = append(keys, [2]string{"t", fileViewNames[(m.fs.kind+1)%3]}, [2]string{".", "ignored"})
+			enterLabel := "preview"
+			if !m.isFlatFiles() && m.fs.cur >= 0 && m.fs.cur < len(m.fs.rows) && m.fs.rows[m.fs.cur].Dir {
+				if m.fs.rows[m.fs.cur].Expanded {
+					enterLabel = "collapse"
+				} else {
+					enterLabel = "expand"
+				}
 			}
-			keys = append(keys, [2]string{"tab", "preview"}, [2]string{"0", "places"})
+			left = [][2]string{{"enter", enterLabel}, {"/", "filter"}, {"^p", "open"}, {"^f", "grep"}}
+			if m.filesDiff {
+				left = append(left, [2]string{"p", "preview"})
+			} else if _, _, dirty := m.selectedGitFile(); dirty {
+				left = append(left, [2]string{"p", "diff"})
+			}
+			if m.fs.view.ID == "" || m.fs.view.ID == "files" {
+				left = append(left, [2]string{"t", fileViewNames[(m.fs.kind+1)%3]}, [2]string{".", "ignored"})
+			}
+			left = append(left, [2]string{"0", "places"})
+			right = [][2]string{{"^v", "views"}, {":", "cmd"}, {"?", "help"}}
 		}
 	case modeSearch:
 		if m.sr.editing {
-			keys = [][2]string{{"enter", "results"}, {"↓", "first match"}, {"esc", "unfocus"}, {"^v", "views"}}
+			left = [][2]string{{"enter", "results"}, {"↓", "first match"}, {"tab", "results"}, {"esc", "unfocus"}}
+			right = [][2]string{{"^v", "views"}, {"^k", "cmd"}}
 		} else if m.sr.focusRight {
-			keys = [][2]string{{":", "commands"}, {"V", "select"}, {"Y", "ref"}, {"C", "snippet"}, {"[ ]", "match"}, {"e", "edit"}, {"esc", "results"}}
+			left = [][2]string{{"[ ]", "match"}, {"V", "select"}, {"A", "tray"}, {"Y", "ref"}, {"C", "snippet"}, {"e", "edit"}}
+			if m.hideSide {
+				left = append(left, [2]string{"b", "sidebar"})
+			} else {
+				left = append(left, [2]string{"esc", "results"})
+			}
+			right = [][2]string{{":", "cmd"}, {"?", "help"}}
 		} else {
-			keys = [][2]string{{":", "commands"}, {"^v", "views"}, {"/", "edit query"}, {"R", "regex"}, {"tab", "preview"}, {"^p", "open"}, {"e", "edit"}, {"0", "places"}}
+			left = [][2]string{{"/", "search"}, {"enter", "preview"}, {"R", "regex"}, {"I", "case"}, {"e", "edit"}, {"^p", "open"}, {"0", "places"}}
+			right = [][2]string{{"^v", "views"}, {":", "cmd"}, {"?", "help"}}
 		}
 	default:
 		changed := "changed only"
 		if m.dirtyOnly {
 			changed = "show all"
 		}
-		keys = [][2]string{{"^k", "commands"}, {"enter", "go"}, {"→", "open"}, {"^p", "files"}, {"^f", "grep"}, {"tab", changed}, {"^e", "edit"}}
+		left = [][2]string{{"enter", "go"}, {"→", "open"}, {"^p", "files"}, {"^f", "grep"}, {"tab", changed}}
 		if h := m.escHint(); h != "" {
-			keys = append(keys, [2]string{"esc", h})
+			left = append(left, [2]string{"esc", h})
 		} else {
-			keys = append(keys, [2]string{"^c", "quit"})
+			left = append(left, [2]string{"^c", "quit"})
 		}
+		left = append(left, [2]string{"^e", "edit"})
 		if p, ok := m.selected(); ok {
 			switch {
 			case p.Kind == place.Group:
-				keys[indexOf(keys, "→")][1] = "open folder"
+				left[indexOf(left, "→")][1] = "open folder"
 			case place.RepoOf(p) != "":
 				if rs := m.states[place.RepoOf(p)]; rs != nil && rs.loaded && !rs.st.Dirty() {
-					keys[indexOf(keys, "→")][1] = "files"
+					left[indexOf(left, "→")][1] = "files"
 				} else {
-					keys[indexOf(keys, "→")][1] = "changes"
+					left[indexOf(left, "→")][1] = "changes"
 				}
 			}
 		}
 		if m.canLeaveScope() {
-			keys = append(keys[:1:1], append([][2]string{{"←", "back"}}, keys[1:]...)...)
+			left = append([][2]string{{"←", "back"}}, left...)
+		}
+		right = [][2]string{{"^k", "cmd"}, {"?", "help"}}
+	}
+
+	// When focused in a diff/preview and resting on a blamed line, show blame quietly on the right.
+	if m.mode != modeList {
+		if k, _, _, _, _ := m.blameKey(); k != "" && k == m.blameFor && m.blameText != "" {
+			return renderFooterWithNote(left, sDim.Render(m.blameText), m.width)
 		}
 	}
-	var b strings.Builder
-	for _, k := range keys {
-		b.WriteString(" " + sKey.Render(k[0]) + sDimmer.Render(" "+k[1]))
-	}
-	return fit(b.String(), m.width)
+	return renderShortcuts(left, right, m.width)
 }
 
 // badge summarises a repo's state.
@@ -280,13 +576,9 @@ func kindSeg(k place.Kind) seg {
 }
 
 func (m *model) listRow(i, nameW, w int) string {
-	const badgeW = 24
 	p := m.items[i]
 	sel := i == m.cur
-	cursor := seg{"  ", plain}
-	if sel {
-		cursor = seg{"▌ ", sAccent}
-	}
+	cursor := rowCursor(sel, true)
 	name := p.Name
 	if m.env.Current != nil && p.Path == m.env.Current.Path {
 		name += " ·"
@@ -301,7 +593,14 @@ func (m *model) listRow(i, nameW, w int) string {
 		bw += lipgloss.Width(b.text)
 	}
 	segs = append(segs, badge...)
-	segs = append(segs, seg{strings.Repeat(" ", max(1, badgeW-bw)), plain}, seg{filepath.Dir(tildify(p.Path)), sDim})
+
+	badgeCol := min(22, max(14, w/4))
+	gap := max(2, badgeCol-bw)
+	used := 2 + 1 + 1 + nameW + 2 + bw + gap
+	if room := w - used - 1; room > 4 {
+		dir := filepath.Dir(tildify(p.Path))
+		segs = append(segs, seg{strings.Repeat(" ", gap), plain}, seg{tail(dir, room), sDimmer})
+	}
 	return line(w, sel, segs...)
 }
 

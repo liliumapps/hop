@@ -509,8 +509,8 @@ func (d *Document) RenderRow(i, width, xoff int, st RenderState) string {
 	pad := max(0, contentW-w)
 
 	switch {
-	case isCursor && d.NumWidth > 0:
-		// Give code cursor lines a clean subtle tinted background.
+	case isCursor:
+		// Give cursor lines a clean subtle tinted background in both code and rendered docs.
 		b.WriteString("\x1b[48;2;44;38;62m" + replaceReset(cut, "\x1b[0m\x1b[48;2;44;38;62m") + strings.Repeat(" ", pad) + "\x1b[0m")
 	case inSel:
 		b.WriteString("\x1b[48;2;42;32;74m" + replaceReset(cut, "\x1b[0m\x1b[48;2;42;32;74m") + strings.Repeat(" ", pad) + "\x1b[0m")

@@ -37,15 +37,24 @@ type row struct {
 	file        int // index into View.paths
 }
 
+// FileRowInfo describes a file header row inside a multi-file diff view.
+type FileRowInfo struct {
+	Path    string
+	Row     int
+	Added   int
+	Removed int
+}
+
 // View is a diff laid out in a mode, ready to draw a row at a time.
 type View struct {
-	mode    Mode
-	rows    []row
-	hunks   []int // row index of each hunk header
-	numW    int
-	diff    *Diff
-	paths   []string
-	removed bool // File mode shows a deleted file
+	mode     Mode
+	rows     []row
+	hunks    []int // row index of each hunk header
+	fileRows []FileRowInfo
+	numW     int
+	diff     *Diff
+	paths    []string
+	removed  bool // File mode shows a deleted file
 
 	// Cursor is the highlighted row, or -1 for none.
 	Cursor int
@@ -153,6 +162,12 @@ func LayoutFiles(files []FileDiff, mode Mode, header []string) *View {
 		v.rows = append(v.rows, row{kind: rowMeta})
 	}
 	for fi, f := range files {
+		v.fileRows = append(v.fileRows, FileRowInfo{
+			Path:    f.Path,
+			Row:     len(v.rows),
+			Added:   f.Diff.Added,
+			Removed: f.Diff.Removed,
+		})
 		v.rows = append(v.rows, row{kind: rowFile, file: fi,
 			text: fmt.Sprintf("%s  +%d −%d", f.Path, f.Diff.Added, f.Diff.Removed)})
 		sub := f.Diff.layout(mode, false)
@@ -169,6 +184,31 @@ func LayoutFiles(files []FileDiff, mode Mode, header []string) *View {
 
 // Paths returns the files of a multi-file view.
 func (v *View) Paths() []string { return v.paths }
+
+// FileRows returns each file header row in a multi-file diff view.
+func (v *View) FileRows() []FileRowInfo { return v.fileRows }
+
+// NextFileRow returns the row index of the next (dir > 0) or previous (dir < 0)
+// file header relative to cur, or -1 if none.
+func (v *View) NextFileRow(cur, dir int) int {
+	if len(v.fileRows) == 0 {
+		return -1
+	}
+	if dir > 0 {
+		for _, f := range v.fileRows {
+			if f.Row > cur {
+				return f.Row
+			}
+		}
+		return -1
+	}
+	for i := len(v.fileRows) - 1; i >= 0; i-- {
+		if v.fileRows[i].Row < cur {
+			return v.fileRows[i].Row
+		}
+	}
+	return -1
+}
 
 // FileAt returns the file shown at row i of a multi-file view ("" for a
 // single-file view).

@@ -62,7 +62,7 @@ func (m *model) refreshNow(all bool) tea.Cmd {
 		cmds = append(cmds, m.checkPreviewReload())
 		return tea.Batch(cmds...)
 	}
-	for i := m.loff; i < min(len(m.items), m.loff+m.listRows()); i++ {
+	for i := m.loff; i < min(len(m.items), m.loff+m.visibleListRows()); i++ {
 		cmds = append(cmds, m.requestStatus(place.RepoOf(m.items[i]), true))
 	}
 	return tea.Batch(cmds...)

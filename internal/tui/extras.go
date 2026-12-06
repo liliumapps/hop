@@ -128,6 +128,8 @@ func (m *model) helpKeys() (string, []keyHelp) {
 		common := []keyHelp{
 			{":  ^k", "command palette"}, {"1–9", "switch top-bar tab"}, {"^v", "switch view (incl. on-demand)"},
 			{"0", "back to Places"}, {"^p", "quick open / recent files"}, {"^f", "grep across files"},
+			{"p", "peek git diff ↔ file preview"}, {"A  ^y", "add to AI tray / copy tray"},
+			{"alt+← →", "previous / next visited file"}, {"<  >", "resize sidebar (or drag │)"},
 			{"tab", "focus: tree ↔ preview"}, {"b", "hide / show sidebar"},
 			{"e", "edit file at line"}, {"o", "open folder"}, {"g", "git tool"}, {"r", "refresh"},
 			{"esc", "step back"}, {"q  ^c", "quit"},
@@ -150,9 +152,10 @@ func (m *model) helpKeys() (string, []keyHelp) {
 		}, common...)
 	case modeSearch:
 		return "Keys: search", []keyHelp{
-			{"/  i", "edit grep query"}, {"R", "toggle regex / literal"},
+			{"/  i", "edit grep query (supports -- *.go)"}, {"R  I", "toggle regex / case-sensitive"},
 			{"↑↓  j k", "select match (live preview)"}, {"enter  →  tab", "focus preview pane"},
-			{"V  y  Y  C", "select & copy / path:line / AI snippet"}, {"e", "edit file at match line"},
+			{"V  A  ^y", "select / add to AI tray / copy tray"}, {"y  Y  C", "copy text / path:line / AI snippet"},
+			{"e", "edit file at match line"}, {"<  >", "resize sidebar (or drag │)"},
 			{"1–9  ^v", "switch top-bar / on-demand view"}, {"^p", "quick open file"},
 			{"b", "hide / show sidebar"}, {"0  esc", "back to Places"},
 		}
@@ -160,23 +163,27 @@ func (m *model) helpKeys() (string, []keyHelp) {
 		common := []keyHelp{
 			{":  ^k", "command palette"}, {"1–9", "switch top-bar tab"}, {"^v", "switch view (incl. on-demand)"},
 			{"0", "back to Places"}, {"^p", "quick open file"}, {"^f", "grep across files"},
-			{"p", "toggle diff ↔ rich preview"}, {"tab", "focus: sidebar ↔ pane"}, {"esc", "step back"},
-			{"enter", "go to the repo"}, {"e", "edit at the line"}, {"space", "stage / unstage file"},
-			{"[ ]", "previous / next file"}, {"{ }", "previous / next section"},
+			{"p", "toggle diff ↔ rich preview"}, {"A  ^y", "add to AI tray / copy tray"},
+			{"O", "jump to file in multi-file diff"}, {"tab", "focus: sidebar ↔ pane"}, {"esc", "step back"},
+			{"enter", "focus diff / preview"}, {"e", "edit at the line"}, {"space", "stage / unstage file"},
+			{"[ ]", "previous / next file"}, {"{ }", "previous / next section or diff file"},
 			{"n  N", "next / prev hunk or match"}, {"v", "layout: auto, inline, split"},
-			{"c", "whole file / changes only"}, {"b", "hide / show sidebar"},
+			{"c", "whole file / changes only"}, {"b  < >", "hide / resize sidebar"},
 			{"o", "open repo folder"}, {"g", "open git tool"}, {"f", "fetch"}, {"r", "refresh"},
 		}
 		if m.focusDiff {
 			return "Keys: diff / preview", append([]keyHelp{
 				{"↑↓  j k", "move cursor"}, {"J K  ^d ^u", "half a page"},
 				{"home  G", "top / bottom"}, {"← →", "scroll sideways"},
-				{"/", "search"}, {"V", "visual select range"},
+				{"/", "search in diff"}, {"V", "visual select range"},
 				{"s  u", "stage / unstage hunk"}, {"y  Y  C", "copy text / path:line / AI snippet"},
 			}, common...)
 		}
 		if m.mode == modeLog {
-			return "Keys: log", append([]keyHelp{{"↑↓  j k", "select commit or compare with base"}}, common...)
+			return "Keys: log", append([]keyHelp{
+				{"↑↓  j k", "select commit or compare with base"},
+				{"/", "filter commits by subject / hash / author"},
+			}, common...)
 		}
 		return "Keys: changes", append([]keyHelp{{"↑↓  j k", "select file or stash"}}, common...)
 	default:
@@ -198,16 +205,27 @@ func (m *model) helpBox(w int) []string {
 	border := lipgloss.NewStyle().Foreground(cAccent2)
 	inner := w - 2
 	side := border.Render("│")
+	sepLine := border.Render("├") + sDivider.Render(strings.Repeat("─", inner)) + border.Render("┤")
 	t := " " + title + " "
 	out := []string{border.Render("╭─" + t + strings.Repeat("─", max(0, inner-1-lipgloss.Width(t))) + "╮")}
 	kw := 0
 	for _, k := range keys {
 		kw = max(kw, lipgloss.Width(k.key))
 	}
-	for _, k := range keys {
+	maxRows := max(4, m.height-8)
+	shown := keys
+	if len(shown) > maxRows {
+		shown = shown[:maxRows]
+	}
+	for _, k := range shown {
 		out = append(out, side+fit("  "+sKey.Render(fit(k.key, kw))+"   "+k.what, inner)+side)
 	}
-	out = append(out, side+fit(sDimmer.Render("  any key closes · / lists every command"), inner)+side)
+	palKey := ": or ^k"
+	if m.mode == modeList {
+		palKey = "^k or /"
+	}
+	out = append(out, sepLine)
+	out = append(out, side+fit(sDim.Render("  any key closes  ·  "+palKey+" lists every command"), inner)+side)
 	out = append(out, border.Render("╰"+strings.Repeat("─", inner)+"╯"))
 	return out
 }

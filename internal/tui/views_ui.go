@@ -127,16 +127,12 @@ func (m *model) activateView(root string, isGit bool, v views.View, selectRel st
 	}
 }
 
-// openViewByIndex switches to the 1-based top-bar tab n (keys 1..9).
-func (m *model) openViewByIndex(n int) tea.Cmd {
-	if n < 1 || n > len(m.barViews) || m.viewRoot == "" {
-		return nil
-	}
-	v := m.barViews[n-1]
+// switchToView switches from the current repo view to v, carrying over the
+// focused file when moving into Files.
+func (m *model) switchToView(v views.View) tea.Cmd {
 	if v.ID == m.activeView.ID && m.mode != modeList {
 		return nil
 	}
-	// When jumping from Changes to Files, keep focus on the file under cursor if present.
 	selectRel := ""
 	if v.ID == "files" && (m.mode == modeChanges || m.mode == modeLog) {
 		selectRel = m.cursorPath()
@@ -148,11 +144,23 @@ func (m *model) openViewByIndex(n int) tea.Cmd {
 	return m.activateView(m.viewRoot, m.viewIsGit, v, selectRel, 0, false)
 }
 
+// openViewByIndex switches to the 1-based top-bar tab n (keys 1..9).
+func (m *model) openViewByIndex(n int) tea.Cmd {
+	if n < 1 || n > len(m.barViews) || m.viewRoot == "" {
+		return nil
+	}
+	return m.switchToView(m.barViews[n-1])
+}
+
 // openViewByID switches to any applicable view (pinned or on-demand) in the current project.
 func (m *model) openViewByID(id string) tea.Cmd {
 	if id == "__places__" {
 		_, cmd := m.leaveRepoView()
 		return cmd
+	}
+	if id == "__tray__" {
+		m.openTrayPicker()
+		return nil
 	}
 	if m.viewRoot == "" {
 		return nil
@@ -162,7 +170,7 @@ func (m *model) openViewByID(id string) tea.Cmd {
 		m.flash = "unknown view: " + id
 		return nil
 	}
-	return m.activateView(m.viewRoot, m.viewIsGit, v, "", 0, false)
+	return m.switchToView(v)
 }
 
 // handleTopBarClick checks if a left click on Y == 0 hit the breadcrumb or a view tab.
@@ -177,7 +185,7 @@ func (m *model) handleTopBarClick(x int) (tea.Cmd, bool) {
 
 // openViewSwitcher opens a fuzzy picker of all applicable views (pinned 1..9 + on-demand).
 func (m *model) openViewSwitcher() {
-	if m.viewRoot == "" {
+	if m.mode == modeList || m.viewRoot == "" {
 		dir, isGit := m.finderTarget()
 		if dir == "" {
 			return
@@ -189,19 +197,21 @@ func (m *model) openViewSwitcher() {
 		barPos[v.ID] = i + 1
 	}
 	var cs []command
+	activeIdx := 0
 	// Pinned top-bar views first.
 	for _, v := range m.barViews {
 		v := v
 		label := v.Name
 		if v.ID == m.activeView.ID && m.mode != modeList {
 			label += "  •"
+			activeIdx = len(cs)
 		}
 		cs = append(cs, command{
 			cat:  "Top bar",
 			name: label,
 			key:  strconv.Itoa(barPos[v.ID]),
 			run: func(m *model) (tea.Model, tea.Cmd) {
-				return m, m.activateView(m.viewRoot, m.viewIsGit, v, "", 0, false)
+				return m, m.switchToView(v)
 			},
 		})
 	}
@@ -218,20 +228,25 @@ func (m *model) openViewSwitcher() {
 		label := v.Name
 		if v.ID == m.activeView.ID && m.mode != modeList {
 			label += "  •"
+			activeIdx = len(cs)
 		}
 		cs = append(cs, command{
 			cat:  cat,
 			name: label,
 			run: func(m *model) (tea.Model, tea.Cmd) {
-				return m, m.activateView(m.viewRoot, m.viewIsGit, v, "", 0, false)
+				return m, m.switchToView(v)
 			},
 		})
 	}
-	m.openPicker("Switch view · "+filepath.Base(m.viewRoot), cs)
+	m.openPickerAt("Switch view · "+filepath.Base(m.viewRoot), cs, activeIdx)
 }
 
 // openTopBarConfigurator opens a live toggle picker to pin/unpin views on the top bar.
 func (m *model) openTopBarConfigurator(projectOnly bool) {
+	m.openTopBarConfiguratorAt(projectOnly, 0)
+}
+
+func (m *model) openTopBarConfiguratorAt(projectOnly bool, keepCur int) {
 	if m.viewRoot == "" {
 		return
 	}
@@ -245,8 +260,8 @@ func (m *model) openTopBarConfigurator(projectOnly bool) {
 		inBar[v.ID] = true
 	}
 	var cs []command
-	for _, v := range m.allViews {
-		v := v
+	for i, v := range m.allViews {
+		i, v := i, v
 		mark := "[ ] "
 		if inBar[v.ID] {
 			mark = "[✓] "
@@ -260,12 +275,12 @@ func (m *model) openTopBarConfigurator(projectOnly bool) {
 			name: mark + v.Name,
 			run: func(m *model) (tea.Model, tea.Cmd) {
 				m.toggleViewInTopBar(v.ID, projectOnly)
-				m.openTopBarConfigurator(projectOnly)
+				m.openTopBarConfiguratorAt(projectOnly, i)
 				return m, nil
 			},
 		})
 	}
-	m.openPicker(title, cs)
+	m.openPickerAt(title, cs, keepCur)
 }
 
 // toggleViewInTopBar pins or unpins viewID in the global or current project's top bar.
@@ -379,7 +394,7 @@ func (m *model) topBar() string {
 		m.topTabs = append(m.topTabs, tabHit{x0: start, x1: col, id: id})
 	}
 
-	writeHit("__places__", sTitle.Render(" hop")+sDim.Render(" › ")+sAccent.Render(name))
+	writeHit("__places__", sTitle.Render("  hop")+sDimmer.Render(" › ")+sAccent.Render(name))
 
 	if len(m.repos) <= 1 && len(m.barViews) > 0 {
 		write("   ")
@@ -392,17 +407,21 @@ func (m *model) topBar() string {
 			active := v.ID == m.activeView.ID
 			if active {
 				inBar = true
-				writeHit(v.ID, sSel.Render(" "+label+" "))
+				writeHit(v.ID, sTabActive.Render(" "+label+" "))
 			} else {
-				writeHit(v.ID, sDim.Render(label))
+				writeHit(v.ID, sDim.Render(" "+label+" "))
 			}
 		}
 		// Ephemeral active slot for an on-demand view not pinned to the top bar.
 		if !inBar && m.activeView.ID != "" {
 			write("  " + sDimmer.Render("·") + "  ")
 			label := m.activeView.Name + m.tabBadge(m.activeView, repo)
-			writeHit(m.activeView.ID, sSel.Render(" "+label+" "))
+			writeHit(m.activeView.ID, sTabActive.Render(" "+label+" "))
 		}
+	}
+	if len(m.tray) > 0 {
+		write("  ")
+		writeHit("__tray__", sTabActive.Render(fmt.Sprintf(" ✦ %d ", len(m.tray))))
 	}
 
 	left := b.String()
@@ -424,9 +443,9 @@ func (m *model) topBar() string {
 		}
 		if g := m.gits[repo]; g != nil && g.loaded {
 			if g.fetched.IsZero() {
-				right += sDimmer.Render("   never fetched")
+				right += sDimmer.Render("  ·  never fetched")
 			} else {
-				right += sDimmer.Render("   fetched " + git.Ago(g.fetched))
+				right += sDimmer.Render("  ·  fetched " + shortWhen(git.Ago(g.fetched)))
 			}
 		}
 	}

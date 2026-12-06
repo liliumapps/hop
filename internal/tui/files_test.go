@@ -444,37 +444,59 @@ func TestSearchEscFocusOutAndViewSwitching(t *testing.T) {
 	_, sizeCmd := m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
 	drive(m, tea.Batch(sizeCmd, m.Init()))
 
-	// Press 4 to enter Search (empty -> input focused).
+	// Press 4 to enter Search -> defaults to sidebar focus (not trapped in editing), so 2 switches immediately.
 	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
 	drive(m, cmd)
-	if m.mode != modeSearch || !m.sr.editing {
-		t.Fatalf("4 should open Search with input focused: mode=%v editing=%v", m.mode, m.sr.editing)
-	}
-
-	// Esc blurs search input WITHOUT leaving Search view, so 2 switches to Files.
-	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	drive(m, cmd)
-	if m.mode != modeSearch || m.sr.editing {
-		t.Fatalf("first Esc in empty Search should unfocus input and stay in Search: mode=%v editing=%v", m.mode, m.sr.editing)
+	if m.mode != modeSearch || m.sr.editing || m.sr.focusRight {
+		t.Fatalf("4 should open Search with sidebar focused: mode=%v editing=%v focusRight=%v", m.mode, m.sr.editing, m.sr.focusRight)
 	}
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
 	drive(m, cmd)
 	if m.mode != modeFiles {
-		t.Fatalf("2 after Esc should switch to Files, got mode=%v", m.mode)
+		t.Fatalf("2 from Search should switch to Files directly, got mode=%v", m.mode)
 	}
 
-	// Returning to Search via 4 keeps input unfocused so 1 switches to Changes immediately.
+	// Return to Search via 4, focus input with /, and verify Esc unfocuses without leaving Search.
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
 	drive(m, cmd)
-	if m.mode != modeSearch || m.sr.editing {
-		t.Fatalf("returning to Search via 4 should keep input unfocused: mode=%v editing=%v", m.mode, m.sr.editing)
-	}
-	// / focuses search input again; ^v blurs it and opens View Switcher directly.
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
 	drive(m, cmd)
 	if !m.sr.editing {
 		t.Fatal("/ in Search should focus search input")
 	}
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	drive(m, cmd)
+	if m.mode != modeSearch || m.sr.editing {
+		t.Fatalf("Esc while editing Search should unfocus input and stay in Search: mode=%v editing=%v", m.mode, m.sr.editing)
+	}
+
+	// Typing a query with multiple matches and pressing Down lands on match 0 (first match).
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	drive(m, cmd)
+	typeText(m, "a")
+	drive(m, m.runSearchNow())
+	if len(m.sr.matches) < 2 {
+		t.Fatalf("expected >=2 matches for 'a', got %d", len(m.sr.matches))
+	}
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	drive(m, cmd)
+	if m.sr.editing || m.sr.cur != 0 {
+		t.Fatalf("Down from search box should highlight first match (0), got editing=%v cur=%d", m.sr.editing, m.sr.cur)
+	}
+
+	// Focus right preview in Search, switch to Files and back to Search -> sidebar must regain default focus!
+	m.sr.focusRight = true
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	drive(m, cmd)
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
+	drive(m, cmd)
+	if m.sr.focusRight {
+		t.Fatal("returning to Search via 4 should reset focus to sidebar")
+	}
+
+	// / focuses search input again; ^v blurs it and opens View Switcher directly.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	drive(m, cmd)
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlV})
 	drive(m, cmd)
 	if m.sr.editing || !m.pal.open {
@@ -482,11 +504,397 @@ func TestSearchEscFocusOutAndViewSwitching(t *testing.T) {
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc}) // close picker
 
-	// Second Esc while unfocused in Search leaves repo view to Places.
+	// Esc while unfocused in Search leaves repo view to Places.
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	drive(m, cmd)
 	if m.mode != modeList {
 		t.Fatalf("Esc while unfocused in Search should return to Places, got mode=%v", m.mode)
+	}
+}
+
+func TestDefaultSidebarFocusAndNavigationFixes(t *testing.T) {
+	repoA := richRepo(t)
+	repoB := richRepo(t)
+	os.WriteFile(filepath.Join(repoA, "README.md"), []byte("# Modified A\n"), 0o644)
+	os.WriteFile(filepath.Join(repoA, "src", "app.go"), []byte("package main\n\nfunc RunApp() string { return \"changed\" }\n"), 0o644)
+
+	ix := place.NewIndex([]place.Place{
+		{Path: repoA, Name: "repoA", Kind: place.Repo},
+		{Path: repoB, Name: "repoB", Kind: place.Repo},
+	}, 1, nil)
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, OpenDir: repoA, OpenView: "changes"})
+	_, sizeCmd := m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+	drive(m, tea.Batch(sizeCmd, m.Init()))
+
+	// 1) Changes starts with sidebar focused; Enter focuses diff (does not quit).
+	if m.focusDiff {
+		t.Fatal("Changes should default focus to sidebar")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.quitting || !m.focusDiff {
+		t.Fatalf("Enter in Changes sidebar should focus diff, not quit: quitting=%v focusDiff=%v", m.quitting, m.focusDiff)
+	}
+
+	// 2) Switching to Log (3) resets focus to sidebar and defaults to latest commit (not compare with base).
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")})
+	drive(m, cmd)
+	if m.mode != modeLog || m.focusDiff {
+		t.Fatalf("Log should reset focus to sidebar: mode=%v focusDiff=%v", m.mode, m.focusDiff)
+	}
+	if r, ok := m.currentRow(); !ok || r.base || r.commit.Subject != "initial" {
+		t.Fatalf("Log should default highlight to latest commit, got ok=%v row=%+v", ok, r)
+	}
+
+	// 3) Focus diff in Log, switch back to Changes (1) -> focus resets to sidebar!
+	m.focusDiff = true
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
+	drive(m, cmd)
+	if m.mode != modeChanges || m.focusDiff {
+		t.Fatalf("Changes should reset focus to sidebar: mode=%v focusDiff=%v", m.mode, m.focusDiff)
+	}
+
+	// 4) home / end / G move sidebar selection when sidebar is focused.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnd})
+	drive(m, cmd)
+	lastRow, ok := m.currentRow()
+	if !ok || lastRow.file.Path != "src/app.go" {
+		t.Fatalf("End in Changes sidebar should jump to last file, got %+v", lastRow)
+	}
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyHome})
+	drive(m, cmd)
+	firstRow, ok := m.currentRow()
+	if !ok || firstRow.file.Path != "README.md" {
+		t.Fatalf("Home in Changes sidebar should jump to first file, got %+v", firstRow)
+	}
+
+	// 5) Hiding sidebar (b) focuses diff, Tab does NOT focus invisible sidebar, unhiding (b) returns focus to sidebar.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("b")})
+	drive(m, cmd)
+	if !m.hideSide || !m.focusDiff {
+		t.Fatalf("b should hide sidebar and focus diff: hideSide=%v focusDiff=%v", m.hideSide, m.focusDiff)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if !m.focusDiff {
+		t.Fatal("Tab while sidebar is hidden must keep focus in diff")
+	}
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("b")})
+	drive(m, cmd)
+	if m.hideSide || m.focusDiff {
+		t.Fatalf("second b should show sidebar and return focus to sidebar: hideSide=%v focusDiff=%v", m.hideSide, m.focusDiff)
+	}
+
+	// 6) Quick Open (^p -> Enter) opens file in Files with sidebar focused.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+	drive(m, cmd)
+	typeText(m, "scores")
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drive(m, cmd)
+	if m.mode != modeFiles || m.fs.focusPreview || m.fs.selected != "data/scores.csv" {
+		t.Fatalf("Quick Open should highlight file in sidebar: mode=%v focusPreview=%v sel=%q", m.mode, m.fs.focusPreview, m.fs.selected)
+	}
+
+	// 7) Clicking preview while / filter is active clears filtering (no input trap).
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	drive(m, cmd)
+	if !m.fs.filtering {
+		t.Fatal("expected filtering active")
+	}
+	_, cmd = m.Update(tea.MouseMsg{X: m.sideWidth() + 10, Y: 4, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	drive(m, cmd)
+	if m.fs.filtering || !m.fs.focusPreview {
+		t.Fatalf("clicking preview during filter should exit filter and focus preview: filtering=%v focusPreview=%v", m.fs.filtering, m.fs.focusPreview)
+	}
+
+	// 8) Standalone Docs view leaves to Places on single Esc (no double Esc).
+	drive(m, m.openViewByID("docs"))
+	if m.activeView.ID != "docs" || m.fs.focusPreview {
+		t.Fatalf("expected docs view with sidebar focused: active=%q focusPreview=%v", m.activeView.ID, m.fs.focusPreview)
+	}
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	drive(m, cmd)
+	if m.mode != modeList {
+		t.Fatalf("single Esc from Docs view should return to Places, got mode=%v", m.mode)
+	}
+
+	// 9) ^v from Places targets the newly selected repo (repoB), not stale repoA.
+	for i, p := range m.items {
+		if p.Path == repoB {
+			m.cur = i
+		}
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlV})
+	if !m.pal.open || !strings.Contains(m.pal.title, filepath.Base(repoB)) || m.viewRoot != repoB {
+		t.Fatalf("^v in Places should target selected repoB (%s), got open=%v title=%q viewRoot=%q", filepath.Base(repoB), m.pal.open, m.pal.title, m.viewRoot)
+	}
+
+	// 10) Empty palette + Down + Enter must NOT panic, and mouse click cannot leak through open palette.
+	typeText(m, "zzz_no_such_view_zzz")
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.mode != modeList {
+		t.Fatalf("empty palette enter should stay in list, got mode=%v", m.mode)
+	}
+	curBefore := m.cur
+	m.Update(tea.MouseMsg{X: 3, Y: 2, Button: tea.MouseButtonWheelDown})
+	if m.cur != curBefore {
+		t.Fatal("mouse wheel leaked through open palette to background list")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	// 11) Top-bar configurator preserves highlight cursor across toggles.
+	drive(m, m.openView(repoA, true, "files"))
+	m.openTopBarConfigurator(true)
+	// Move down to row 4 (Docs) and toggle it on -> cursor stays on row 4.
+	for range 4 {
+		m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.pal.open || m.pal.cur != 4 {
+		t.Fatalf("top-bar configurator should preserve cursor at 4 after toggle, got open=%v cur=%d", m.pal.open, m.pal.cur)
+	}
+}
+
+func TestNewFeaturesTrayHistoryLogFilterDiffPeekSearchWorktreesResizeAndFileOps(t *testing.T) {
+	repo := richRepo(t)
+	runGit := func(args ...string) {
+		cmd := exec.Command("git", append([]string{"-C", repo, "-c", "user.email=t@t", "-c", "user.name=t"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	// Make a second multi-file commit for Log outline/filter tests.
+	os.WriteFile(filepath.Join(repo, "README.md"), []byte("# Hop Demo v2\n\nUpdated.\n"), 0o644)
+	os.WriteFile(filepath.Join(repo, "src", "app.go"), []byte("package main\n\nfunc RunApp() string {\n\treturn \"UniqueToken\"\n}\n"), 0o644)
+	runGit("add", "README.md", "src/app.go")
+	runGit("commit", "-q", "-m", "feat: multi-file update")
+	// Make an unstaged change in src/app.go for diff peek + AI tray tests.
+	os.WriteFile(filepath.Join(repo, "src", "app.go"), []byte("package main\n\nfunc RunApp() string {\n\treturn \"UniqueTokenChanged\"\n}\n"), 0o644)
+
+	ix := place.NewIndex([]place.Place{{Path: repo, Name: "demo", Kind: place.Repo}}, 1, nil)
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, OpenDir: repo, OpenView: "files"})
+	_, sizeCmd := m.Update(tea.WindowSizeMsg{Width: 140, Height: 26})
+	drive(m, tea.Batch(sizeCmd, m.Init()))
+
+	// 1) File Jump History (Alt+Left / Alt+Right)
+	drive(m, m.selectFileInTree("README.md", 1, false))
+	drive(m, m.selectFileInTree("src/app.go", 3, false))
+	drive(m, m.selectFileInTree("data/scores.csv", 1, false))
+	if m.pv.relPath != "data/scores.csv" {
+		t.Fatalf("expected scores.csv, got %q", m.pv.relPath)
+	}
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyLeft, Alt: true})
+	drive(m, cmd)
+	if m.pv.relPath != "src/app.go" {
+		t.Fatalf("Alt+Left should jump back to src/app.go, got %q", m.pv.relPath)
+	}
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyLeft, Alt: true})
+	drive(m, cmd)
+	if m.pv.relPath != "README.md" {
+		t.Fatalf("second Alt+Left should jump back to README.md, got %q", m.pv.relPath)
+	}
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRight, Alt: true})
+	drive(m, cmd)
+	if m.pv.relPath != "src/app.go" {
+		t.Fatalf("Alt+Right should jump forward to src/app.go, got %q", m.pv.relPath)
+	}
+
+	// 2) Files Quick Diff Peek (p toggle)
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
+	drive(m, cmd)
+	if !m.filesDiff || !strings.Contains(ansi.Strip(m.View()), "[diff · p preview]") || !strings.Contains(ansi.Strip(m.View()), "UniqueTokenChanged") {
+		t.Fatalf("p in Files should peek git diff: filesDiff=%v\n%s", m.filesDiff, ansi.Strip(m.View()))
+	}
+	// Toggle back to rich file preview.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
+	drive(m, cmd)
+	if m.filesDiff {
+		t.Fatal("second p should exit Files diff peek")
+	}
+
+	// 3) AI Review / Context Tray (A with note + A with empty note + top-bar badge)
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("A")})
+	drive(m, cmd)
+	if !m.prompt.active || !m.prompt.allowEmpty {
+		t.Fatal("A should open optional note prompt for AI tray")
+	}
+	typeText(m, "check return value")
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drive(m, cmd)
+	if len(m.tray) != 1 || m.tray[0].note != "check return value" {
+		t.Fatalf("tray after 1st add = %+v", m.tray)
+	}
+	// Switch to Changes (1) and add hunk with blank note.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
+	drive(m, cmd)
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("A")})
+	drive(m, cmd)
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter}) // blank note allowed!
+	drive(m, cmd)
+	if len(m.tray) != 2 {
+		t.Fatalf("expected 2 tray items, got %d", len(m.tray))
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "✦ 2") {
+		t.Errorf("top bar missing AI tray badge ✦ 2:\n%s", ansi.Strip(m.View()))
+	}
+	md := m.formatTrayMarkdown()
+	if !strings.Contains(md, "### 1. `src/app.go") || !strings.Contains(md, "> check return value") || !strings.Contains(md, "### 2. `src/app.go") {
+		t.Errorf("unexpected AI tray Markdown:\n%s", md)
+	}
+
+	// 4) Log Commit Outline (O), multi-file step ({ / }), and Log inline commit filter (/)
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")})
+	drive(m, cmd)
+	if m.mode != modeLog || len(m.dfiles) != 2 {
+		t.Fatalf("Log should show 2-file commit diff: mode=%v dfiles=%d", m.mode, len(m.dfiles))
+	}
+	// Press O -> opens Commit Files outline picker -> move to 2nd file and Enter.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("O")})
+	drive(m, cmd)
+	if !m.pal.open || len(m.pal.shown) != 2 {
+		t.Fatalf("O in Log should open 2-file outline picker: open=%v shown=%+v", m.pal.open, m.pal.shown)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drive(m, cmd)
+	if !m.focusDiff || m.cursorPath() != "src/app.go" {
+		t.Fatalf("outline jump should focus diff on src/app.go: focusDiff=%v path=%q", m.focusDiff, m.cursorPath())
+	}
+	// { jumps back to previous file header (README.md).
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("{")})
+	drive(m, cmd)
+	if m.cursorPath() != "README.md" {
+		t.Fatalf("{ in multi-file diff should jump to README.md, got %q", m.cursorPath())
+	}
+	// Return to Log sidebar and filter commits with /.
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	drive(m, cmd)
+	if !m.logFiltering {
+		t.Fatal("/ in Log sidebar should open commit filter")
+	}
+	typeText(m, "initial")
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drive(m, cmd)
+	if m.logFiltering {
+		t.Fatal("Enter should exit log filter editing")
+	}
+	if r, ok := m.currentRow(); !ok || r.commit.Subject != "initial" {
+		t.Fatalf("Log filter 'initial' should select initial commit, got ok=%v row=%+v", ok, r)
+	}
+	// Esc clears commit filter back to full log.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	drive(m, cmd)
+	if m.logFilter.Value() != "" {
+		t.Fatalf("Esc should clear log filter, got %q", m.logFilter.Value())
+	}
+
+	// 5) Grouped Search + inline path glob (-- *.go) + case-sensitive toggle (I)
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
+	drive(m, cmd)
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	drive(m, cmd)
+	typeText(m, "UniqueToken -- *.go")
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drive(m, cmd)
+	if len(m.sr.matches) != 1 || m.sr.matches[0].Path != "src/app.go" || len(m.sr.rows) != 2 || !m.sr.rows[0].header {
+		t.Fatalf("grouped search with -- *.go failed: matches=%+v rows=%+v", m.sr.matches, m.sr.rows)
+	}
+	// Case toggle I: searching lowercase "uniquetoken -- *.go" with caseSens=true yields 0 matches.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("I")})
+	drive(m, cmd)
+	if !m.sr.caseSens || !strings.Contains(ansi.Strip(m.View()), "Aa") {
+		t.Fatalf("I should enable case-sensitive mode with Aa badge: caseSens=%v", m.sr.caseSens)
+	}
+	m.sr.input.SetValue("uniquetoken -- *.go")
+	drive(m, m.runSearchNow())
+	if len(m.sr.matches) != 0 {
+		t.Fatalf("case-sensitive lowercase query should yield 0 matches, got %+v", m.sr.matches)
+	}
+
+	// 6) Resizable Sidebar (< / > and persisted SidebarWidth)
+	w0 := m.sideWidth()
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(">")})
+	drive(m, cmd)
+	if m.sideWidth() != w0+3 || m.st.Global.SidebarWidth != w0+3 {
+		t.Fatalf("> should widen sidebar by 3 and persist: before=%d after=%d saved=%d", w0, m.sideWidth(), m.st.Global.SidebarWidth)
+	}
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("<")})
+	drive(m, cmd)
+	if m.sideWidth() != w0 {
+		t.Fatalf("< should narrow sidebar back to %d, got %d", w0, m.sideWidth())
+	}
+
+	// 7) Basic File Ops in Files view (New, Duplicate, Rename, Delete)
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	drive(m, cmd)
+	drive(m, m.newFilePrompt())
+	m.prompt.input.SetValue("notes/todo.txt")
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drive(m, cmd)
+	if _, err := os.Stat(filepath.Join(repo, "notes", "todo.txt")); err != nil {
+		t.Fatalf("new file not created: %v", err)
+	}
+	drive(m, m.selectFileInTree("notes/todo.txt", 1, false))
+	drive(m, m.duplicateFilePrompt())
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drive(m, cmd)
+	if _, err := os.Stat(filepath.Join(repo, "notes", "todo_copy.txt")); err != nil {
+		t.Fatalf("duplicate file not created: %v", err)
+	}
+	drive(m, m.selectFileInTree("notes/todo_copy.txt", 1, false))
+	drive(m, m.renameFilePrompt())
+	m.prompt.input.SetValue("notes/done.txt")
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drive(m, cmd)
+	if _, err := os.Stat(filepath.Join(repo, "notes", "done.txt")); err != nil {
+		t.Fatalf("renamed file missing: %v", err)
+	}
+	drive(m, m.selectFileInTree("notes/done.txt", 1, false))
+	drive(m, m.deleteFileConfirm())
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	drive(m, cmd)
+	if _, err := os.Stat(filepath.Join(repo, "notes", "done.txt")); !os.IsNotExist(err) {
+		t.Fatalf("deleted file still exists: %v", err)
+	}
+
+	// 8) Git Worktrees (create, list/switch picker, remove)
+	drive(m, m.newWorktreePrompt(repo))
+	typeText(m, "wt-feature")
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drive(m, cmd)
+	wtPath := filepath.Join(filepath.Dir(repo), filepath.Base(repo)+"-wt-feature")
+	if _, err := os.Stat(wtPath); err != nil {
+		t.Fatalf("new worktree not created at %s: %v", wtPath, err)
+	}
+	if m.viewRoot != wtPath {
+		t.Fatalf("new worktree should switch viewRoot to %s, got %s", wtPath, m.viewRoot)
+	}
+	// Switch back to main repo via worktree picker, then remove linked worktree.
+	drive(m, m.worktreePicker(wtPath))
+	if !m.pal.open || len(m.pal.shown) < 2 {
+		t.Fatalf("worktreePicker should list >=2 worktrees, got open=%v shown=%+v", m.pal.open, m.pal.shown)
+	}
+	m.pal.cur = 0 // main repo
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drive(m, cmd)
+	drive(m, m.removeWorktreePicker(repo))
+	if !m.pal.open || len(m.pal.shown) != 1 {
+		t.Fatalf("removeWorktreePicker should list 1 linked worktree, got open=%v shown=%+v", m.pal.open, m.pal.shown)
+	}
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drive(m, cmd)
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	drive(m, cmd)
+	if _, err := os.Stat(wtPath); !os.IsNotExist(err) {
+		t.Fatalf("removed worktree still exists at %s", wtPath)
+	}
+
+	// 9) Scrollbar helper renders empty when content fits and thumb when overflowing.
+	if got := scrollThumbCell(0, 10, 0, 10); got != "" {
+		t.Errorf("scrollThumbCell should be empty when content fits, got %q", got)
+	}
+	if got := ansi.Strip(scrollThumbCell(0, 10, 0, 100)); got != "┃" {
+		t.Errorf("scrollThumbCell top row when overflowing = %q, want ┃", got)
 	}
 }
 

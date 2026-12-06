@@ -72,9 +72,9 @@ func init() {
 		action{cat: "Go", key: "esc", on: onList,
 			when: func(c *actx) bool { return c.m.input.Value() != "" },
 			name: named("Clear filter"), run: func(c *actx) tea.Cmd { return call(c.m, (*model).back) }},
-		action{cat: "Go", key: "enter", on: onDiff, name: named("Go to repo"),
+		action{cat: "Go", on: onDiff, name: named("Go to repo (cd)"),
 			run: func(c *actx) tea.Cmd { _, cmd := c.m.choose(c.repo); return cmd }},
-		action{cat: "Go", key: "esc", on: onDiff, name: named("Back to list"),
+		action{cat: "Go", key: "esc", on: onDiff, name: named("Back to Places"),
 			run: func(c *actx) tea.Cmd { return call(c.m, (*model).leaveChanges) }},
 
 		// Open

@@ -32,7 +32,10 @@ func (m *model) sideWidth() int {
 	if m.hideSide {
 		return 0
 	}
-	return max(24, min(36, m.width*22/100))
+	if m.sideW > 0 {
+		return m.clampSideWidth(m.sideW)
+	}
+	return max(26, min(42, m.width*24/100))
 }
 
 // diffWidth is the width of the diff pane.
@@ -127,6 +130,12 @@ func (m *model) jumpHunk(dir int) {
 
 // cursorPath is the file under the diff cursor, relative to its repo.
 func (m *model) cursorPath() string {
+	if m.mode == modeFiles && m.filesDiff {
+		if rel, ok := m.selectedFilePath(); ok {
+			return rel
+		}
+		return m.pv.relPath
+	}
 	if m.dv != nil {
 		if p := m.dv.FileAt(m.dcur); p != "" {
 			return p
@@ -456,13 +465,41 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.focusDiff = false
 			return m, nil
 		}
+		if m.mode == modeLog {
+			if strings.TrimSpace(m.logFilter.Value()) != "" {
+				m.logFilter.SetValue("")
+				m.logFiltering = false
+				m.logFilter.Blur()
+				m.buildRows()
+				return m, m.requestDiff()
+			}
+			if g := m.gits[m.rowRepo()]; g != nil && g.path != "" {
+				g.path, g.n = "", historyPage
+				m.selKey = ""
+				return m, m.requestGitInfo(m.rowRepo())
+			}
+		}
 		return m.leaveChanges()
 	case "backspace":
 		return m.leaveChanges()
 	case "tab":
+		if m.hideSide {
+			m.flash = "sidebar hidden — press b to show"
+			return m, nil
+		}
 		m.focusDiff = !m.focusDiff
+		if !m.focusDiff {
+			m.dsel = -1
+			m.pv.selStart = -1
+		}
 		return m, nil
 	case "/":
+		if m.mode == modeLog && !m.focusDiff {
+			m.logFiltering = true
+			m.logFilter.Focus()
+			m.logFilter.CursorEnd()
+			return m, nil
+		}
 		if m.changesPreview {
 			m.openPreviewSearch()
 		} else {
@@ -472,8 +509,10 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if m.changesPreview && m.focusDiff {
-		_, cmd := m.updatePreviewKeys(k)
-		return m, cmd
+		if handled, cmd := m.updatePreviewKeys(k); handled {
+			return m, cmd
+		}
+		return m, nil
 	}
 
 	switch key {
@@ -486,11 +525,17 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "right", "l":
 		if m.focusDiff {
 			m.dx += 8
-		} else {
+		} else if _, ok := m.currentRow(); ok {
 			m.focusDiff = true
 		}
 	case "enter":
-		return m.choose(m.rowRepo())
+		if !m.focusDiff {
+			if _, ok := m.currentRow(); ok {
+				m.focusDiff = true
+				return m, blame
+			}
+		}
+		return m, nil
 	case "up", "k":
 		if m.focusDiff {
 			m.moveCursor(m.dcur - 1)
@@ -503,7 +548,10 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, blame
 		}
 		return m, m.selectFile(1)
-	case "J", "ctrl+d", "pgdown":
+	case "ctrl+d", "pgdown":
+		if !m.focusDiff {
+			return m, m.selectFile(max(1, m.bodyHeight()/2))
+		}
 		if m.changesPreview {
 			m.pv.scrollTo(m.pv.scroll+half, m.diffRows())
 			m.pv.keepCursorInView(m.diffRows())
@@ -511,7 +559,26 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.scrollTo(m.dscroll + half)
 		m.moveCursor(m.dcur + half)
-	case "K", "ctrl+u", "pgup":
+	case "ctrl+u", "pgup":
+		if !m.focusDiff {
+			return m, m.selectFile(-max(1, m.bodyHeight()/2))
+		}
+		if m.changesPreview {
+			m.pv.scrollTo(m.pv.scroll-half, m.diffRows())
+			m.pv.keepCursorInView(m.diffRows())
+			return m, nil
+		}
+		m.scrollTo(m.dscroll - half)
+		m.moveCursor(m.dcur - half)
+	case "J":
+		if m.changesPreview {
+			m.pv.scrollTo(m.pv.scroll+half, m.diffRows())
+			m.pv.keepCursorInView(m.diffRows())
+			return m, nil
+		}
+		m.scrollTo(m.dscroll + half)
+		m.moveCursor(m.dcur + half)
+	case "K":
 		if m.changesPreview {
 			m.pv.scrollTo(m.pv.scroll-half, m.diffRows())
 			m.pv.keepCursorInView(m.diffRows())
@@ -520,8 +587,18 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.scrollTo(m.dscroll - half)
 		m.moveCursor(m.dcur - half)
 	case "home":
+		if !m.focusDiff {
+			m.ccur = 0
+			m.fixFileCursor(1)
+			return m, m.selectionChanged()
+		}
 		m.moveCursor(0)
 	case "end", "G":
+		if !m.focusDiff {
+			m.ccur = max(0, len(m.rows)-1)
+			m.fixFileCursor(-1)
+			return m, m.selectionChanged()
+		}
 		m.moveCursor(m.diffLen())
 	case "V":
 		if m.focusDiff {
@@ -584,8 +661,10 @@ func (m *model) toggleWholeFile() tea.Cmd {
 func (m *model) toggleSidebar() tea.Cmd {
 	m.hideSide = !m.hideSide
 	m.syncGlobalState()
-	if m.hideSide {
-		m.focusDiff = true
+	m.focusDiff = m.hideSide
+	if !m.focusDiff {
+		m.dsel = -1
+		m.pv.selStart = -1
 	}
 	m.relayout()
 	if m.changesPreview && m.pv.absPath != "" {
@@ -628,12 +707,12 @@ func (m *model) mouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 		m.scrollTo(m.dscroll + 3)
 		m.keepCursorInView()
 	case tea.MouseButtonLeft:
-		if e.Action != tea.MouseActionPress {
+		if e.Action != tea.MouseActionPress || e.Y < 2 || e.Y >= 2+m.bodyHeight() {
 			return m, nil
 		}
 		if !inSide {
 			m.focusDiff = true
-			if row := e.Y - 2; row >= 0 { // top bar, diff header
+			if row := e.Y - 3; row >= 0 { // top bar, top rule, diff header
 				if m.changesPreview {
 					m.pv.moveCursor(m.pv.scroll+row, m.diffRows())
 				} else {
@@ -643,7 +722,23 @@ func (m *model) mouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 			return m, m.blameLater()
 		}
 		m.focusDiff = false
-		if i := m.coff + e.Y - 1; i >= 0 && i < len(m.rows) && !m.rows[i].header && i != m.ccur {
+		m.dsel = -1
+		m.pv.selStart = -1
+		sideOff := 2 // top bar + top rule
+		if m.logSidebarHasFilter() {
+			if e.Y == 3 { // filter input row
+				m.logFiltering = true
+				m.logFilter.Focus()
+				return m, nil
+			}
+			m.logFiltering = false
+			m.logFilter.Blur()
+			if e.Y < 5 {
+				return m, nil
+			}
+			sideOff = 4 // extra input + hairline rows inserted after header row 0
+		}
+		if i := m.coff + e.Y - sideOff; i >= 0 && i < len(m.rows) && m.rows[i].selectable() && i != m.ccur {
 			m.ccur = i
 			return m, m.selectionChanged()
 		}
@@ -664,7 +759,23 @@ type blameMsg struct {
 func (m *model) blameKey() (key, repo, path string, line int, rev string) {
 	switch m.mode {
 	case modeFiles:
-		if !m.fs.isGit || !m.fs.focusPreview || m.pv.doc == nil || m.pv.doc.NumWidth == 0 || m.pv.relPath == "" {
+		if !m.fs.isGit || !m.fs.focusPreview {
+			return
+		}
+		if m.filesDiff {
+			if m.dv == nil || m.pv.relPath == "" {
+				return
+			}
+			_, n := m.dv.TextAt(m.dcur)
+			if n <= 0 {
+				return
+			}
+			if m.dv.KindAt(m.dcur) == diffview.Del {
+				rev = "HEAD"
+			}
+			return fmt.Sprintf("%s\x00%s\x00%d\x00%s", m.fs.root, m.pv.relPath, n, rev), m.fs.root, m.pv.relPath, n, rev
+		}
+		if m.pv.doc == nil || m.pv.doc.NumWidth == 0 || m.pv.relPath == "" {
 			return
 		}
 		n := m.pv.doc.LineAt(m.pv.cur)
@@ -735,20 +846,113 @@ func (m *model) blameNow() tea.Cmd {
 	}
 }
 
+// updateLogFilter handles inline commit filtering in the Log sidebar.
+func (m *model) updateLogFilter(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch k.String() {
+	case "esc":
+		m.logFiltering = false
+		m.logFilter.Blur()
+		m.logFilter.SetValue("")
+		m.buildRows()
+		return m, m.requestDiff()
+	case "enter":
+		m.logFiltering = false
+		m.logFilter.Blur()
+		return m, m.requestDiff()
+	case "ctrl+v":
+		m.logFiltering = false
+		m.logFilter.Blur()
+		m.openViewSwitcher()
+		return m, nil
+	case "ctrl+k":
+		m.logFiltering = false
+		m.logFilter.Blur()
+		m.openPalette()
+		return m, nil
+	case "up", "ctrl+p", "shift+tab":
+		return m, m.selectFile(-1)
+	case "down", "ctrl+n", "ctrl+j", "tab":
+		return m, m.selectFile(1)
+	}
+	before := m.logFilter.Value()
+	var cmd tea.Cmd
+	m.logFilter, cmd = m.logFilter.Update(k)
+	if m.logFilter.Value() != before {
+		m.ccur, m.coff, m.selKey = 0, 0, ""
+		m.buildRows()
+		cmd = tea.Batch(cmd, m.requestDiff())
+	}
+	return m, cmd
+}
+
+// openCommitFilesPicker opens an outline picker listing all files in a multi-file diff (commit/stash/base).
+func (m *model) openCommitFilesPicker() {
+	if m.dv == nil {
+		return
+	}
+	files := m.dv.FileRows()
+	if len(files) == 0 {
+		m.flash = "no file list for this diff"
+		return
+	}
+	var cs []command
+	curIdx := 0
+	for i, f := range files {
+		f := f
+		if f.Row <= m.dcur {
+			curIdx = i
+		}
+		stat := fmt.Sprintf("+%d −%d", f.Added, f.Removed)
+		cs = append(cs, command{
+			cat:  stat,
+			name: f.Path,
+			run: func(m *model) (tea.Model, tea.Cmd) {
+				m.focusDiff = true
+				m.scrollTo(f.Row)
+				m.moveCursor(f.Row)
+				return m, m.blameLater()
+			},
+		})
+	}
+	m.openPickerAt(fmt.Sprintf("Files in diff · %d", len(files)), cs, curIdx)
+}
+
+// jumpDiffFile steps between file headers inside a multi-file diff.
+func (m *model) jumpDiffFile(dir int) tea.Cmd {
+	if m.dv == nil {
+		return nil
+	}
+	target := m.dv.NextFileRow(m.dcur, dir)
+	if target < 0 {
+		return nil
+	}
+	m.scrollTo(target)
+	m.moveCursor(target)
+	return m.blameLater()
+}
+
 // ---- view ----
 
-// viewChangesFrame draws the changes or log screen.
+// viewChangesFrame draws the changes or log screen with a single clean bottom bar.
 func (m *model) viewChangesFrame() string {
 	h := m.bodyHeight()
 	body := m.viewChangesBody(h)
 	for len(body) < h {
 		body = append(body, "")
 	}
-	bottom := [2]string{m.statusLine(), m.footer()}
+	splitAt := -1
+	if sw := m.sideWidth(); sw > 0 {
+		splitAt = sw + 1
+	}
+	bottom := [2]string{hRule(m.width, splitAt, "┴"), m.footer()}
 	if m.prompt.active {
 		bottom = m.promptLines()
 	}
-	return strings.Join(append(append([]string{m.topBar()}, body[:h]...), bottom[0], bottom[1]), "\n")
+	lines := make([]string, 0, h+4)
+	lines = append(lines, m.topBar(), hRule(m.width, splitAt, "┬"))
+	lines = append(lines, body[:h]...)
+	lines = append(lines, bottom[0], bottom[1])
+	return strings.Join(lines, "\n")
 }
 
 func (m *model) viewChangesBody(h int) []string {
@@ -794,6 +998,21 @@ func fileCode(r fileRow) byte {
 	return r.file.Y
 }
 
+// altViewHints summarises other top-bar views using their actual tab numbers.
+func (m *model) altViewHints(maxItems int) string {
+	var parts []string
+	for i, v := range m.barViews {
+		if v.ID == m.activeView.ID {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%d %s", i+1, v.Name))
+		if len(parts) >= maxItems {
+			break
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
 // fileList draws the sidebar.
 func (m *model) fileList(w, h int) []string {
 	if w == 0 {
@@ -803,44 +1022,78 @@ func (m *model) fileList(w, h int) []string {
 	if len(m.rows) == 0 {
 		if m.mode == modeChanges {
 			if rs := m.states[m.repo]; rs != nil && rs.loaded {
-				return append(out,
-					fit(sGreen.Render(" ✓ working tree clean"), w),
-					fit(sDim.Render("   2 Files · 3 Log"), w),
-				)
+				out = append(out, fit("  "+sGreen.Render("✓ working tree clean"), w))
+				if hints := m.altViewHints(2); hints != "" {
+					out = append(out, fit("    "+sDim.Render(hints), w))
+				}
+				return out
 			}
 		}
-		return append(out, fit(sDim.Render(" loading…"), w))
+		return append(out, fit("  "+sDim.Render("loading…"), w))
 	}
+	sideFocused := !m.focusDiff
+	hdrStyle := sideHeaderStyle(sideFocused)
+	hasFilter := m.logSidebarHasFilter()
+	hasBar := len(m.rows) > m.changesSidebarHeight() && w > 12
+	cw := w
+	if hasBar {
+		cw = w - 2
+	}
+	visIdx := 0
+	visH := m.changesSidebarHeight()
 	for i := m.coff; i < len(m.rows) && len(out) < h; i++ {
 		r := m.rows[i]
+		if r.spacer {
+			rowStr := fit("", cw)
+			if hasBar {
+				rowStr += " " + scrollThumbCell(visIdx, visH, m.coff, len(m.rows))
+			}
+			out = append(out, rowStr)
+			visIdx++
+			continue
+		}
 		if r.header {
 			if r.sec < 0 {
-				label := " " + filepath.Base(r.repo)
+				label := "  " + filepath.Base(r.repo)
 				if rs := m.states[r.repo]; rs != nil && rs.loaded {
 					label += "  " + sCyan.Render(rs.st.Branch)
 				}
-				out = append(out, fit(sTitle.Render(label), w))
+				rowStr := fit(paneTitleStyle(sideFocused).Render(label), cw)
+				if hasBar {
+					rowStr += " " + scrollThumbCell(visIdx, visH, m.coff, len(m.rows))
+				}
+				out = append(out, rowStr)
+				visIdx++
 				continue
 			}
-			label := fmt.Sprintf(" %s  %d", secNames[r.sec], r.count)
+			label := fmt.Sprintf("  %s", secNames[r.sec])
+			count := fmt.Sprintf("  %d", r.count)
 			if r.sec == secHistory {
-				label = " " + secNames[r.sec]
-				if g := m.gits[r.repo]; g != nil && g.path != "" {
-					label += "  " + filepath.Base(g.path)
+				if g := m.gits[r.repo]; g != nil {
+					if g.path != "" {
+						label += "  " + filepath.Base(g.path)
+					}
+					if strings.TrimSpace(m.logFilter.Value()) == "" && len(g.commits) >= g.n {
+						count = fmt.Sprintf("  %d+", r.count)
+					}
 				}
 			}
-			out = append(out, fit(sSection.Render(label), w))
+			rowStr := fit(hdrStyle.Render(label)+sDim.Render(count), cw)
+			if hasBar {
+				rowStr += " " + scrollThumbCell(visIdx, visH, m.coff, len(m.rows))
+			}
+			out = append(out, rowStr)
+			visIdx++
+			if hasFilter && i == 0 && len(out) < h {
+				out = append(out, fit("  "+m.logFilter.View(), w))
+				if len(out) < h {
+					out = append(out, fit("  "+sDivider.Render(strings.Repeat("─", max(0, w-3))), w))
+				}
+			}
 			continue
 		}
 		sel := i == m.ccur
-		cursor := seg{"  ", plain}
-		if sel {
-			if m.focusDiff {
-				cursor = seg{"▌ ", sDim}
-			} else {
-				cursor = seg{"▌ ", sAccent}
-			}
-		}
+		cursor := rowCursor(sel, sideFocused)
 		var segs []seg
 		switch {
 		case r.isFile():
@@ -850,14 +1103,14 @@ func (m *model) fileList(w, h int) []string {
 				dir = ""
 			}
 			segs = []seg{cursor, {string(code) + " ", statusStyle(code)}, {name, plain}}
-			if room := w - 4 - lipgloss.Width(name) - 1; dir != "" && room > 3 {
+			if room := cw - 4 - lipgloss.Width(name) - 1; dir != "" && room > 3 {
 				segs = append(segs, seg{" " + tail(dir, room), sDimmer})
 			}
 		case r.sec == secStash:
 			when := shortWhen(r.stash.When)
-			segs = []seg{cursor, {"≡ ", sAccent}, {fit(r.stash.Message, max(4, w-6-len(when))), plain}, {" " + when, sDim}}
+			segs = []seg{cursor, {"≡ ", sAccent}, {fit(r.stash.Message, max(4, cw-6-lipgloss.Width(when))), plain}, {" " + when, sDim}}
 		case r.base:
-			segs = []seg{cursor, {"⎇ ", sCyan}, {"compare with base", sDim}}
+			segs = []seg{cursor, {"⎇ ", sCyan}, {"compare with base", plain}}
 		case r.more:
 			segs = []seg{cursor, {"… load more", sDim}}
 		default:
@@ -866,23 +1119,39 @@ func (m *model) fileList(w, h int) []string {
 			if r.ahead {
 				mark = " ↑"
 			}
-			room := max(4, w-2-8-lipgloss.Width(when)-1-2)
-			segs = []seg{cursor, {fit(r.commit.Hash, 8), sOrange}, {fit(r.commit.Subject, room) + " ", plain}, {when, sDim}, {mark, sGreen}}
+			hash := r.commit.Hash
+			if len(hash) > 7 {
+				hash = hash[:7]
+			}
+			room := max(4, cw-2-8-lipgloss.Width(when)-1-2)
+			segs = []seg{cursor, {fit(hash, 7) + " ", sOrange}, {fit(r.commit.Subject, room) + " ", plain}, {when, sDim}, {mark, sGreen}}
 		}
-		out = append(out, line(w, sel && !m.focusDiff, segs...))
+		rowStr := styledLine(cw, rowHL(sel, sideFocused), segs...)
+		if hasBar {
+			rowStr += " " + scrollThumbCell(visIdx, visH, m.coff, len(m.rows))
+		}
+		out = append(out, rowStr)
+		visIdx++
+	}
+	if hasFilter && len(m.rows) == 1 && len(out) < h {
+		out = append(out, fit("  "+sDim.Render("no matching commits"), w))
 	}
 	return out
 }
 
-// diffPane draws the diff header and rows (or rich preview when toggled via p).
+// diffPane draws the left/right-split diff header and rows (or rich preview when toggled via p).
 func (m *model) diffPane(w, h int) []string {
 	r, ok := m.currentRow()
 	if !ok {
 		if m.mode == modeChanges {
 			if rs := m.states[m.repo]; rs != nil && rs.loaded {
+				hint := "Use ^v to switch views."
+				if alt := m.altViewHints(3); alt != "" {
+					hint = "Switch view: " + alt + " · or ^v"
+				}
 				return []string{
 					fit(" "+sGreen.Render("Working tree clean"), w),
-					fit(" "+sDim.Render("Press 2 for Files, 3 for Log, 4 for Search, or ^v to switch views."), w),
+					fit(" "+sDim.Render(hint), w),
 				}
 			}
 		}
@@ -891,58 +1160,92 @@ func (m *model) diffPane(w, h int) []string {
 	if m.changesPreview && r.isFile() {
 		return m.renderPreviewPane(w, h, m.focusDiff, true)
 	}
-	title := sTitle
-	if !m.focusDiff {
-		title = lipgloss.NewStyle().Foreground(cDim).Bold(true)
-	}
-	var hdr string
+	title := paneTitleStyle(m.focusDiff)
+	var left string
+	var rightParts []string
 	switch {
 	case r.isFile():
-		hdr = " " + title.Render(r.file.Path)
+		left = " " + title.Render(r.file.Path)
 		if r.file.Orig != "" && r.sec == secStaged {
-			hdr = " " + sDim.Render(r.file.Orig+" → ") + title.Render(r.file.Path)
+			left = " " + sDim.Render(r.file.Orig+" → ") + title.Render(r.file.Path)
+		}
+		stLabel := map[section]string{secStaged: "staged", secChanges: "unstaged", secConflict: "conflict"}[r.sec]
+		stStyle := sYellow
+		switch {
+		case r.file.Untrack:
+			stLabel, stStyle = "untracked", sDim
+		case r.sec == secStaged:
+			stStyle = sGreen
+		case r.sec == secConflict:
+			stStyle = sRed
+		}
+		left += "  " + stStyle.Render(stLabel)
+		if m.focusDiff {
+			if _, n := m.cursorText(); n > 0 {
+				rightParts = append(rightParts, sDim.Render(fmt.Sprintf("Ln %d", n)))
+			}
 		}
 		switch {
 		case m.dv != nil && m.dd != nil && m.dv.Mode() == diffview.File:
 			if _, removed := m.dd.Whole(); removed {
-				hdr += "  " + sRed.Render(fmt.Sprintf("deleted file · %d lines", m.dd.Removed))
+				rightParts = append(rightParts, sRed.Render(fmt.Sprintf("deleted file · %d lines", m.dd.Removed)))
 			} else {
-				hdr += "  " + sGreen.Render(fmt.Sprintf("new file · %d lines", m.dd.Added))
+				rightParts = append(rightParts, sGreen.Render(fmt.Sprintf("new file · %d lines", m.dd.Added)))
 			}
 		case m.dd != nil && m.dv != nil:
-			hdr += "  " + sGreen.Render(fmt.Sprintf("+%d", m.dd.Added)) + " " + sRed.Render(fmt.Sprintf("−%d", m.dd.Removed))
+			stat := sGreen.Render(fmt.Sprintf("+%d", m.dd.Added)) + " " + sRed.Render(fmt.Sprintf("−%d", m.dd.Removed))
 			if n := len(m.dv.Hunks()); n > 0 {
-				hdr += sDim.Render(fmt.Sprintf("  hunk %d/%d", m.dv.HunkAt(m.dcur)+1, n))
+				stat += sDim.Render(fmt.Sprintf(" · hunk %d/%d", m.dv.HunkAt(m.dcur)+1, n))
 			}
+			rightParts = append(rightParts, stat)
 		}
 	case r.sec == secStash:
-		hdr = " " + title.Render(fmt.Sprintf("stash@{%d}", r.stash.Index))
+		left = " " + title.Render(fmt.Sprintf("stash@{%d}", r.stash.Index))
+		if r.stash.Message != "" {
+			left += "  " + sDim.Render(r.stash.Message)
+		}
+		if r.stash.When != "" {
+			rightParts = append(rightParts, sDim.Render(shortWhen(r.stash.When)))
+		}
 	case r.base:
-		hdr = " " + title.Render("branch vs base")
+		left = " " + title.Render("Branch vs base")
 	case r.more:
-		hdr = " " + sDim.Render("loading older commits…")
+		left = " " + sDim.Render("loading older commits…")
 	default:
-		hdr = " " + title.Render(r.commit.Hash) + " " + sDim.Render(r.commit.Subject)
+		left = " " + sOrange.Render(r.commit.Hash) + "  " + title.Render(r.commit.Subject)
+		if r.ahead {
+			left += "  " + sGreen.Render("↑ unpushed")
+		}
 	}
 	if m.dfiles != nil && !r.isFile() {
 		add, del := 0, 0
 		for _, f := range m.dfiles {
 			add, del = add+f.Diff.Added, del+f.Diff.Removed
 		}
-		hdr += "  " + sDim.Render(fmt.Sprintf("%d files ", len(m.dfiles))) + sGreen.Render(fmt.Sprintf("+%d", add)) + " " + sRed.Render(fmt.Sprintf("−%d", del))
+		rightParts = append(rightParts, sDim.Render(fmt.Sprintf("%d file%s  ", len(m.dfiles), plural(len(m.dfiles))))+sGreen.Render(fmt.Sprintf("+%d", add))+" "+sRed.Render(fmt.Sprintf("−%d", del)))
 	}
 	if lo, hi, ok := m.diffSelRange(); ok {
-		hdr += "  " + sYellow.Render(fmt.Sprintf("[VISUAL %d lines]", hi-lo+1))
+		left += "  " + sYellow.Render(fmt.Sprintf("[VISUAL %dL]", hi-lo+1))
 	}
 	if m.dsearch != "" {
-		hdr += "  " + sYellow.Render(fmt.Sprintf("/%s (%d)", m.dsearch, len(m.dhits)))
+		left += "  " + sYellow.Render(fmt.Sprintf("/%s (%d)", m.dsearch, len(m.dhits)))
 	}
 	if m.dx > 0 {
-		hdr += sDimmer.Render(fmt.Sprintf("  →%d", m.dx))
+		left += sDimmer.Render(fmt.Sprintf("  →%d", m.dx))
 	}
-	out := []string{fit(hdr, w)}
-	for i := 0; i < h-1; i++ {
+	right := strings.Join(rightParts, sDimmer.Render(" · "))
+	out := []string{joinEnds(left, right, w)}
+
+	viewH := max(1, h-1)
+	total := m.diffLen()
+	hasBar := total > viewH && w > 12
+	cw := w
+	if hasBar {
+		cw = w - 2
+	}
+	for i := 0; i < viewH; i++ {
 		j := m.dscroll + i
+		var rowStr string
 		switch {
 		case m.dv != nil:
 			if j >= m.dv.Len() {
@@ -956,79 +1259,20 @@ func (m *model) diffPane(w, h int) []string {
 					m.dv.SelStart, m.dv.SelEnd = lo, hi
 				}
 			}
-			out = append(out, m.dv.Render(j, w, m.dx))
+			rowStr = m.dv.Render(j, cw, m.dx)
 		case j < len(m.diff):
 			if m.focusDiff && j == m.dcur {
-				out = append(out, sAccent.Render("▌")+ansi.Cut(m.diff[j], m.dx+1, m.dx+w)+"\x1b[0m")
-				continue
+				rowStr = sAccent.Render("▌") + ansi.Cut(m.diff[j], m.dx+1, m.dx+cw) + "\x1b[0m"
+			} else {
+				rowStr = ansi.Cut(m.diff[j], m.dx, m.dx+cw) + "\x1b[0m"
 			}
-			out = append(out, ansi.Cut(m.diff[j], m.dx, m.dx+w)+"\x1b[0m")
 		default:
 			return out
 		}
+		if hasBar {
+			rowStr += " " + scrollThumbCell(i, viewH, m.dscroll, total)
+		}
+		out = append(out, rowStr)
 	}
 	return out
-}
-
-// statusLine describes what is under the cursor; action results replace its
-// right side for a moment.
-func (m *model) statusLine() string {
-	var left, right string
-	r, ok := m.currentRow()
-	switch {
-	case !ok:
-	case r.isFile():
-		if m.changesPreview {
-			left = m.previewStatusLeft(m.focusDiff)
-			if k, _, _, _, _ := m.blameKey(); k != "" && k == m.blameFor && m.blameText != "" {
-				right = sDim.Render("last changed by ") + m.blameText
-			}
-			break
-		}
-		path := m.cursorPath()
-		_, n := m.cursorText()
-		left = sAccent.Render(filepath.Base(path))
-		if m.focusDiff && n > 0 {
-			left += sDim.Render(fmt.Sprintf(":%d", n))
-		}
-		if lx := lexers.Match(filepath.Base(path)); lx != nil {
-			left += sDim.Render("  " + lx.Config().Name)
-		}
-		state := map[section]string{secStaged: "staged", secChanges: "unstaged", secConflict: "conflict"}[r.sec]
-		if r.file.Untrack {
-			state = "untracked"
-		}
-		left += sDim.Render(" · " + state)
-		if k, _, _, _, _ := m.blameKey(); k != "" && k == m.blameFor && m.blameText != "" {
-			right = sDim.Render("last changed by ") + m.blameText
-		}
-	case r.sec == secStash:
-		left = sAccent.Render(fmt.Sprintf("stash@{%d}", r.stash.Index)) + "  " + r.stash.Message + sDim.Render(" · "+r.stash.When)
-	case r.base:
-		left = sDim.Render("everything this branch changed since it left its base")
-	case r.more:
-		left = sDim.Render("loading older commits…")
-	default:
-		c := r.commit
-		left = sOrange.Render(c.Hash) + "  " + c.Subject
-		right = sDim.Render(c.Author + " · " + c.When)
-		if m.dfiles != nil {
-			right += sDim.Render(fmt.Sprintf(" · %d files", len(m.dfiles)))
-		}
-		if r.ahead {
-			right += sGreen.Render(" · not pushed")
-		}
-	}
-	if m.flash != "" {
-		right = sYellow.Render(m.flash)
-	}
-	if jl := m.jobLine(); jl != "" {
-		right = jl
-	}
-	left = " " + left
-	gap := m.width - lipgloss.Width(left) - lipgloss.Width(right) - 1
-	if gap < 2 {
-		return fit(left, m.width)
-	}
-	return left + strings.Repeat(" ", gap) + right + " "
 }

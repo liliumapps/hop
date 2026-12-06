@@ -31,11 +31,10 @@ func liliumGlamourStyle() gansi.StyleConfig {
 
 	st.H1 = gansi.StyleBlock{
 		StylePrimitive: gansi.StylePrimitive{
-			Prefix:          " ",
-			Suffix:          " ",
-			Color:           strPtr("#F5F0FF"),
-			BackgroundColor: strPtr("#4321A8"),
-			Bold:            boolPtr(true),
+			Prefix:    "# ",
+			Color:     strPtr("#F5F0FF"),
+			Bold:      boolPtr(true),
+			Underline: boolPtr(true),
 		},
 	}
 	st.H2.Prefix = "## "

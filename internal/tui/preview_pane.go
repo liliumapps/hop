@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 
 	"github.com/liliumapps/hop/internal/config"
 	"github.com/liliumapps/hop/internal/preview"
@@ -317,52 +316,83 @@ func (m *model) checkPreviewReload() tea.Cmd {
 }
 
 func (m *model) renderPreviewPane(w, h int, focused, inChanges bool) []string {
-	title := sTitle
-	if !focused {
-		title = lipgloss.NewStyle().Foreground(cDim).Bold(true)
-	}
+	title := paneTitleStyle(focused)
 	rel := m.pv.relPath
 	if rel == "" {
-		return []string{sDim.Render(" select a file to preview")}
-	}
-	hdr := " " + title.Render(rel)
-	if m.pv.doc != nil {
-		hdr += "  " + sCyan.Render(m.pv.doc.Kind)
-		if m.pv.doc.Meta != "" {
-			hdr += "  " + sDim.Render(m.pv.doc.Meta)
+		if m.mode == modeSearch {
+			if strings.TrimSpace(m.sr.input.Value()) == "" {
+				return []string{fit(" "+sDim.Render("Press / or ^f to search across files"), w)}
+			}
+			if !m.sr.loading {
+				return []string{fit(" "+sDim.Render("No matching lines"), w)}
+			}
 		}
+		return []string{fit(" "+sDim.Render("select a file to preview"), w)}
+	}
+	left := " " + title.Render(rel)
+	if m.pv.doc != nil {
 		if m.pv.doc.CanToggleRaw {
 			if m.pv.raw {
-				hdr += "  " + sOrange.Render("[raw · m rendered]")
+				left += "  " + sOrange.Render("[raw · m rendered]")
 			} else if inChanges {
-				hdr += "  " + sAccent.Render("[preview · p diff]")
+				left += "  " + sAccent.Render("[preview · p diff]")
 			}
 		} else if inChanges {
-			hdr += "  " + sAccent.Render("[preview · p diff]")
+			left += "  " + sAccent.Render("[preview · p diff]")
 		}
 	} else if m.pv.loading {
-		hdr += "  " + sDim.Render("loading…")
+		left += "  " + sDim.Render("loading…")
 	}
 	if m.pv.follow {
-		hdr += "  " + sGreen.Render("[follow]")
+		left += "  " + sGreen.Render("[follow]")
 	}
-	if lo, hi, ok := m.pv.selRange(); ok {
-		hdr += "  " + sYellow.Render(fmt.Sprintf("[VISUAL %d lines]", hi-lo+1))
+	if focused {
+		if lo, hi, ok := m.pv.selRange(); ok {
+			left += "  " + sYellow.Render(fmt.Sprintf("[VISUAL %dL]", hi-lo+1))
+		}
+		if m.pv.doc != nil {
+			if _, ok := m.pv.doc.LinkAt(m.pv.cur); ok {
+				left += "  " + sCyan.Render("enter follow link")
+			}
+		}
 	}
 	if m.pv.search != "" {
 		if len(m.pv.hits) == 0 {
-			hdr += "  " + sRed.Render(fmt.Sprintf("/%s (0)", m.pv.search))
+			left += "  " + sRed.Render(fmt.Sprintf("/%s (0)", m.pv.search))
 		} else if idx := m.pv.hitIndex(); idx > 0 {
-			hdr += "  " + sYellow.Render(fmt.Sprintf("/%s (%d/%d)", m.pv.search, idx, len(m.pv.hits)))
+			left += "  " + sYellow.Render(fmt.Sprintf("/%s (%d/%d)", m.pv.search, idx, len(m.pv.hits)))
 		} else {
-			hdr += "  " + sYellow.Render(fmt.Sprintf("/%s (%d)", m.pv.search, len(m.pv.hits)))
+			left += "  " + sYellow.Render(fmt.Sprintf("/%s (%d)", m.pv.search, len(m.pv.hits)))
 		}
 	}
 	if m.pv.x > 0 {
-		hdr += sDimmer.Render(fmt.Sprintf("  →%d", m.pv.x))
+		left += sDimmer.Render(fmt.Sprintf("  →%d", m.pv.x))
 	}
 
-	out := []string{fit(hdr, w)}
+	var rightParts []string
+	if m.pv.doc != nil {
+		if focused && m.pv.doc.Len() > 0 {
+			pct := 100
+			if m.pv.doc.Len() > 1 {
+				pct = (m.pv.cur * 100) / (m.pv.doc.Len() - 1)
+			}
+			if ln := m.pv.doc.LineAt(m.pv.cur); m.pv.doc.NumWidth > 0 && ln > 0 {
+				rightParts = append(rightParts, sAccent.Render(fmt.Sprintf("Ln %d", ln))+sDim.Render(fmt.Sprintf(" · %d%%", pct)))
+			} else {
+				rightParts = append(rightParts, sDim.Render(fmt.Sprintf("%d%%", pct)))
+			}
+		}
+		if len(m.pv.doc.Outline) > 0 {
+			rightParts = append(rightParts, sDimmer.Render(fmt.Sprintf("%d sym (O)", len(m.pv.doc.Outline))))
+		}
+		rightParts = append(rightParts, sCyan.Render(m.pv.doc.Kind))
+		if m.pv.doc.Meta != "" {
+			rightParts = append(rightParts, sDim.Render(m.pv.doc.Meta))
+		}
+	}
+	right := strings.Join(rightParts, sDimmer.Render(" · "))
+
+	out := []string{joinEnds(left, right, w)}
 	if m.pv.err != nil {
 		return append(out, fit(" "+sErr.Render(m.pv.err.Error()), w))
 	}
@@ -381,18 +411,29 @@ func (m *model) renderPreviewPane(w, h int, focused, inChanges bool) []string {
 	}
 	if focused {
 		st.Cursor = m.pv.cur
-	}
-	if lo, hi, ok := m.pv.selRange(); ok {
-		st.SelStart, st.SelEnd = lo, hi
+		if lo, hi, ok := m.pv.selRange(); ok {
+			st.SelStart, st.SelEnd = lo, hi
+		}
 	}
 
-	for i := 0; i < h-1; i++ {
+	viewH := max(1, h-1)
+	total := m.pv.doc.Len()
+	hasBar := total > viewH && w > 12
+	cw := w
+	if hasBar {
+		cw = w - 2
+	}
+	for i := 0; i < viewH; i++ {
 		row := m.pv.scroll + i
-		if row >= m.pv.doc.Len() {
+		if row >= total {
 			break
 		}
 		st.SearchHit = m.pv.hitSet[row]
-		out = append(out, m.pv.doc.RenderRow(row, w, m.pv.x, st))
+		lineStr := m.pv.doc.RenderRow(row, cw, m.pv.x, st)
+		if hasBar {
+			lineStr += " " + scrollThumbCell(i, viewH, m.pv.scroll, total)
+		}
+		out = append(out, lineStr)
 	}
 	return out
 }
@@ -517,8 +558,12 @@ func (m *model) openOutlinePicker() {
 		return
 	}
 	var cs []command
-	for _, it := range m.pv.doc.Outline {
+	curIdx := 0
+	for i, it := range m.pv.doc.Outline {
 		it := it
+		if it.Row <= m.pv.cur {
+			curIdx = i
+		}
 		indent := strings.Repeat("  ", min(it.Depth, 4))
 		cat := "Outline"
 		if it.LineNo > 0 {
@@ -543,7 +588,7 @@ func (m *model) openOutlinePicker() {
 			},
 		})
 	}
-	m.openPicker("Outline · "+filepath.Base(m.pv.relPath), cs)
+	m.openPickerAt("Outline · "+filepath.Base(m.pv.relPath), cs, curIdx)
 }
 
 func (m *model) followPreviewLink() tea.Cmd {
@@ -580,32 +625,4 @@ func (m *model) followPreviewLink() tea.Cmd {
 	}
 	m.flash = "link not found: " + lk.Target
 	return nil
-}
-
-// previewStatusLeft builds the left side of the status line for a preview pane.
-func (m *model) previewStatusLeft(focused bool) string {
-	if m.pv.relPath == "" {
-		return ""
-	}
-	left := sAccent.Render(filepath.Base(m.pv.relPath))
-	if m.pv.doc != nil {
-		if ln := m.pv.doc.LineAt(m.pv.cur); focused && m.pv.doc.NumWidth > 0 && ln > 0 {
-			left += sDim.Render(fmt.Sprintf(":%d", ln))
-		}
-		left += sDim.Render("  " + m.pv.doc.Kind)
-		if m.pv.doc.Len() > 0 {
-			pct := 100
-			if m.pv.doc.Len() > 1 {
-				pct = (m.pv.cur * 100) / (m.pv.doc.Len() - 1)
-			}
-			left += sDimmer.Render(fmt.Sprintf(" · %d%%", pct))
-		}
-		if len(m.pv.doc.Outline) > 0 {
-			left += sDimmer.Render(fmt.Sprintf(" · %d symbols (O)", len(m.pv.doc.Outline)))
-		}
-		if _, ok := m.pv.doc.LinkAt(m.pv.cur); focused && ok {
-			left += sCyan.Render(" · enter follow link")
-		}
-	}
-	return left
 }
