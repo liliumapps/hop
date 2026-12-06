@@ -34,6 +34,7 @@ type finder struct {
 	input    textinput.Model
 	entries  []filetree.Entry
 	fileHits []filetree.Entry
+	mruSet   map[string]bool
 	grepHits []git.GrepMatch
 	loading  bool
 	grepSeq  int
@@ -78,15 +79,25 @@ func (m *model) finderTarget() (dir string, isGit bool) {
 	}
 }
 
+func (m *model) filterFinderFiles(query string) {
+	if strings.TrimSpace(query) == "" {
+		m.find.fileHits, m.find.mruSet = m.recentFilesFor(m.find.root, m.find.entries, 200)
+		return
+	}
+	m.find.mruSet = nil
+	m.find.fileHits = filetree.Filter(m.find.entries, query, 200)
+}
+
 func (m *model) openQuickOpen() tea.Cmd {
 	root, isGit := m.finderTarget()
 	if root == "" {
 		return nil
 	}
+	m.saveProjectState()
 	ti := textinput.New()
 	ti.Prompt = "› "
 	ti.PromptStyle = sAccent
-	ti.Placeholder = "type filename or path"
+	ti.Placeholder = "recent files · type to search"
 	ti.Focus()
 
 	f := finder{
@@ -97,8 +108,8 @@ func (m *model) openQuickOpen() tea.Cmd {
 	}
 	if root == m.fs.root && len(m.fs.entries) > 0 {
 		f.entries = m.fs.entries
-		f.fileHits = filetree.Filter(f.entries, "", 200)
 		m.find = f
+		m.filterFinderFiles("")
 		return nil
 	}
 	f.loading = true
@@ -135,7 +146,7 @@ func (m *model) applyFinderMsg(msg tea.Msg) (tea.Cmd, bool) {
 		if m.find.mode == finderFiles && m.find.root == msg.root {
 			m.find.loading = false
 			m.find.entries = msg.entries
-			m.find.fileHits = filetree.Filter(msg.entries, m.find.input.Value(), 200)
+			m.filterFinderFiles(m.find.input.Value())
 			m.find.cur = 0
 		}
 		return nil, true
@@ -204,7 +215,7 @@ func (m *model) updateFinder(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if after != before {
 		m.find.cur = 0
 		if m.find.mode == finderFiles {
-			m.find.fileHits = filetree.Filter(m.find.entries, after, 200)
+			m.filterFinderFiles(after)
 		} else {
 			m.find.grepSeq++
 			seq, root := m.find.grepSeq, m.find.root
@@ -265,7 +276,9 @@ func (m *model) finderBox(w, maxH int) []string {
 	inner := w - 2
 	side := border.Render("│")
 	title := " Quick Open · " + filepath.Base(m.find.root) + " "
-	if m.find.mode == finderGrep {
+	if m.find.mode == finderFiles && strings.TrimSpace(m.find.input.Value()) == "" {
+		title = " Recent Files · " + filepath.Base(m.find.root) + " "
+	} else if m.find.mode == finderGrep {
 		title = " Search in " + filepath.Base(m.find.root) + " "
 	}
 	out := []string{
@@ -297,6 +310,8 @@ func (m *model) finderBox(w, maxH int) []string {
 			segs := []seg{cursor}
 			if code, ok := status[e.Path]; ok {
 				segs = append(segs, seg{string(code) + " ", statusStyle(code)})
+			} else if m.find.mruSet[e.Path] {
+				segs = append(segs, seg{"★ ", sAccent})
 			} else {
 				segs = append(segs, seg{"  ", plain})
 			}

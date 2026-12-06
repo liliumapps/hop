@@ -102,6 +102,8 @@ func (m *model) openChanges(repo string) tea.Cmd {
 	if repo == "" {
 		return nil
 	}
+	m.saveProjectState()
+	switching := repo != m.repo || m.mode != modeChanges
 	m.mode = modeChanges
 	if repo != m.repo {
 		m.ccur, m.coff, m.dscroll, m.dcur = 0, 0, 0, 0
@@ -112,10 +114,31 @@ func (m *model) openChanges(repo string) tea.Cmd {
 		m.rows = nil
 		m.selKey = ""
 	}
+	if switching {
+		if p := m.st.Project(repo); p != nil {
+			m.changesPreview = p.ChangesPreview
+			if m.selKey == "" && p.ChangesSel != "" {
+				m.selKey = p.ChangesSel
+			}
+		}
+		if m.hideSide {
+			m.focusDiff = true
+		}
+	}
 	m.repo = repo
 	m.repos = []string{repo}
 	m.buildRows()
-	return tea.Batch(m.requestStatus(repo, true), m.requestGitInfo(repo), m.requestDiff())
+	cmds := []tea.Cmd{m.requestStatus(repo, true), m.requestGitInfo(repo)}
+	if m.changesPreview {
+		if r, ok := m.currentRow(); ok && r.isFile() {
+			cmds = append(cmds, m.requestPreview(filepath.Join(r.repo, filepath.FromSlash(r.file.Path)), r.file.Path, false))
+		} else {
+			cmds = append(cmds, m.requestDiff())
+		}
+	} else {
+		cmds = append(cmds, m.requestDiff())
+	}
+	return tea.Batch(cmds...)
 }
 
 // rowKey identifies a row across rebuilds so the selection survives refreshes.
@@ -327,6 +350,9 @@ func (m *model) requestDiff() tea.Cmd {
 			m.diff, m.diffKey, m.dv, m.dd, m.dfiles = nil, "", nil, nil, nil
 		}
 		return nil
+	}
+	if m.changesPreview && r.isFile() {
+		return m.requestPreview(filepath.Join(r.repo, filepath.FromSlash(r.file.Path)), r.file.Path, false)
 	}
 	width := m.diffWidth()
 	key := rowKey(r) + fmt.Sprintf("\x00%v", m.fullCtx)

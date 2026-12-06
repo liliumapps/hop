@@ -760,13 +760,14 @@ func TestPinsCloneRestoreHelp(t *testing.T) {
 			m2.cur = i
 		}
 	}
-	last := m2.LastState()
-	if len(last.Scopes) != 1 || last.Scopes[0] != ws || last.Selected != dest {
-		t.Fatalf("last = %+v", last)
+	st := m2.CaptureState(ws, true)
+	savedStart := st.Start(ws)
+	if savedStart == nil || len(savedStart.Scopes) != 1 || savedStart.Scopes[0] != ws || savedStart.Selected != dest {
+		t.Fatalf("saved start = %+v", savedStart)
 	}
-	m3 := newModel(Env{Index: m.ix, Usage: place.Usage{}, Cwd: ws, Last: &last})
+	m3 := newModel(Env{Index: m.ix, Usage: place.Usage{}, Cwd: ws, State: st, StartKey: ws})
 	m3.Update(tea.WindowSizeMsg{Width: 140, Height: 20})
-	drive(m3, m3.restore(&last))
+	drive(m3, m3.restoreStart(st.Start(ws)))
 	if s, ok := m3.scope(); !ok || s.Path != ws {
 		t.Errorf("scope not restored")
 	}

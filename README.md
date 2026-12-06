@@ -57,8 +57,9 @@ Agentic workflow ergonomics:
 
 - **Live auto-reload** — files edited on disk by an agent refresh automatically while keeping your scroll position (or pinning to bottom in `F` follow mode).
 - **Visual selection & AI copy** — `V` selects a line range; `y` copies text, `Y` copies `path:line` / `path:start-end`, and `C` copies a fenced Markdown code block with file path & line range ready to paste back into an AI prompt.
-- **Sidebar modes** — `/` fuzzy-filters files, `t` cycles **Tree → Recent (dirty + newest first) → Docs**, `d` filters to docs & Markdown only.
-- **Quick Open & Grep** — `^p` fuzzy-opens any file in the repo; `^f` runs ripgrep / `git grep` across files and jumps directly to the matching line.
+- **Sidebar modes** — `/` fuzzy-filters files (showing recent files while the query is empty), `t` cycles **Tree → Recent (MRU + dirty + newest) → Docs**, `d` filters to docs & Markdown only.
+- **Quick Open & Grep** — `^p` shows recent files immediately and fuzzy-opens any file in the repo as you type; `^f` runs ripgrep / `git grep` across files and jumps directly to the matching line.
+- **Persisted state** — global viewing preferences (diff layout `v`, whole-file context `c`, soft wrap `w`, sidebar toggle `b`) and per-project state (active tab, expanded folders, last file & scroll/raw position, MRU files, `.` ignored toggle, `p` preview toggle) persist across restarts in `~/.local/state/hop/state.json`. Reset anytime via `^k` → "Reset saved view state".
 
 ## Changes & git review (`1`)
 

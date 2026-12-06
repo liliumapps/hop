@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/liliumapps/hop/internal/place"
+	"github.com/liliumapps/hop/internal/state"
 )
 
 func richRepo(t *testing.T) string {
@@ -230,5 +231,115 @@ func TestQuickOpenGrepAndLiveReload(t *testing.T) {
 	drive(m, cmd)
 	if m.pv.relPath != "src/app.go" || m.pv.doc == nil || m.pv.doc.LineAt(m.pv.cur) != 4 {
 		t.Fatalf("grep jump failed: rel=%q line=%d", m.pv.relPath, m.pv.doc.LineAt(m.pv.cur))
+	}
+}
+
+func TestPersistGlobalAndProjectStateAcrossRestarts(t *testing.T) {
+	repoA := richRepo(t)
+	repoB := richRepo(t)
+	os.WriteFile(filepath.Join(repoB, "README.md"), []byte("# Changed in B\n"), 0o644)
+
+	stateFile := filepath.Join(t.TempDir(), "state.json")
+	ix := place.NewIndex([]place.Place{
+		{Path: repoA, Name: "repoA", Kind: place.Repo},
+		{Path: repoB, Name: "repoB", Kind: place.Repo},
+	}, 1, nil)
+
+	// Session 1: configure global prefs + repoA (Files) + repoB (Changes with preview).
+	st1 := state.New()
+	m1 := newModel(Env{Index: ix, Usage: place.Usage{}, State: st1})
+	_, cmd := m1.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+	drive(m1, cmd)
+
+	// Open repoA in Files, toggle soft wrap (global) and showIgnored (project A only),
+	// select src/app.go and scroll to row 3.
+	drive(m1, m1.openFiles(repoA, true, "src/app.go", 0, true))
+	m1.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m1.Update(tea.KeyMsg{Type: tea.KeyDown})
+	_, cmd = m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("w")})
+	drive(m1, cmd)
+	_, cmd = m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(".")})
+	drive(m1, cmd)
+	// Also view data/scores.csv, then revisit src/app.go: its in-session row (2) restores!
+	drive(m1, m1.selectFileInTree("data/scores.csv", 0, true))
+	drive(m1, m1.selectFileInTree("src/app.go", 0, true))
+	if m1.pv.cur != 2 {
+		t.Fatalf("in-session file position not restored: cur=%d, want 2", m1.pv.cur)
+	}
+	m1.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m1.Update(tea.KeyMsg{Type: tea.KeyDown}) // now at row 4
+
+	// Switch to repoB in Changes: set split layout + full context (global), toggle p preview (project B).
+	drive(m1, m1.openChanges(repoB))
+	m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("v")}) // auto -> inline
+	m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("v")}) // inline -> split
+	_, cmd = m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
+	drive(m1, cmd)
+	_, cmd = m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
+	drive(m1, cmd)
+
+	// Save state.json like hop does on exit.
+	if err := m1.CaptureState("", false).Save(stateFile); err != nil {
+		t.Fatalf("Save state: %v", err)
+	}
+
+	// Session 2: reload from disk into a fresh model (simulating restart).
+	st2, err := state.Load(stateFile)
+	if err != nil {
+		t.Fatalf("Load state: %v", err)
+	}
+	m2 := newModel(Env{Index: ix, Usage: place.Usage{}, State: st2, OpenDir: repoA})
+	_, sizeCmd := m2.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+	drive(m2, tea.Batch(sizeCmd, m2.Init()))
+
+	// Global preferences restored.
+	if m2.layout != layoutSplit || !m2.fullCtx || !m2.pv.wrap {
+		t.Errorf("global state not restored: layout=%v fullCtx=%v wrap=%v", m2.layout, m2.fullCtx, m2.pv.wrap)
+	}
+	// Project A state restored: Files mode, showIgnored, src/app.go selected at row 4.
+	if m2.mode != modeFiles || !m2.fs.showIgnored || m2.pv.relPath != "src/app.go" || m2.pv.cur != 4 {
+		t.Errorf("project A not restored: mode=%v ignored=%v rel=%q cur=%d", m2.mode, m2.fs.showIgnored, m2.pv.relPath, m2.pv.cur)
+	}
+
+	// Empty Quick Open (^p) shows Recent Files with MRU order (src/app.go then data/scores.csv).
+	_, cmd = m2.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+	drive(m2, cmd)
+	if m2.find.mode != finderFiles || len(m2.find.fileHits) < 2 ||
+		m2.find.fileHits[0].Path != "src/app.go" || m2.find.fileHits[1].Path != "data/scores.csv" {
+		t.Errorf("empty ^p should show recent MRU files first, got %+v", m2.find.fileHits)
+	}
+	if !strings.Contains(ansi.Strip(m2.View()), "Recent Files") {
+		t.Errorf("empty ^p should show Recent Files title:\n%s", ansi.Strip(m2.View()))
+	}
+	m2.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	// Empty inline sidebar filter (/) also shows Recent files immediately.
+	m2.fs.focusPreview = false
+	_, cmd = m2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	drive(m2, cmd)
+	if !m2.fs.filtering || len(m2.fs.flat) < 2 || m2.fs.flat[0].Path != "src/app.go" {
+		t.Errorf("empty / sidebar filter should show recent files, got %+v", m2.fs.flat)
+	}
+	if !strings.Contains(ansi.Strip(m2.View()), "RECENT") {
+		t.Errorf("empty / sidebar header should say RECENT:\n%s", ansi.Strip(m2.View()))
+	}
+	m2.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	// Opening repoB in Session 2 restores repoB's Changes mode + preview toggle without leaking repoA's showIgnored.
+	m3 := newModel(Env{Index: ix, Usage: place.Usage{}, State: st2, OpenDir: repoB})
+	_, sizeCmd = m3.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+	drive(m3, tea.Batch(sizeCmd, m3.Init()))
+	if m3.mode != modeChanges || !m3.changesPreview {
+		t.Errorf("project B not restored: mode=%v changesPreview=%v", m3.mode, m3.changesPreview)
+	}
+	drive(m3, m3.openFiles(repoB, true, "", 0, false))
+	if m3.fs.showIgnored {
+		t.Error("project A's showIgnored must not leak into project B")
+	}
+
+	// Reset project state only clears project B, leaving global layout intact.
+	drive(m3, m3.resetProjectState())
+	if st2.Project(repoB) != nil || st2.Project(repoA) == nil || m3.layout != layoutSplit {
+		t.Errorf("resetProjectState scope wrong: B=%v A=%v layout=%v", st2.Project(repoB), st2.Project(repoA), m3.layout)
 	}
 }

@@ -147,7 +147,13 @@ func (m *model) footer() string {
 		}
 		keys = [][2]string{{":", "commands"}, {"2", "files"}, {"p", pvLabel}, {"space", "stage"}, {"tab", focus}, {"/", "search"}, {"^p", "open"}, {"e", "edit"}, {"←", "back"}}
 		if m.focusDiff {
-			keys = [][2]string{{":", "commands"}, {"p", pvLabel}, {"V", "select"}, {"Y", "ref"}, {"C", "snippet"}, {"/", "search"}, {"tab", "sidebar"}, {"e", "edit"}, {"esc", "back"}}
+			keys = [][2]string{{":", "commands"}, {"p", pvLabel}, {"V", "select"}, {"Y", "ref"}, {"C", "snippet"}, {"/", "search"}}
+			if m.hideSide {
+				keys = append(keys, [2]string{"b", "sidebar"})
+			} else {
+				keys = append(keys, [2]string{"tab", "sidebar"})
+			}
+			keys = append(keys, [2]string{"e", "edit"}, [2]string{"esc", "back"})
 		}
 	case modeFiles:
 		if m.fs.filtering {
@@ -164,7 +170,10 @@ func (m *model) footer() string {
 			if m.pv.doc != nil && len(m.pv.doc.Outline) > 0 {
 				keys = append(keys, [2]string{"O", "outline"})
 			}
-			keys = append(keys, [2]string{"w", "wrap"}, [2]string{"e", "edit"}, [2]string{"esc", "sidebar"})
+			if m.hideSide {
+				keys = append(keys, [2]string{"b", "sidebar"})
+			}
+			keys = append(keys, [2]string{"w", "wrap"}, [2]string{"e", "edit"}, [2]string{"esc", "back"})
 		} else {
 			if m.fs.isGit {
 				keys = append(keys, [2]string{"1", "changes"})

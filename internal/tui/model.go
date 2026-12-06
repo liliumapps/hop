@@ -21,6 +21,7 @@ import (
 	"github.com/liliumapps/hop/internal/place"
 	"github.com/liliumapps/hop/internal/plugins"
 	"github.com/liliumapps/hop/internal/rank"
+	"github.com/liliumapps/hop/internal/state"
 )
 
 type viewMode uint8
@@ -54,7 +55,9 @@ type Env struct {
 	PinsPath   string                        // where pins are saved
 	SaveIndex  func(*place.Index)            // persists the index after a clone
 	CloneRoot  string                        // fallback folder for clones
-	Last       *place.Last                   // where hop was last time, to reopen there
+	State      *state.Store                  // persisted global, project, and navigation state
+	StartKey   string                        // starting folder key for Places navigation state
+	SaveStart  bool                          // whether to update Starts[StartKey] on exit
 	Commands   []config.Command              // custom palette commands
 	StartJS    func() (*plugins.Host, error) // starts Node for JS commands; nil when there are none
 	Cwd        string                        // working directory (symlinks resolved)
@@ -102,6 +105,7 @@ type (
 
 type model struct {
 	env      Env
+	st       *state.Store
 	ix       *place.Index
 	width    int
 	height   int
@@ -189,19 +193,18 @@ type model struct {
 	blames    map[string]string
 }
 
-// Run starts the TUI and returns the chosen directory ("" when cancelled).
 // Run starts the TUI and returns the chosen directory ("" when cancelled)
-// and where the list was, to reopen there next time.
-func Run(env Env, opts ...tea.ProgramOption) (string, place.Last, error) {
+// and the updated persisted state store to save.
+func Run(env Env, opts ...tea.ProgramOption) (string, *state.Store, error) {
 	m := newModel(env)
 	opts = append([]tea.ProgramOption{tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithReportFocus()}, opts...)
 	final, err := tea.NewProgram(m, opts...).Run()
 	if err != nil {
-		return "", place.Last{}, err
+		return "", nil, err
 	}
 	fm := final.(*model)
 	fm.js.Close()
-	return fm.result, fm.LastState(), nil
+	return fm.result, fm.CaptureState(env.StartKey, env.SaveStart), nil
 }
 
 func newModel(env Env) *model {
@@ -216,8 +219,13 @@ func newModel(env Env) *model {
 	ti.CursorEnd()
 	ti.Focus()
 	links = env.Links
+	st := env.State
+	if st == nil {
+		st = state.New()
+	}
 	m := &model{
 		env:         env,
+		st:          st,
 		ix:          env.Index,
 		states:      map[string]*repoState{},
 		jsRuns:      map[int]*jsRun{},
@@ -233,6 +241,7 @@ func newModel(env Env) *model {
 		dsel:        -1,
 	}
 	m.pins = env.Pins
+	m.applyGlobalState()
 	if env.Scope != nil {
 		m.scopes = []scope{{place: *env.Scope, sel: env.Scope.Path}}
 		m.baseScopes = 1 // started scoped: stay inside this folder
@@ -247,14 +256,19 @@ func (m *model) Init() tea.Cmd {
 		isGit := discover.IsRepo(m.env.OpenDir)
 		switch {
 		case m.env.OpenFile != "" || m.env.OpenMode == "files" || !isGit:
-			startCmd = m.openFiles(m.env.OpenDir, isGit, m.env.OpenFile, 0, m.env.DirectFile)
+			startCmd = m.openFiles(m.env.OpenDir, isGit, m.env.OpenFile, 0, m.env.DirectFile || m.hideSide)
 		case m.env.OpenMode == "changes":
 			startCmd = m.openChanges(m.env.OpenDir)
 		default:
-			startCmd = m.openChanges(m.env.OpenDir)
+			// Smart default (e.g. `hop .` inside a repo): honor saved project mode, else Files.
+			if p := m.st.Project(m.env.OpenDir); p != nil && p.Mode == "changes" {
+				startCmd = m.openChanges(m.env.OpenDir)
+			} else {
+				startCmd = m.openFiles(m.env.OpenDir, true, "", 0, m.hideSide)
+			}
 		}
 	} else {
-		startCmd = m.restore(m.env.Last)
+		startCmd = m.restoreStart(m.st.Start(m.env.StartKey))
 	}
 	cmds := []tea.Cmd{startCmd, m.badgeCmds(), m.previewCmd(), m.refreshLater(), m.startJS()}
 	if m.env.Warn != "" {

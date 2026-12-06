@@ -118,66 +118,6 @@ func (m *model) finishClone(c cloneMsg) (tea.Model, tea.Cmd) {
 	return mm, tea.Batch(end, quit)
 }
 
-// ---- remember where you were ----
-
-// LastState is where the list is now, for reopening next time.
-func (m *model) LastState() place.Last {
-	var l place.Last
-	for _, s := range m.scopes[min(m.baseScopes, len(m.scopes)):] {
-		l.Scopes = append(l.Scopes, s.place.Path)
-	}
-	if p, ok := m.selected(); ok {
-		l.Selected = p.Path
-	}
-	switch m.mode {
-	case modeChanges:
-		if m.repo != "" && len(m.repos) <= 1 {
-			l.Repo = m.repo
-			l.Mode = "changes"
-		}
-	case modeFiles:
-		if m.fs.root != "" && m.fs.isGit {
-			l.Repo = m.fs.root
-			l.Mode = "files"
-			l.File = m.fs.selected
-		}
-	}
-	return l
-}
-
-// restore reopens the folders and selection saved in env.Last.
-func (m *model) restore(l *place.Last) tea.Cmd {
-	if l == nil || m.input.Value() != "" {
-		return nil
-	}
-	for _, path := range l.Scopes {
-		p, ok := m.ix.Get(path)
-		if !ok {
-			break
-		}
-		if sc, ok := m.scope(); ok && !place.Within(path, sc.Path) {
-			break
-		}
-		m.scopes = append(m.scopes, scope{place: p, sel: p.Path})
-	}
-	m.rebuild()
-	for i, p := range m.items {
-		if p.Path == l.Selected {
-			m.cur = i
-		}
-	}
-	m.keepListInView()
-	if l.Repo != "" {
-		if _, err := os.Stat(l.Repo); err == nil && discover.IsRepo(l.Repo) {
-			if l.Mode == "files" {
-				return m.openFiles(l.Repo, true, l.File, 0, false)
-			}
-			return m.openChanges(l.Repo)
-		}
-	}
-	return nil
-}
-
 // ---- ? help ----
 
 type keyHelp struct{ key, what string }

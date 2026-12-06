@@ -25,6 +25,7 @@ func init() {
 			run: func(c *actx) tea.Cmd {
 				c.m.layout = l
 				c.m.relayout()
+				c.m.syncGlobalState()
 				return nil
 			}}
 	}

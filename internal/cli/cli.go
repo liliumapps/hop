@@ -23,6 +23,7 @@ import (
 	"github.com/liliumapps/hop/internal/rank"
 	"github.com/liliumapps/hop/internal/session"
 	"github.com/liliumapps/hop/internal/shell"
+	uistate "github.com/liliumapps/hop/internal/state"
 	"github.com/liliumapps/hop/internal/tui"
 )
 
@@ -157,7 +158,7 @@ type state struct {
 func indexPath() string { return filepath.Join(config.DataDir(), "index.json") }
 func usagePath() string { return filepath.Join(config.DataDir(), "usage.json") }
 func pinsPath() string  { return filepath.Join(config.DataDir(), "pins.json") }
-func lastPath() string  { return filepath.Join(config.StateDir(), "last.json") }
+func statePath() string { return filepath.Join(config.StateDir(), "state.json") }
 
 func load() (*state, error) {
 	cfg, err := config.Load()
@@ -346,7 +347,8 @@ func interactiveSmartDot() error {
 		}
 		return runTUI("", "", openOpts{dir: dir, mode: "files"})
 	}
-	return runTUI("", "", openOpts{dir: dir, mode: "files"})
+	// Inside a repo: honor saved project mode (changes vs files), defaulting to files.
+	return runTUI("", "", openOpts{dir: dir, mode: ""})
 }
 
 // openTarget opens a file or directory directly in Files or Changes view.
@@ -473,7 +475,7 @@ func runTUI(query, scope string, open openOpts) error {
 	if roots := s.cfg.AllRoots(s.ix.LearnedRoots); len(roots) > 0 {
 		env.CloneRoot = roots[0].Path
 	}
-	// Reopen where the list was last time hop started from this place.
+	// Load persisted UI state (global preferences, per-project state, per-start navigation).
 	startKey := scope
 	if startKey == "" {
 		startKey = s.cwd
@@ -481,9 +483,11 @@ func runTUI(query, scope string, open openOpts) error {
 			startKey = env.Current.Path
 		}
 	}
-	lasts, _ := place.LoadLasts(lastPath())
-	if l, ok := lasts[startKey]; ok && query == "" {
-		env.Last = &l
+	st, _ := uistate.Load(statePath())
+	env.State = st
+	if query == "" && open.dir == "" {
+		env.StartKey = startKey
+		env.SaveStart = true
 	}
 
 	var opts []tea.ProgramOption
@@ -495,14 +499,12 @@ func runTUI(query, scope string, open openOpts) error {
 		defer tty.Close()
 		opts = append(opts, tea.WithInput(tty), tea.WithOutput(tty))
 	}
-	dir, last, err := tui.Run(env, opts...)
+	dir, updated, err := tui.Run(env, opts...)
 	if err != nil {
 		return err
 	}
-	if open.dir == "" {
-		last.At = time.Now().Unix()
-		lasts[startKey] = last
-		_ = lasts.Save(lastPath())
+	if updated != nil {
+		_ = updated.Save(statePath())
 	}
 	if dir == "" {
 		return nil

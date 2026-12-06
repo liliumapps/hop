@@ -262,6 +262,7 @@ func (m *model) toggleChangesPreview() tea.Cmd {
 	}
 	m.changesPreview = !m.changesPreview
 	m.dsel = -1
+	m.saveProjectState()
 	if !m.changesPreview {
 		m.flash = "diff view"
 		return m.requestDiff()
@@ -554,6 +555,7 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *model) cycleLayout() {
 	m.layout = (m.layout + 1) % 3
 	m.relayout()
+	m.syncGlobalState()
 	m.flash = "layout: " + layoutNames[m.layout]
 }
 
@@ -584,6 +586,7 @@ func (m *model) editHere() tea.Cmd {
 
 func (m *model) toggleWholeFile() tea.Cmd {
 	m.fullCtx = !m.fullCtx
+	m.syncGlobalState()
 	m.diffKey = ""
 	if m.fullCtx {
 		m.flash = "showing the whole file"
@@ -595,6 +598,7 @@ func (m *model) toggleWholeFile() tea.Cmd {
 
 func (m *model) toggleSidebar() tea.Cmd {
 	m.hideSide = !m.hideSide
+	m.syncGlobalState()
 	if m.hideSide {
 		m.focusDiff = true
 	}

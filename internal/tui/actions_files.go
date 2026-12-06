@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/liliumapps/hop/internal/git"
+	"github.com/liliumapps/hop/internal/state"
 )
 
 // Actions for the Files tab, rich Preview pane, Quick Open, and Repo Grep.
@@ -70,6 +71,9 @@ func init() {
 			},
 			run: func(c *actx) tea.Cmd {
 				c.m.fs.showIgnored = !c.m.fs.showIgnored
+				if c.m.fs.root != "" {
+					c.m.st.EnsureProject(c.m.fs.root).ShowIgnored = state.BoolPtr(c.m.fs.showIgnored)
+				}
 				if c.m.fs.showIgnored {
 					c.m.flash = "showing gitignored & hidden files"
 				} else {
@@ -86,6 +90,7 @@ func init() {
 				c.m.fs.kind = (c.m.fs.kind + 1) % 3
 				c.m.fs.cur, c.m.fs.off = 0, 0
 				c.m.rebuildFilesSidebar()
+				c.m.saveProjectState()
 				c.m.flash = "files: " + fileViewNames[c.m.fs.kind]
 				return c.m.previewSelectedFile()
 			}},
@@ -104,6 +109,7 @@ func init() {
 				}
 				c.m.fs.cur, c.m.fs.off = 0, 0
 				c.m.rebuildFilesSidebar()
+				c.m.saveProjectState()
 				c.m.flash = "files: " + fileViewNames[c.m.fs.kind]
 				return c.m.previewSelectedFile()
 			}},
@@ -116,6 +122,7 @@ func init() {
 			},
 			run: func(c *actx) tea.Cmd {
 				c.m.hideSide = !c.m.hideSide
+				c.m.syncGlobalState()
 				if c.m.hideSide {
 					c.m.fs.focusPreview = true
 				}
@@ -148,6 +155,7 @@ func init() {
 			run: func(c *actx) tea.Cmd {
 				c.m.pv.raw = !c.m.pv.raw
 				c.m.pv.selStart = -1
+				c.m.saveCurrentFilePos()
 				if c.m.pv.raw {
 					c.m.flash = "raw view"
 				} else {
@@ -164,6 +172,7 @@ func init() {
 			},
 			run: func(c *actx) tea.Cmd {
 				c.m.pv.wrap = !c.m.pv.wrap
+				c.m.st.Global.PreviewWrap = state.BoolPtr(c.m.pv.wrap)
 				if c.m.pv.wrap {
 					c.m.pv.x = 0
 					c.m.flash = "soft wrap on"

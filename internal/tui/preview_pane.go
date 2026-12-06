@@ -18,23 +18,26 @@ import (
 // previewPane manages a scrollable, cursor-driven rich file preview.
 // It is shared by the Files tab and the rendered-preview toggle inside Changes.
 type previewPane struct {
-	doc      *preview.Document
-	key      string
-	absPath  string
-	relPath  string
-	loading  bool
-	err      error
-	scroll   int
-	cur      int
-	x        int
-	raw      bool
-	wrap     bool
-	follow   bool
-	selStart int // -1 when visual line selection is off
-	search   string
-	hits     []int
-	hitSet   map[int]bool
-	pendingL int // 1-based line number to jump to once loaded
+	doc           *preview.Document
+	key           string
+	absPath       string
+	relPath       string
+	loading       bool
+	err           error
+	scroll        int
+	cur           int
+	x             int
+	raw           bool
+	wrap          bool
+	follow        bool
+	selStart      int // -1 when visual line selection is off
+	search        string
+	hits          []int
+	hitSet        map[int]bool
+	pendingL      int // 1-based line number to jump to once loaded
+	pendingRow    int // saved display row to restore once loaded
+	pendingScroll int // saved scroll offset to restore once loaded
+	hasPendingPos bool
 }
 
 func newPreviewPane(wrap bool) previewPane {
@@ -210,16 +213,31 @@ func (m *model) requestPreview(absPath, relPath string, keepScroll bool) tea.Cmd
 		m.pv.clear()
 		return nil
 	}
+	sameFile := absPath == m.pv.absPath
+	if !sameFile && !keepScroll {
+		// Save position of the file we're leaving before resetting.
+		m.saveCurrentFilePos()
+		m.pv.resetForFile()
+		// Restore saved cursor/scroll/raw state for the newly selected file
+		// unless an explicit line jump (grep / link / go-to-line) is pending.
+		if root := m.previewProjectRoot(); root != "" {
+			if p := m.st.Project(root); p != nil {
+				if pos := p.Pos(relPath); pos != nil {
+					m.pv.raw = pos.Raw
+					if m.pv.pendingL == 0 {
+						m.pv.pendingRow = pos.Row
+						m.pv.pendingScroll = pos.Scroll
+						m.pv.hasPendingPos = true
+					}
+				}
+			}
+			m.st.EnsureProject(root).TouchRecent(relPath)
+		}
+	}
 	w, h := m.diffWidth(), m.diffRows()
 	key := fmt.Sprintf("%s\x00%d\x00%d\x00%v\x00%v", absPath, w, h, m.pv.raw, m.pv.wrap)
 	if !keepScroll && key == m.pv.key {
 		return nil
-	}
-	sameFile := absPath == m.pv.absPath
-	if !sameFile && !keepScroll {
-		m.pv.resetForFile()
-		// Recompute key after resetting per-file toggles (raw).
-		key = fmt.Sprintf("%s\x00%d\x00%d\x00%v\x00%v", absPath, w, h, m.pv.raw, m.pv.wrap)
 	}
 	m.pv.key = key
 	m.pv.absPath = absPath
@@ -254,17 +272,23 @@ func (m *model) applyPreviewDoc(msg previewDocMsg) {
 	m.pv.err = msg.err
 	m.pv.doc = msg.doc
 	h := m.diffRows()
-	if m.pv.pendingL > 0 && m.pv.doc != nil {
+	switch {
+	case m.pv.pendingL > 0 && m.pv.doc != nil:
 		row := m.pv.doc.RowForLine(m.pv.pendingL)
 		m.pv.pendingL = 0
+		m.pv.hasPendingPos = false
 		m.pv.scrollTo(max(0, row-h/3), h)
 		m.pv.moveCursor(row, h)
-	} else if m.pv.follow && m.pv.doc != nil {
+	case m.pv.hasPendingPos && m.pv.doc != nil:
+		m.pv.hasPendingPos = false
+		m.pv.scrollTo(m.pv.pendingScroll, h)
+		m.pv.moveCursor(m.pv.pendingRow, h)
+	case m.pv.follow && m.pv.doc != nil:
 		m.pv.moveCursor(max(0, m.pv.len()-1), h)
-	} else if msg.keepScroll {
+	case msg.keepScroll:
 		m.pv.scrollTo(m.pv.scroll, h)
 		m.pv.moveCursor(m.pv.cur, h)
-	} else {
+	default:
 		m.pv.scroll, m.pv.cur, m.pv.x = 0, 0, 0
 	}
 	if m.pv.search != "" && m.pv.doc != nil {
