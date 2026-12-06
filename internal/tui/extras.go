@@ -126,8 +126,9 @@ func (m *model) helpKeys() (string, []keyHelp) {
 	switch m.mode {
 	case modeFiles:
 		common := []keyHelp{
-			{":  ^k", "command palette"}, {"^p", "quick open file"}, {"^f", "grep across files"},
-			{"1", "switch to Changes (git)"}, {"tab", "focus: tree ↔ preview"}, {"b", "hide / show sidebar"},
+			{":  ^k", "command palette"}, {"1–9", "switch top-bar tab"}, {"^v", "switch view (incl. on-demand)"},
+			{"0", "back to Places"}, {"^p", "quick open / recent files"}, {"^f", "grep across files"},
+			{"tab", "focus: tree ↔ preview"}, {"b", "hide / show sidebar"},
 			{"e", "edit file at line"}, {"o", "open folder"}, {"g", "git tool"}, {"r", "refresh"},
 			{"esc", "step back"}, {"q  ^c", "quit"},
 		}
@@ -143,15 +144,23 @@ func (m *model) helpKeys() (string, []keyHelp) {
 		}
 		return "Keys: files", append([]keyHelp{
 			{"↑↓  j k", "select file or folder"}, {"enter  →", "expand folder / focus preview"},
-			{"←  h", "collapse folder / back"}, {"/", "fuzzy filter sidebar"},
+			{"←  h", "collapse folder / back"}, {"/", "fuzzy filter (enter focuses in tree)"},
 			{"t", "cycle Tree / Recent / Docs"}, {"d", "docs & Markdown only"},
 			{".", "toggle gitignored & junk files"},
 		}, common...)
-	case modeChanges:
+	case modeSearch:
+		return "Keys: search", []keyHelp{
+			{"/  i", "edit grep query"}, {"R", "toggle regex / literal"},
+			{"↑↓  j k", "select match (live preview)"}, {"enter  →  tab", "focus preview pane"},
+			{"V  y  Y  C", "select & copy / path:line / AI snippet"}, {"e", "edit file at match line"},
+			{"1–9  ^v", "switch top-bar / on-demand view"}, {"^p", "quick open file"},
+			{"b", "hide / show sidebar"}, {"0  esc", "back to Places"},
+		}
+	case modeChanges, modeLog:
 		common := []keyHelp{
-			{":  ^k", "command palette"}, {"2", "switch to Files"}, {"^p", "quick open file"},
-			{"^f", "grep across files"}, {"p", "toggle diff ↔ rich preview"},
-			{"tab", "focus: files ↔ pane"}, {"esc", "step back"},
+			{":  ^k", "command palette"}, {"1–9", "switch top-bar tab"}, {"^v", "switch view (incl. on-demand)"},
+			{"0", "back to Places"}, {"^p", "quick open file"}, {"^f", "grep across files"},
+			{"p", "toggle diff ↔ rich preview"}, {"tab", "focus: sidebar ↔ pane"}, {"esc", "step back"},
 			{"enter", "go to the repo"}, {"e", "edit at the line"}, {"space", "stage / unstage file"},
 			{"[ ]", "previous / next file"}, {"{ }", "previous / next section"},
 			{"n  N", "next / prev hunk or match"}, {"v", "layout: auto, inline, split"},
@@ -166,7 +175,10 @@ func (m *model) helpKeys() (string, []keyHelp) {
 				{"s  u", "stage / unstage hunk"}, {"y  Y  C", "copy text / path:line / AI snippet"},
 			}, common...)
 		}
-		return "Keys: changes", append([]keyHelp{{"↑↓  j k", "select file, stash, or commit"}}, common...)
+		if m.mode == modeLog {
+			return "Keys: log", append([]keyHelp{{"↑↓  j k", "select commit or compare with base"}}, common...)
+		}
+		return "Keys: changes", append([]keyHelp{{"↑↓  j k", "select file or stash"}}, common...)
 	default:
 		keys := []keyHelp{
 			{"type", "filter"}, {"↑↓", "move"}, {"enter", "go there (cd)"},

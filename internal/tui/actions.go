@@ -20,11 +20,14 @@ type screen uint8
 
 const (
 	onList    screen = 1 << iota // the list (global, scoped, or a folder)
-	onChanges                    // a repo's changes view
-	onFiles                      // a repo or folder's files & preview view
-	onRepo    = onChanges | onFiles
+	onChanges                    // a repo's working tree changes view
+	onLog                        // a repo's commit history & base diff view
+	onFiles                      // file tree / focused file view + rich preview
+	onSearch                     // persistent split-pane grep + live preview
+	onDiff    = onChanges | onLog
+	onRepo    = onChanges | onLog | onFiles | onSearch
 	onBoth    = onList | onChanges
-	onAny     = onList | onChanges | onFiles
+	onAny     = onList | onRepo
 )
 
 // actx is what an action sees when the palette opens.
@@ -113,10 +116,21 @@ func (m *model) context() *actx {
 		c.row, c.hasRow = m.currentRow()
 		c.repo = m.rowRepo()
 		c.gi = m.gits[c.repo]
+	case modeLog:
+		c.screen = onLog
+		c.row, c.hasRow = m.currentRow()
+		c.repo = m.rowRepo()
+		c.gi = m.gits[c.repo]
 	case modeFiles:
 		c.screen = onFiles
 		if m.fs.isGit {
 			c.repo = m.fs.root
+			c.gi = m.gits[c.repo]
+		}
+	case modeSearch:
+		c.screen = onSearch
+		if m.sr.isGit {
+			c.repo = m.sr.root
 			c.gi = m.gits[c.repo]
 		}
 	default:
@@ -151,9 +165,10 @@ func (m *model) execute(a action, c *actx) tea.Cmd {
 	return a.run(c)
 }
 
-// actions lists every action: built-in, from config.toml, and JavaScript.
+// actions lists every action: built-in, dynamic views, config.toml, and JavaScript.
 func (m *model) actions(c *actx, withJS bool) []action {
-	all := append(append([]action{}, registry...), m.customActions()...)
+	all := append(append([]action{}, registry...), m.viewSwitchActions(c)...)
+	all = append(all, m.customActions()...)
 	if withJS {
 		all = append(all, m.jsActions(c)...)
 	}
@@ -196,7 +211,9 @@ var navigation = map[string]bool{
 	"enter": true, "esc": true, "tab": true, "shift+tab": true, "→": true, "←": true,
 	"up": true, "down": true, "left": true, "right": true, "pgup": true, "pgdown": true,
 	"home": true, "end": true, "/": true, ":": true, "^c": true, "^k": true, "backspace": true,
-	// moving & visual selection in changes / files views
+	// top-bar tab keys (handled directly by model)
+	"0": true, "1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true,
+	// moving & visual selection in changes / log / files / search views
 	"j": true, "k": true, "h": true, "l": true, "J": true, "K": true, "G": true, "^d": true, "^u": true, "q": true, "V": true,
 }
 

@@ -32,10 +32,11 @@ type Store struct {
 
 // Global holds user-wide viewing preferences shared across all repos.
 type Global struct {
-	DiffLayout  string `json:"diffLayout,omitempty"`  // "auto" | "inline" | "split"
-	FullContext bool   `json:"fullContext,omitempty"` // whole file vs changes-only diff
-	PreviewWrap *bool  `json:"previewWrap,omitempty"` // nil = use config.toml default
-	HideSidebar bool   `json:"hideSidebar,omitempty"` // sidebar collapsed
+	DiffLayout  string   `json:"diffLayout,omitempty"`  // "auto" | "inline" | "split"
+	FullContext bool     `json:"fullContext,omitempty"` // whole file vs changes-only diff
+	PreviewWrap *bool    `json:"previewWrap,omitempty"` // nil = use config.toml default
+	HideSidebar bool     `json:"hideSidebar,omitempty"` // sidebar collapsed
+	TopBar      []string `json:"topBar,omitempty"`      // customized global top-bar view IDs
 }
 
 // FilePos remembers the reading position and raw toggle inside a file.
@@ -48,8 +49,9 @@ type FilePos struct {
 
 // Project holds persisted UI state for one repository or browsed folder.
 type Project struct {
-	Mode           string              `json:"mode,omitempty"`           // "changes" | "files"
-	FilesView      string              `json:"filesView,omitempty"`      // "tree" | "recent" | "docs"
+	ActiveView     string              `json:"activeView,omitempty"`     // last active view ID ("changes", "files", "log", "search", custom...)
+	TopBar         []string            `json:"topBar,omitempty"`         // per-project top-bar view IDs override
+	FilesView      string              `json:"filesView,omitempty"`      // "tree" | "recent" | "docs" (in default files view)
 	ShowIgnored    *bool               `json:"showIgnored,omitempty"`    // nil = use config.toml default
 	Expanded       []string            `json:"expanded,omitempty"`       // expanded folder paths in tree
 	HasExpanded    bool                `json:"hasExpanded,omitempty"`    // distinguishes explicit empty from never saved
@@ -66,7 +68,7 @@ type Start struct {
 	Scopes   []string `json:"scopes,omitempty"`   // opened workspace folders, outermost first
 	Selected string   `json:"selected,omitempty"` // selected place path
 	Repo     string   `json:"repo,omitempty"`     // opened repo/folder path
-	Mode     string   `json:"mode,omitempty"`     // "changes" | "files"
+	View     string   `json:"view,omitempty"`     // last active view ID
 	At       int64    `json:"at"`
 }
 

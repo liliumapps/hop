@@ -67,14 +67,18 @@ func customEnv(c *actx, repo string) []string {
 	switch c.screen {
 	case onChanges:
 		screen = "changes"
+	case onLog:
+		screen = "log"
 	case onFiles:
 		screen = "files"
+	case onSearch:
+		screen = "search"
 	}
 	set("HOP_SCREEN", screen)
 	set("HOP_REPO", repo)
 	path := repo
-	if c.screen == onFiles && m.fs.root != "" {
-		path = m.fs.root
+	if c.screen != onList && m.viewRoot != "" {
+		path = m.viewRoot
 	} else if c.hasPlace {
 		path = c.place.Path
 	}
@@ -86,7 +90,7 @@ func customEnv(c *actx, repo string) []string {
 		set("HOP_BRANCH", rs.st.Branch)
 	}
 	switch c.screen {
-	case onChanges:
+	case onChanges, onLog:
 		if p := m.cursorPath(); p != "" {
 			set("HOP_FILE", p)
 			if _, n := m.cursorText(); n > 0 {
@@ -96,7 +100,7 @@ func customEnv(c *actx, repo string) []string {
 		if c.hasRow && c.row.sec == secHistory && !c.row.base && !c.row.more {
 			set("HOP_COMMIT", c.row.commit.Hash)
 		}
-	case onFiles:
+	case onFiles, onSearch:
 		if m.pv.relPath != "" {
 			set("HOP_FILE", m.pv.relPath)
 			if m.pv.doc != nil {
@@ -116,8 +120,8 @@ func customDir(c *actx, cc config.Command) string {
 		return c.ws.Path
 	case c.repo != "":
 		return c.repo
-	case c.screen == onFiles && c.m.fs.root != "":
-		return c.m.fs.root
+	case c.screen != onList && c.m.viewRoot != "":
+		return c.m.viewRoot
 	case c.hasPlace:
 		return c.place.Path
 	}

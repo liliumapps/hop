@@ -88,7 +88,9 @@ func (m *model) activeProjectRoot() string {
 	switch m.mode {
 	case modeFiles:
 		return m.fs.root
-	case modeChanges:
+	case modeSearch:
+		return m.sr.root
+	case modeChanges, modeLog:
 		if len(m.repos) <= 1 {
 			return m.repo
 		}
@@ -101,6 +103,8 @@ func (m *model) previewProjectRoot() string {
 	switch m.mode {
 	case modeFiles:
 		return m.fs.root
+	case modeSearch:
+		return m.sr.root
 	case modeChanges:
 		if m.changesPreview {
 			return m.rowRepo()
@@ -134,13 +138,10 @@ func (m *model) saveProjectState() {
 		return
 	}
 	p := m.st.EnsureProject(root)
-	switch m.mode {
-	case modeFiles:
-		p.Mode = "files"
-	case modeChanges:
-		p.Mode = "changes"
+	if m.activeView.ID != "" {
+		p.ActiveView = m.activeView.ID
 	}
-	if m.fs.root == root {
+	if m.fs.root == root && (m.fs.view.ID == "" || m.fs.view.ID == "files") {
 		p.FilesView = fileViewToString(m.fs.kind)
 		if m.fs.tree != nil {
 			p.SetExpanded(m.fs.tree.Expanded())
@@ -149,7 +150,7 @@ func (m *model) saveProjectState() {
 			p.SelectedFile = m.fs.selected
 		}
 	}
-	if m.repo == root && len(m.repos) <= 1 {
+	if m.repo == root && m.mode == modeChanges && len(m.repos) <= 1 {
 		p.ChangesPreview = m.changesPreview
 		if m.selKey != "" {
 			p.ChangesSel = m.selKey
@@ -172,17 +173,9 @@ func (m *model) CaptureState(startKey string, saveStart bool) *state.Store {
 		if p, ok := m.selected(); ok {
 			st.Selected = p.Path
 		}
-		switch m.mode {
-		case modeChanges:
-			if m.repo != "" && len(m.repos) <= 1 {
-				st.Repo = m.repo
-				st.Mode = "changes"
-			}
-		case modeFiles:
-			if m.fs.root != "" {
-				st.Repo = m.fs.root
-				st.Mode = "files"
-			}
+		if root := m.activeProjectRoot(); root != "" {
+			st.Repo = root
+			st.View = m.activeView.ID
 		}
 		m.st.SetStart(startKey, st)
 	}
@@ -214,16 +207,7 @@ func (m *model) restoreStart(st *state.Start) tea.Cmd {
 	if st.Repo != "" {
 		if fi, err := os.Stat(st.Repo); err == nil && fi.IsDir() {
 			isGit := discover.IsRepo(st.Repo)
-			mode := st.Mode
-			if mode == "" {
-				if pr := m.st.Project(st.Repo); pr != nil {
-					mode = pr.Mode
-				}
-			}
-			if mode == "files" || !isGit {
-				return m.openFiles(st.Repo, isGit, "", 0, m.hideSide)
-			}
-			return m.openChanges(st.Repo)
+			return m.openView(st.Repo, isGit, st.View)
 		}
 	}
 	return nil
@@ -288,6 +272,7 @@ func (m *model) resetProjectState() tea.Cmd {
 	m.fs.kind = fvTree
 	m.fs.showIgnored = m.env.ShowIgnored
 	m.pv.raw = false
+	m.resolveProjectViews(root, m.viewIsGit)
 	m.flash = "reset saved view state for " + filepath.Base(root)
 	if m.mode == modeFiles {
 		m.fs.tree = nil
@@ -307,13 +292,16 @@ func (m *model) resetAllState() tea.Cmd {
 	m.changesPreview = false
 	m.fs.kind = fvTree
 	m.fs.showIgnored = m.env.ShowIgnored
+	if m.viewRoot != "" {
+		m.resolveProjectViews(m.viewRoot, m.viewIsGit)
+	}
 	m.relayout()
 	m.flash = "reset all saved view state"
 	switch m.mode {
 	case modeFiles:
 		m.fs.tree = nil
 		return m.loadFileTree(m.fs.root, m.fs.isGit)
-	case modeChanges:
+	case modeChanges, modeLog:
 		m.diffKey = ""
 		return m.requestDiff()
 	}

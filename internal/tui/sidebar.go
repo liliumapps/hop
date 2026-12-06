@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/liliumapps/hop/internal/git"
+	"github.com/liliumapps/hop/internal/views"
 )
 
 // The changes sidebar: one list in sections. Files that changed, what is
@@ -102,9 +103,23 @@ func (m *model) openChanges(repo string) tea.Cmd {
 	if repo == "" {
 		return nil
 	}
+	m.resolveProjectViews(repo, true)
+	v, ok := m.findView("changes")
+	if !ok {
+		v = views.View{ID: "changes", Name: "Changes", Kind: views.KindChanges, BuiltIn: true, GitOnly: true}
+	}
+	return m.openChangesWithView(repo, v)
+}
+
+func (m *model) openChangesWithView(repo string, v views.View) tea.Cmd {
+	if repo == "" {
+		return nil
+	}
 	m.saveProjectState()
+	m.resolveProjectViews(repo, true)
 	switching := repo != m.repo || m.mode != modeChanges
 	m.mode = modeChanges
+	m.activeView = v
 	if repo != m.repo {
 		m.ccur, m.coff, m.dscroll, m.dcur = 0, 0, 0, 0
 		m.dsel = -1
@@ -117,7 +132,7 @@ func (m *model) openChanges(repo string) tea.Cmd {
 	if switching {
 		if p := m.st.Project(repo); p != nil {
 			m.changesPreview = p.ChangesPreview
-			if m.selKey == "" && p.ChangesSel != "" {
+			if p.ChangesSel != "" {
 				m.selKey = p.ChangesSel
 			}
 		}
@@ -127,6 +142,7 @@ func (m *model) openChanges(repo string) tea.Cmd {
 	}
 	m.repo = repo
 	m.repos = []string{repo}
+	m.multiRoot = ""
 	m.buildRows()
 	cmds := []tea.Cmd{m.requestStatus(repo, true), m.requestGitInfo(repo)}
 	if m.changesPreview {
@@ -139,6 +155,33 @@ func (m *model) openChanges(repo string) tea.Cmd {
 		cmds = append(cmds, m.requestDiff())
 	}
 	return tea.Batch(cmds...)
+}
+
+func (m *model) openLogWithView(repo string, v views.View) tea.Cmd {
+	if repo == "" {
+		return nil
+	}
+	m.saveProjectState()
+	m.resolveProjectViews(repo, true)
+	m.mode = modeLog
+	m.activeView = v
+	m.changesPreview = false
+	if repo != m.repo {
+		m.dscroll, m.dcur = 0, 0
+		m.dsel = -1
+		m.dsearch, m.dhits, m.dhitSet = "", nil, nil
+		m.diff, m.diffKey, m.dv, m.dd, m.dfiles = nil, "", nil, nil, nil
+	}
+	m.ccur, m.coff = 0, 0
+	m.selKey = ""
+	if m.hideSide {
+		m.focusDiff = true
+	}
+	m.repo = repo
+	m.repos = []string{repo}
+	m.multiRoot = ""
+	m.buildRows()
+	return tea.Batch(m.requestStatus(repo, false), m.requestGitInfo(repo), m.requestDiff())
 }
 
 // rowKey identifies a row across rebuilds so the selection survives refreshes.
@@ -199,51 +242,56 @@ func (m *model) appendRepoRows(repo string) {
 	if multi {
 		m.rows = append(m.rows, fileRow{header: true, sec: -1, repo: repo})
 	}
-	if rs := m.states[repo]; rs != nil && rs.loaded {
-		buckets := make([][]git.File, 3)
-		for _, f := range rs.st.Files {
-			switch {
-			case f.Conflict:
-				buckets[secConflict] = append(buckets[secConflict], f)
-			case f.Untrack:
-				buckets[secChanges] = append(buckets[secChanges], f)
-			default:
-				if f.X != '.' {
-					buckets[secStaged] = append(buckets[secStaged], f)
-				}
-				if f.Y != '.' {
+	if m.mode != modeLog {
+		if rs := m.states[repo]; rs != nil && rs.loaded {
+			buckets := make([][]git.File, 3)
+			for _, f := range rs.st.Files {
+				switch {
+				case f.Conflict:
+					buckets[secConflict] = append(buckets[secConflict], f)
+				case f.Untrack:
 					buckets[secChanges] = append(buckets[secChanges], f)
+				default:
+					if f.X != '.' {
+						buckets[secStaged] = append(buckets[secStaged], f)
+					}
+					if f.Y != '.' {
+						buckets[secChanges] = append(buckets[secChanges], f)
+					}
+				}
+			}
+			for s, files := range buckets {
+				if len(files) == 0 {
+					continue
+				}
+				sort.SliceStable(files, func(i, j int) bool {
+					if files[i].Untrack != files[j].Untrack {
+						return !files[i].Untrack
+					}
+					return files[i].Path < files[j].Path
+				})
+				m.rows = append(m.rows, fileRow{header: true, sec: section(s), count: len(files), repo: repo})
+				for _, f := range files {
+					m.rows = append(m.rows, fileRow{sec: section(s), file: f, repo: repo})
 				}
 			}
 		}
-		for s, files := range buckets {
-			if len(files) == 0 {
-				continue
-			}
-			sort.SliceStable(files, func(i, j int) bool {
-				if files[i].Untrack != files[j].Untrack {
-					return !files[i].Untrack
-				}
-				return files[i].Path < files[j].Path
-			})
-			m.rows = append(m.rows, fileRow{header: true, sec: section(s), count: len(files), repo: repo})
-			for _, f := range files {
-				m.rows = append(m.rows, fileRow{sec: section(s), file: f, repo: repo})
+		if multi {
+			return // stashes belong to one repo's view
+		}
+		if g := m.gits[repo]; g != nil && g.loaded && len(g.stashes) > 0 {
+			m.rows = append(m.rows, fileRow{header: true, sec: secStash, count: len(g.stashes), repo: repo})
+			for _, st := range g.stashes {
+				m.rows = append(m.rows, fileRow{sec: secStash, stash: st, repo: repo})
 			}
 		}
+		return
 	}
-	if multi {
-		return // stashes and history belong to one repo's view
-	}
+
+	// Log view: compare with base + branch commit history.
 	g := m.gits[repo]
 	if g == nil || !g.loaded {
 		return
-	}
-	if len(g.stashes) > 0 {
-		m.rows = append(m.rows, fileRow{header: true, sec: secStash, count: len(g.stashes), repo: repo})
-		for _, st := range g.stashes {
-			m.rows = append(m.rows, fileRow{sec: secStash, stash: st, repo: repo})
-		}
 	}
 	m.rows = append(m.rows, fileRow{header: true, sec: secHistory, count: len(g.commits), repo: repo})
 	if g.path == "" {

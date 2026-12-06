@@ -6,7 +6,6 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/liliumapps/hop/internal/discover"
 	"github.com/liliumapps/hop/internal/filetree"
-	"github.com/liliumapps/hop/internal/git"
 	"github.com/liliumapps/hop/internal/place"
 )
 
@@ -23,10 +21,9 @@ type finderMode uint8
 const (
 	finderNone finderMode = iota
 	finderFiles
-	finderGrep
 )
 
-// finder implements the centered Quick Open (^p) and Repo Grep (^f) overlays.
+// finder implements the centered Quick Open / Recent Files (^p) overlay.
 type finder struct {
 	mode     finderMode
 	root     string
@@ -35,35 +32,22 @@ type finder struct {
 	entries  []filetree.Entry
 	fileHits []filetree.Entry
 	mruSet   map[string]bool
-	grepHits []git.GrepMatch
 	loading  bool
-	grepSeq  int
 	cur      int
 }
 
-type (
-	finderFilesMsg struct {
-		root    string
-		entries []filetree.Entry
-	}
-	grepTickMsg struct {
-		seq   int
-		root  string
-		query string
-	}
-	grepResMsg struct {
-		seq     int
-		root    string
-		matches []git.GrepMatch
-		err     error
-	}
-)
+type finderFilesMsg struct {
+	root    string
+	entries []filetree.Entry
+}
 
 func (m *model) finderTarget() (dir string, isGit bool) {
 	switch m.mode {
 	case modeFiles:
 		return m.fs.root, m.fs.isGit
-	case modeChanges:
+	case modeSearch:
+		return m.sr.root, m.sr.isGit
+	case modeChanges, modeLog:
 		return m.rowRepo(), true
 	default:
 		if p, ok := m.selected(); ok {
@@ -106,7 +90,7 @@ func (m *model) openQuickOpen() tea.Cmd {
 		isGit: isGit,
 		input: ti,
 	}
-	if root == m.fs.root && len(m.fs.entries) > 0 {
+	if root == m.fs.root && len(m.fs.entries) > 0 && !m.fs.scanIgnored {
 		f.entries = m.fs.entries
 		m.find = f
 		m.filterFinderFiles("")
@@ -121,73 +105,22 @@ func (m *model) openQuickOpen() tea.Cmd {
 	}
 }
 
-func (m *model) openGrep() tea.Cmd {
-	root, isGit := m.finderTarget()
-	if root == "" {
-		return nil
-	}
-	ti := textinput.New()
-	ti.Prompt = "grep › "
-	ti.PromptStyle = sAccent
-	ti.Placeholder = "search text across files (respects .gitignore)"
-	ti.Focus()
-	m.find = finder{
-		mode:  finderGrep,
-		root:  root,
-		isGit: isGit,
-		input: ti,
-	}
-	return nil
-}
-
 func (m *model) applyFinderMsg(msg tea.Msg) (tea.Cmd, bool) {
-	switch msg := msg.(type) {
-	case finderFilesMsg:
-		if m.find.mode == finderFiles && m.find.root == msg.root {
-			m.find.loading = false
-			m.find.entries = msg.entries
-			m.filterFinderFiles(m.find.input.Value())
-			m.find.cur = 0
-		}
-		return nil, true
-	case grepTickMsg:
-		if m.find.mode != finderGrep || msg.seq != m.find.grepSeq || msg.root != m.find.root {
-			return nil, true
-		}
-		q := strings.TrimSpace(msg.query)
-		if q == "" {
-			m.find.grepHits = nil
-			m.find.loading = false
-			return nil, true
-		}
-		m.find.loading = true
-		seq, root, isGit := msg.seq, m.find.root, m.find.isGit
-		return func() tea.Msg {
-			matches, err := git.Grep(context.Background(), root, q, isGit, 200)
-			return grepResMsg{seq: seq, root: root, matches: matches, err: err}
-		}, true
-	case grepResMsg:
-		if m.find.mode == finderGrep && msg.seq == m.find.grepSeq {
-			m.find.loading = false
-			m.find.grepHits = msg.matches
-			m.find.cur = 0
-			if msg.err != nil {
-				m.flash = "grep: " + msg.err.Error()
-			}
-		}
-		return nil, true
+	fm, ok := msg.(finderFilesMsg)
+	if !ok {
+		return nil, false
 	}
-	return nil, false
-}
-
-func (m *model) finderLen() int {
-	if m.find.mode == finderFiles {
-		return len(m.find.fileHits)
+	if m.find.mode == finderFiles && m.find.root == fm.root {
+		m.find.loading = false
+		m.find.entries = fm.entries
+		m.filterFinderFiles(m.find.input.Value())
+		m.find.cur = 0
 	}
-	return len(m.find.grepHits)
+	return nil, true
 }
 
 func (m *model) updateFinder(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	n := len(m.find.fileHits)
 	switch k.String() {
 	case "esc", "ctrl+c":
 		m.find.mode = finderNone
@@ -196,67 +129,32 @@ func (m *model) updateFinder(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.find.cur = max(0, m.find.cur-1)
 		return m, nil
 	case "down", "ctrl+n", "ctrl+j", "tab":
-		m.find.cur = min(max(0, m.finderLen()-1), m.find.cur+1)
+		m.find.cur = min(max(0, n-1), m.find.cur+1)
 		return m, nil
 	case "pgup":
 		m.find.cur = max(0, m.find.cur-10)
 		return m, nil
 	case "pgdown":
-		m.find.cur = min(max(0, m.finderLen()-1), m.find.cur+10)
+		m.find.cur = min(max(0, n-1), m.find.cur+10)
 		return m, nil
 	case "enter":
-		return m.acceptFinder()
+		if m.find.cur < 0 || m.find.cur >= len(m.find.fileHits) {
+			return m, nil
+		}
+		root, isGit := m.find.root, m.find.isGit
+		rel := m.find.fileHits[m.find.cur].Path
+		m.find.mode = finderNone
+		return m, m.openFiles(root, isGit, rel, 0, true)
 	}
 
 	before := m.find.input.Value()
 	var cmd tea.Cmd
 	m.find.input, cmd = m.find.input.Update(k)
-	after := m.find.input.Value()
-	if after != before {
+	if after := m.find.input.Value(); after != before {
 		m.find.cur = 0
-		if m.find.mode == finderFiles {
-			m.filterFinderFiles(after)
-		} else {
-			m.find.grepSeq++
-			seq, root := m.find.grepSeq, m.find.root
-			if strings.TrimSpace(after) == "" {
-				m.find.grepHits = nil
-				m.find.loading = false
-			} else {
-				m.find.loading = true
-				tick := tea.Tick(120*time.Millisecond, func(time.Time) tea.Msg {
-					return grepTickMsg{seq: seq, root: root, query: after}
-				})
-				cmd = tea.Batch(cmd, tick)
-			}
-		}
+		m.filterFinderFiles(after)
 	}
 	return m, cmd
-}
-
-func (m *model) acceptFinder() (tea.Model, tea.Cmd) {
-	mode := m.find.mode
-	root, isGit := m.find.root, m.find.isGit
-	switch mode {
-	case finderFiles:
-		if m.find.cur < 0 || m.find.cur >= len(m.find.fileHits) {
-			return m, nil
-		}
-		rel := m.find.fileHits[m.find.cur].Path
-		m.find.mode = finderNone
-		return m, m.openFiles(root, isGit, rel, 0, true)
-	case finderGrep:
-		if m.find.cur < 0 || m.find.cur >= len(m.find.grepHits) {
-			return m, nil
-		}
-		hit := m.find.grepHits[m.find.cur]
-		q := strings.TrimSpace(m.find.input.Value())
-		m.find.mode = finderNone
-		cmd := m.openFiles(root, isGit, hit.Path, hit.Line, true)
-		m.pv.search = q
-		return m, cmd
-	}
-	return m, nil
 }
 
 func (m *model) withFinder(frame string) string {
@@ -276,10 +174,8 @@ func (m *model) finderBox(w, maxH int) []string {
 	inner := w - 2
 	side := border.Render("│")
 	title := " Quick Open · " + filepath.Base(m.find.root) + " "
-	if m.find.mode == finderFiles && strings.TrimSpace(m.find.input.Value()) == "" {
+	if strings.TrimSpace(m.find.input.Value()) == "" {
 		title = " Recent Files · " + filepath.Base(m.find.root) + " "
-	} else if m.find.mode == finderGrep {
-		title = " Search in " + filepath.Base(m.find.root) + " "
 	}
 	out := []string{
 		border.Render("╭─" + title + strings.Repeat("─", max(0, inner-1-lipgloss.Width(title))) + "╮"),
@@ -287,18 +183,16 @@ func (m *model) finderBox(w, maxH int) []string {
 		side + sDivider.Render(strings.Repeat("─", inner)) + side,
 	}
 
-	n := m.finderLen()
+	n := len(m.find.fileHits)
 	rows := max(1, min(max(1, n), maxH-5))
 	off := max(0, m.find.cur-rows+1)
 
 	switch {
 	case m.find.loading && n == 0:
-		out = append(out, side+fit(sDim.Render("  searching…"), inner)+side)
-	case m.find.mode == finderGrep && strings.TrimSpace(m.find.input.Value()) == "":
-		out = append(out, side+fit(sDim.Render("  type text to search across files"), inner)+side)
+		out = append(out, side+fit(sDim.Render("  scanning files…"), inner)+side)
 	case n == 0:
 		out = append(out, side+fit(sDim.Render("  no matches"), inner)+side)
-	case m.find.mode == finderFiles:
+	default:
 		status := m.fileStatusMapFor(m.find.root)
 		for i := off; i < min(n, off+rows); i++ {
 			e := m.find.fileHits[i]
@@ -323,30 +217,9 @@ func (m *model) finderBox(w, maxH int) []string {
 			}
 			out = append(out, side+line(inner, sel, segs...)+side)
 		}
-	case m.find.mode == finderGrep:
-		for i := off; i < min(n, off+rows); i++ {
-			hit := m.find.grepHits[i]
-			sel := i == m.find.cur
-			cursor := seg{"  ", plain}
-			if sel {
-				cursor = seg{"▌ ", sAccent}
-			}
-			loc := fmt.Sprintf("%s:%d", hit.Path, hit.Line)
-			locW := min(len(loc), inner*42/100)
-			segs := []seg{
-				cursor,
-				{fit(tail(loc, locW), locW), sCyan},
-				{"  ", plain},
-				{hit.Text, sDim},
-			}
-			out = append(out, side+line(inner, sel, segs...)+side)
-		}
 	}
 
 	hint := fmt.Sprintf("  %d results · enter open · esc cancel", n)
-	if m.find.loading && n > 0 {
-		hint = "  updating…"
-	}
 	out = append(out, side+fit(sDimmer.Render(hint), inner)+side)
 	out = append(out, border.Render("╰"+strings.Repeat("─", inner)+"╯"))
 	return out

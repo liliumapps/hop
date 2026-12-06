@@ -615,7 +615,7 @@ func (m *model) toggleSidebar() tea.Cmd {
 
 // mouse scrolls the pane under the pointer and selects clicked rows.
 func (m *model) mouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
-	if m.mode != modeChanges {
+	if m.mode != modeChanges && m.mode != modeLog {
 		return m, nil
 	}
 	inSide := e.X < m.sideWidth()
@@ -677,7 +677,8 @@ type blameMsg struct {
 
 // blameKey identifies the file line under the cursor, or "" when blame does not apply.
 func (m *model) blameKey() (key, repo, path string, line int, rev string) {
-	if m.mode == modeFiles {
+	switch m.mode {
+	case modeFiles:
 		if !m.fs.isGit || !m.fs.focusPreview || m.pv.doc == nil || m.pv.doc.NumWidth == 0 || m.pv.relPath == "" {
 			return
 		}
@@ -686,6 +687,15 @@ func (m *model) blameKey() (key, repo, path string, line int, rev string) {
 			return
 		}
 		return fmt.Sprintf("%s\x00%s\x00%d\x00", m.fs.root, m.pv.relPath, n), m.fs.root, m.pv.relPath, n, ""
+	case modeSearch:
+		if !m.sr.isGit || !m.sr.focusRight || m.pv.doc == nil || m.pv.doc.NumWidth == 0 || m.pv.relPath == "" {
+			return
+		}
+		n := m.pv.doc.LineAt(m.pv.cur)
+		if n <= 0 {
+			return
+		}
+		return fmt.Sprintf("%s\x00%s\x00%d\x00", m.sr.root, m.pv.relPath, n), m.sr.root, m.pv.relPath, n, ""
 	}
 	r, ok := m.currentRow()
 	if !ok || !r.isFile() || r.file.Untrack || !m.focusDiff {
@@ -742,7 +752,7 @@ func (m *model) blameNow() tea.Cmd {
 
 // ---- view ----
 
-// viewChangesFrame draws the whole changes screen.
+// viewChangesFrame draws the changes or log screen.
 func (m *model) viewChangesFrame() string {
 	h := m.bodyHeight()
 	body := m.viewChangesBody(h)
@@ -754,70 +764,6 @@ func (m *model) viewChangesFrame() string {
 		bottom = m.promptLines()
 	}
 	return strings.Join(append(append([]string{m.topBar()}, body[:h]...), bottom[0], bottom[1]), "\n")
-}
-
-// topBar: where you are and active tab on the left, branch and sync state on the right.
-func (m *model) topBar() string {
-	var name, repo string
-	isGit := true
-	if m.mode == modeFiles {
-		name = filepath.Base(m.fs.root)
-		isGit = m.fs.isGit
-		if isGit {
-			repo = m.fs.root
-		}
-	} else {
-		name = filepath.Base(m.repo)
-		if len(m.repos) > 1 {
-			name = m.multiRoot + " › all changes"
-		}
-		repo = m.rowRepo()
-	}
-	left := sTitle.Render(" hop") + sDim.Render(" › ") + sAccent.Render(name)
-	if len(m.repos) <= 1 {
-		if isGit {
-			chgLabel := "1 Changes"
-			if rs := m.states[repo]; rs != nil && rs.loaded && len(rs.st.Files) > 0 {
-				chgLabel += fmt.Sprintf(" ●%d", len(rs.st.Files))
-			}
-			if m.mode == modeChanges {
-				left += "   " + sSel.Render(" "+chgLabel+" ") + "  " + sDim.Render("2 Files")
-			} else {
-				left += "   " + sDim.Render(chgLabel) + "  " + sSel.Render(" 2 Files ")
-			}
-		} else {
-			left += "   " + sSel.Render(" Files ")
-		}
-	}
-	right := ""
-	if rs := m.states[repo]; isGit && rs != nil && rs.loaded && rs.st.Err == nil {
-		st := rs.st
-		if len(m.repos) > 1 {
-			right = sAccent.Render(filepath.Base(repo)) + "  "
-		}
-		right += sCyan.Render(st.Branch)
-		if st.Upstream != "" {
-			right += sDim.Render(" → " + st.Upstream)
-		}
-		if st.Ahead > 0 {
-			right += sGreen.Render(fmt.Sprintf("  ↑%d", st.Ahead))
-		}
-		if st.Behind > 0 {
-			right += sRed.Render(fmt.Sprintf("  ↓%d", st.Behind))
-		}
-		if g := m.gits[repo]; g != nil && g.loaded {
-			if g.fetched.IsZero() {
-				right += sDimmer.Render("   never fetched")
-			} else {
-				right += sDimmer.Render("   fetched " + git.Ago(g.fetched))
-			}
-		}
-	}
-	gap := m.width - lipgloss.Width(left) - lipgloss.Width(right) - 1
-	if gap < 2 {
-		return fit(left, m.width)
-	}
-	return left + strings.Repeat(" ", gap) + right + " "
 }
 
 func (m *model) viewChangesBody(h int) []string {
@@ -870,6 +816,14 @@ func (m *model) fileList(w, h int) []string {
 	}
 	out := make([]string, 0, h)
 	if len(m.rows) == 0 {
+		if m.mode == modeChanges {
+			if rs := m.states[m.repo]; rs != nil && rs.loaded {
+				return append(out,
+					fit(sGreen.Render(" ✓ working tree clean"), w),
+					fit(sDim.Render("   2 Files · 3 Log"), w),
+				)
+			}
+		}
 		return append(out, fit(sDim.Render(" loading…"), w))
 	}
 	for i := m.coff; i < len(m.rows) && len(out) < h; i++ {
@@ -939,6 +893,14 @@ func (m *model) fileList(w, h int) []string {
 func (m *model) diffPane(w, h int) []string {
 	r, ok := m.currentRow()
 	if !ok {
+		if m.mode == modeChanges {
+			if rs := m.states[m.repo]; rs != nil && rs.loaded {
+				return []string{
+					fit(" "+sGreen.Render("Working tree clean"), w),
+					fit(" "+sDim.Render("Press 2 for Files, 3 for Log, 4 for Search, or ^v to switch views."), w),
+				}
+			}
+		}
 		return []string{sDim.Render(" nothing selected")}
 	}
 	if m.changesPreview && r.isFile() {

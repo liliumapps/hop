@@ -35,10 +35,10 @@ func (m *model) refreshLater() tea.Cmd {
 func (m *model) refreshNow(all bool) tea.Cmd {
 	var cmds []tea.Cmd
 	switch m.mode {
-	case modeChanges:
+	case modeChanges, modeLog:
 		for _, r := range m.repos {
 			cmds = append(cmds, m.requestStatus(r, true))
-			if all {
+			if all || m.mode == modeLog {
 				cmds = append(cmds, m.requestGitInfo(r))
 			}
 		}
@@ -52,6 +52,12 @@ func (m *model) refreshNow(all bool) tea.Cmd {
 		}
 		if all && m.fs.root != "" {
 			cmds = append(cmds, m.loadFileTree(m.fs.root, m.fs.isGit))
+		}
+		cmds = append(cmds, m.checkPreviewReload())
+		return tea.Batch(cmds...)
+	case modeSearch:
+		if m.sr.isGit && m.sr.root != "" {
+			cmds = append(cmds, m.requestStatus(m.sr.root, true))
 		}
 		cmds = append(cmds, m.checkPreviewReload())
 		return tea.Batch(cmds...)

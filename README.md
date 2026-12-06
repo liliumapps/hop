@@ -16,6 +16,7 @@ hop <words>      jump to the best match (Tab completes ranked matches)
 hop .            smart view for here: repo/files view, or workspace dashboard for folders
 hop -f [path]    browse & preview files in a folder or file (respects .gitignore)
 hop -c [repo]    open git changes & diff review for a repo
+hop --view <id>  open any built-in or custom view (log, search, docs, todos…)
 hop -s <dir>     places list scoped to <dir>
 hop -w           scoped to the nearest workspace root (root_markers), else global
 hop -  /  hop +  back / forward in this shell
@@ -57,15 +58,16 @@ Agentic workflow ergonomics:
 
 - **Live auto-reload** — files edited on disk by an agent refresh automatically while keeping your scroll position (or pinning to bottom in `F` follow mode).
 - **Visual selection & AI copy** — `V` selects a line range; `y` copies text, `Y` copies `path:line` / `path:start-end`, and `C` copies a fenced Markdown code block with file path & line range ready to paste back into an AI prompt.
-- **Sidebar modes** — `/` fuzzy-filters files (showing recent files while the query is empty), `t` cycles **Tree → Recent (MRU + dirty + newest) → Docs**, `d` filters to docs & Markdown only.
-- **Quick Open & Grep** — `^p` shows recent files immediately and fuzzy-opens any file in the repo as you type; `^f` runs ripgrep / `git grep` across files and jumps directly to the matching line.
-- **Persisted state** — global viewing preferences (diff layout `v`, whole-file context `c`, soft wrap `w`, sidebar toggle `b`) and per-project state (active tab, expanded folders, last file & scroll/raw position, MRU files, `.` ignored toggle, `p` preview toggle) persist across restarts in `~/.local/state/hop/state.json`. Reset anytime via `^k` → "Reset saved view state".
+- **Sidebar modes** — `/` fuzzy-filters files (showing recent files while empty; `enter` reveals and focuses the file in the tree), `t` cycles **Tree → Recent (MRU + dirty + newest) → Docs**, `d` filters to docs & Markdown only.
+- **Quick Open & Persistent Search** — `^p` shows recent files immediately and fuzzy-opens any file as you type; `^f` (or tab `4 Search`) opens a persistent split-pane ripgrep / `git grep` view with live file preview at the matching line.
+- **Customizable Top Bar & On-Demand Views (`1`–`9`, `^v`, clickable)** — Default bar is `1 Changes`, `2 Files`, `3 Log`, `4 Search` (with `0` / clicking the breadcrumb back to Places). Focused built-in views (`docs`, `recent`, `configs`, `data`, `tests`, `assets`) and custom `[[view]]`s stay on demand (`^v` / `^k`) unless pinned (`bar = true`, `views = [...]`, or live via `^k` → *"Configure top bar views"*). Custom views support project scoping via `repos`, `exclude_repos`, `detect`, or repo-local `.hop.toml`.
+- **Persisted state** — global viewing preferences (diff layout `v`, whole-file context `c`, soft wrap `w`, sidebar toggle `b`, global top bar) and per-project state (active view, project top bar, expanded folders, last file & scroll/raw position, MRU files, `.` ignored toggle, `p` preview toggle) persist across restarts in `~/.local/state/hop/state.json`. Reset anytime via `^k` → "Reset saved view state".
 
-## Changes & git review (`1`)
+## Changes (`1`) & Log (`3`)
 
-The sidebar lists conflicts, unstaged/untracked changes, staged files, stashes,
-and branch history; selecting any row shows its syntax-highlighted diff (inline or
-side by side).
+**Changes (`1`)** focuses on the working tree (conflicts, unstaged/untracked changes,
+staged files, stashes); **Log (`3`)** holds branch commit history and **"Compare with base"**
+with an `↑N` badge for unpushed commits.
 
 - `p` toggles between **Diff** and **Rendered Preview** right inside Changes (great for reviewing Markdown plans/specs or structured data).
 - `s`/`u` stage or unstage the hunk under the cursor; `space` stages/unstages the whole file.
@@ -88,8 +90,26 @@ documented config covering: extra scan roots, `learn_levels`, `root_markers`,
 `keep_open`, and `workers`.
 
 ```toml
+views        = ["changes", "files", "log", "search"]
 file_ignore  = ["*.lock", "generated/"]
 preview_wrap = false
+
+# On-demand saved grep view (not in top bar; open via ^v or ^k)
+[[view]]
+id    = "todos"
+name  = "TODOs"
+kind  = "grep"
+query = "TODO|FIXME|HACK"
+regex = true
+
+# Project-scoped view auto-pinned to top bar only under ~/Projects/LiliumApps
+[[view]]
+id         = "specs"
+name       = "Specs"
+repos      = ["~/Projects/LiliumApps/**"]
+bar        = true
+hide_empty = true
+include    = ["docs/**/*.md", "AGENTS.md", "CLAUDE.md"]
 
 [[preview]]
 match = "*.parquet"

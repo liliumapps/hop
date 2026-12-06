@@ -493,9 +493,12 @@ func (m *model) openPreviewSearch() {
 		if n == 0 {
 			m.flash = fmt.Sprintf("no matches for %q", q)
 		} else {
-			if m.mode == modeFiles {
+			switch m.mode {
+			case modeFiles:
 				m.fs.focusPreview = true
-			} else {
+			case modeSearch:
+				m.sr.focusRight = true
+			default:
 				m.focusDiff = true
 			}
 			m.flash = fmt.Sprintf("%d match%s (n/N next/prev)", n, pluralES(n))
@@ -531,9 +534,12 @@ func (m *model) openOutlinePicker() {
 				h := m.diffRows()
 				m.pv.scrollTo(max(0, it.Row-2), h)
 				m.pv.moveCursor(it.Row, h)
-				if m.mode == modeFiles {
+				switch m.mode {
+				case modeFiles:
 					m.fs.focusPreview = true
-				} else {
+				case modeSearch:
+					m.sr.focusRight = true
+				default:
 					m.focusDiff = true
 				}
 				return m, nil

@@ -93,11 +93,11 @@ func branchActions() []action {
 			run: gitOp("rebased", git.PullRebase)},
 		{cat: "Branch", on: onList, when: hasRepo, name: named("Fetch"),
 			run: func(c *actx) tea.Cmd { return c.m.fetch(c.repo) }},
-		{cat: "Branch", key: "f", on: onChanges, name: named("Fetch"),
+		{cat: "Branch", key: "f", on: onDiff, name: named("Fetch"),
 			run: func(c *actx) tea.Cmd { return c.m.fetch(c.repo) }},
-		{cat: "Branch", on: onChanges, name: named("Switch branch…"),
+		{cat: "Branch", on: onRepo, when: hasRepo, name: named("Switch branch…"),
 			run: func(c *actx) tea.Cmd { return call(c.m, c.m.branchPicker(c.repo)) }},
-		{cat: "Branch", on: onChanges, name: named("New branch…"),
+		{cat: "Branch", on: onRepo, when: hasRepo, name: named("New branch…"),
 			run: func(c *actx) tea.Cmd {
 				repo := c.repo
 				c.m.ask("New branch from HEAD", "enter create · esc cancel", "", func(m *model, v string) (tea.Model, tea.Cmd) {
@@ -232,7 +232,15 @@ func historyActions() []action {
 				gi := c.m.gitInfo(c.repo)
 				gi.path, gi.n = c.row.file.Path, historyPage
 				c.m.selKey = ""
-				return c.m.requestGitInfo(c.repo)
+				return c.m.openView(c.repo, true, "log")
+			}},
+		{cat: "History", on: onFiles, when: func(c *actx) bool { return c.m.fs.isGit && c.m.pv.relPath != "" },
+			name: func(c *actx) string { return "File history  " + filepath.Base(c.m.pv.relPath) },
+			run: func(c *actx) tea.Cmd {
+				gi := c.m.gitInfo(c.m.fs.root)
+				gi.path, gi.n = c.m.pv.relPath, historyPage
+				c.m.selKey = ""
+				return c.m.openView(c.m.fs.root, true, "log")
 			}},
 		{cat: "History", on: onChanges,
 			when: func(c *actx) bool { _, n := c.m.cursorText(); return c.file() && n > 0 },
@@ -241,7 +249,7 @@ func historyActions() []action {
 				c.m.focusDiff, c.m.blameFor = true, ""
 				return c.m.blameNow()
 			}},
-		{cat: "History", on: onChanges, suggest: func(*actx) bool { return true },
+		{cat: "History", on: onLog, suggest: func(*actx) bool { return true },
 			when: func(c *actx) bool { return c.gi != nil && c.gi.path != "" },
 			name: named("Show full branch history"),
 			run: func(c *actx) tea.Cmd {
@@ -249,9 +257,14 @@ func historyActions() []action {
 				gi.path, gi.n = "", historyPage
 				return c.m.requestGitInfo(c.repo)
 			}},
-		{cat: "History", on: onChanges, name: named("Compare with branch base"),
+		{cat: "History", on: onDiff, name: named("Compare with branch base"),
 			run: func(c *actx) tea.Cmd {
 				m := c.m
+				if m.mode != modeLog {
+					gi := m.gitInfo(c.repo)
+					gi.path = ""
+					return m.openView(c.repo, true, "log")
+				}
 				for i, row := range m.rows {
 					if row.base {
 						m.ccur = i
@@ -262,7 +275,7 @@ func historyActions() []action {
 				m.flash = "show the full history first"
 				return nil
 			}},
-		{cat: "Copy", on: onChanges, suggest: func(*actx) bool { return true },
+		{cat: "Copy", on: onLog, suggest: func(*actx) bool { return true },
 			when: func(c *actx) bool { return c.hasRow && c.row.sec == secHistory && !c.row.base && !c.row.more },
 			name: func(c *actx) string { return "Copy commit hash  " + c.row.commit.Hash },
 			run:  func(c *actx) tea.Cmd { return c.m.copy(c.row.commit.Hash) }},

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -51,14 +52,23 @@ type GrepMatch struct {
 	Text string // matching line text
 }
 
-// Grep searches text files under dir for query (case-insensitive substring),
-// respecting .gitignore and skipping binary/junk files. Uses ripgrep when
-// installed, falling back to git grep, then a built-in walker.
-func Grep(ctx context.Context, dir, query string, isGit bool, limit int) ([]GrepMatch, error) {
-	query = strings.TrimSpace(query)
+// GrepOptions control text search across files.
+type GrepOptions struct {
+	Query   string
+	Regex   bool
+	Include []string // optional glob filters
+	Limit   int
+}
+
+// Grep searches text files under dir, respecting .gitignore and skipping
+// binary/junk files. Uses ripgrep when installed, falling back to git grep,
+// then a built-in walker.
+func Grep(ctx context.Context, dir string, isGit bool, opts GrepOptions) ([]GrepMatch, error) {
+	query := strings.TrimSpace(opts.Query)
 	if query == "" {
 		return nil, nil
 	}
+	limit := opts.Limit
 	if limit <= 0 {
 		limit = 200
 	}
@@ -66,18 +76,17 @@ func Grep(ctx context.Context, dir, query string, isGit bool, limit int) ([]Grep
 	defer cancel()
 
 	if rg, err := exec.LookPath("rg"); err == nil {
-		return grepRG(ctx, rg, dir, query, limit)
+		return grepRG(ctx, rg, dir, query, opts.Regex, opts.Include, limit)
 	}
 	if isGit {
-		return grepGit(ctx, dir, query, limit)
+		return grepGit(ctx, dir, query, opts.Regex, opts.Include, limit)
 	}
-	return grepWalk(ctx, dir, query, limit)
+	return grepWalk(ctx, dir, query, opts.Regex, opts.Include, limit)
 }
 
-func grepRG(ctx context.Context, rg, dir, query string, limit int) ([]GrepMatch, error) {
-	// Smart case: case-insensitive unless query contains uppercase.
+func grepRG(ctx context.Context, rg, dir, query string, regex bool, include []string, limit int) ([]GrepMatch, error) {
 	args := []string{
-		"--vimgrep", "--fixed-strings", "--smart-case", "--no-heading", "--color=never",
+		"--vimgrep", "--smart-case", "--no-heading", "--color=never",
 		"--max-filesize=1M", "--max-columns=300", "--max-columns-preview",
 		"--glob", "!.git/",
 		"--glob", "!node_modules/",
@@ -87,8 +96,16 @@ func grepRG(ctx context.Context, rg, dir, query string, limit int) ([]GrepMatch,
 		"--glob", "!vendor/",
 		"--glob", "!*.min.js",
 		"--glob", "!*.min.css",
-		"--", query, ".",
 	}
+	if !regex {
+		args = append(args, "--fixed-strings")
+	}
+	for _, inc := range include {
+		if strings.TrimSpace(inc) != "" {
+			args = append(args, "--glob", inc)
+		}
+	}
+	args = append(args, "--", query, ".")
 	cmd := exec.CommandContext(ctx, rg, args...)
 	cmd.Dir = dir
 	var out bytes.Buffer
@@ -107,12 +124,23 @@ func grepRG(ctx context.Context, rg, dir, query string, limit int) ([]GrepMatch,
 	return parseColonMatches(out.Bytes(), limit, true), nil
 }
 
-func grepGit(ctx context.Context, dir, query string, limit int) ([]GrepMatch, error) {
-	args := []string{"grep", "-n", "-I", "-F", "--no-color"}
+func grepGit(ctx context.Context, dir, query string, regex bool, include []string, limit int) ([]GrepMatch, error) {
+	args := []string{"grep", "-n", "-I", "--no-color"}
+	if regex {
+		args = append(args, "-E")
+	} else {
+		args = append(args, "-F")
+	}
 	if query == strings.ToLower(query) {
 		args = append(args, "-i")
 	}
 	args = append(args, "--", query)
+	if len(include) > 0 {
+		args = append(args, "--")
+		for _, inc := range include {
+			args = append(args, ":(glob)"+inc)
+		}
+	}
 	out, err := run(ctx, dir, args, 1)
 	if err != nil {
 		return nil, err
@@ -145,8 +173,20 @@ func parseColonMatches(data []byte, limit int, hasCol bool) []GrepMatch {
 	return out
 }
 
-func grepWalk(ctx context.Context, dir, query string, limit int) ([]GrepMatch, error) {
+func grepWalk(ctx context.Context, dir, query string, regex bool, _ []string, limit int) ([]GrepMatch, error) {
+	var re *regexp.Regexp
 	smartLower := query == strings.ToLower(query)
+	if regex {
+		pat := query
+		if smartLower {
+			pat = "(?i)" + pat
+		}
+		var err error
+		re, err = regexp.Compile(pat)
+		if err != nil {
+			return nil, err
+		}
+	}
 	needle := query
 	if smartLower {
 		needle = strings.ToLower(query)
@@ -186,11 +226,17 @@ func grepWalk(ctx context.Context, dir, query string, limit int) ([]GrepMatch, e
 		sc := bufio.NewScanner(bytes.NewReader(data))
 		for ln := 1; sc.Scan() && len(out) < limit; ln++ {
 			txt := sc.Text()
-			hay := txt
-			if smartLower {
-				hay = strings.ToLower(txt)
+			matched := false
+			if re != nil {
+				matched = re.MatchString(txt)
+			} else {
+				hay := txt
+				if smartLower {
+					hay = strings.ToLower(txt)
+				}
+				matched = strings.Contains(hay, needle)
 			}
-			if strings.Contains(hay, needle) {
+			if matched {
 				out = append(out, GrepMatch{Path: rel, Line: ln, Text: strings.TrimSpace(txt)})
 			}
 		}

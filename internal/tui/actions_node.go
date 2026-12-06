@@ -81,8 +81,12 @@ func jsContext(c *actx) plugins.Context {
 	m := c.m
 	ctx := plugins.Context{Screen: "list", Repo: c.repo, Path: c.repo, Files: []plugins.File{}}
 	switch c.screen {
-	case onChanges:
-		ctx.Screen = "changes"
+	case onChanges, onLog:
+		if c.screen == onLog {
+			ctx.Screen = "log"
+		} else {
+			ctx.Screen = "changes"
+		}
 		if p := m.cursorPath(); p != "" {
 			ctx.File = p
 			if _, n := m.cursorText(); n > 0 {
@@ -93,10 +97,14 @@ func jsContext(c *actx) plugins.Context {
 			cm := c.row.commit
 			ctx.Commit = &plugins.Commit{Hash: cm.Hash, Subject: cm.Subject, Author: cm.Author, When: cm.When}
 		}
-	case onFiles:
-		ctx.Screen = "files"
-		if m.fs.root != "" {
-			ctx.Path = m.fs.root
+	case onFiles, onSearch:
+		if c.screen == onSearch {
+			ctx.Screen = "search"
+		} else {
+			ctx.Screen = "files"
+		}
+		if m.viewRoot != "" {
+			ctx.Path = m.viewRoot
 		}
 		if m.pv.relPath != "" {
 			ctx.File = m.pv.relPath

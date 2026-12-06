@@ -22,6 +22,7 @@ import (
 	"github.com/liliumapps/hop/internal/plugins"
 	"github.com/liliumapps/hop/internal/rank"
 	"github.com/liliumapps/hop/internal/state"
+	"github.com/liliumapps/hop/internal/views"
 )
 
 type viewMode uint8
@@ -29,7 +30,9 @@ type viewMode uint8
 const (
 	modeList viewMode = iota
 	modeChanges
+	modeLog
 	modeFiles
+	modeSearch
 )
 
 // Env is what the TUI starts from.
@@ -67,9 +70,11 @@ type Env struct {
 	ShowIgnored bool                 // initial show-ignored toggle in Files view
 	PreviewWrap bool                 // initial soft-wrap setting in preview
 	Previews    []config.PreviewRule // custom [[preview]] rules
+	Views       []string             // configured default top-bar view IDs
+	ViewSpecs   []config.ViewSpec    // custom [[view]] definitions
 
 	OpenDir    string // start directly in a repo or folder view
-	OpenMode   string // "files" | "changes" | "" (auto)
+	OpenView   string // explicit view ID to open ("changes", "files", "log", "search", custom...)
 	OpenFile   string // relative path to select and preview at start
 	DirectFile bool   // launched directly on a file (hop <file>)
 }
@@ -147,11 +152,19 @@ type model struct {
 	lastClick   int
 	lastClickAt time.Time
 
-	// screen mode
-	mode viewMode
+	// screen mode & dynamic top-bar views
+	mode       viewMode
+	viewRoot   string
+	viewIsGit  bool
+	repoCfg    config.RepoConfig
+	allViews   []views.View
+	barViews   []views.View
+	activeView views.View
+	topTabs    []tabHit
 
-	// files & rich preview
+	// files, search & rich preview
 	fs             filesState
+	sr             searchState
 	pv             previewPane
 	find           finder
 	changesPreview bool // show rich file preview instead of diff inside Changes
@@ -237,6 +250,7 @@ func newModel(env Env) *model {
 		sem:         make(chan struct{}, env.Workers),
 		input:       ti,
 		fs:          newFilesState(env.ShowIgnored),
+		sr:          newSearchState(),
 		pv:          newPreviewPane(env.PreviewWrap),
 		dsel:        -1,
 	}
@@ -255,16 +269,16 @@ func (m *model) Init() tea.Cmd {
 	if m.env.OpenDir != "" {
 		isGit := discover.IsRepo(m.env.OpenDir)
 		switch {
-		case m.env.OpenFile != "" || m.env.OpenMode == "files" || !isGit:
+		case m.env.OpenFile != "":
 			startCmd = m.openFiles(m.env.OpenDir, isGit, m.env.OpenFile, 0, m.env.DirectFile || m.hideSide)
-		case m.env.OpenMode == "changes":
-			startCmd = m.openChanges(m.env.OpenDir)
+		case m.env.OpenView != "":
+			startCmd = m.openView(m.env.OpenDir, isGit, m.env.OpenView)
 		default:
-			// Smart default (e.g. `hop .` inside a repo): honor saved project mode, else Files.
-			if p := m.st.Project(m.env.OpenDir); p != nil && p.Mode == "changes" {
-				startCmd = m.openChanges(m.env.OpenDir)
+			// Smart default (e.g. `hop .`): honor saved ActiveView, else Files.
+			if p := m.st.Project(m.env.OpenDir); p != nil && p.ActiveView != "" {
+				startCmd = m.openView(m.env.OpenDir, isGit, p.ActiveView)
 			} else {
-				startCmd = m.openFiles(m.env.OpenDir, true, "", 0, m.hideSide)
+				startCmd = m.openView(m.env.OpenDir, isGit, "files")
 			}
 		}
 	} else {
@@ -516,11 +530,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if cmd, ok := m.applyFinderMsg(msg); ok {
 		return m, cmd
 	}
+	if cmd, ok := m.applySearchMsg(msg); ok {
+		return m, cmd
+	}
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		switch m.mode {
-		case modeChanges:
+		case modeChanges, modeLog:
 			m.relayout()
 			cmds := []tea.Cmd{m.badgeCmds(), m.requestDiff()}
 			if m.changesPreview && m.pv.absPath != "" {
@@ -529,6 +546,12 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(cmds...)
 		case modeFiles:
 			m.keepFilesInView()
+			if m.pv.absPath != "" {
+				return m, m.requestPreview(m.pv.absPath, m.pv.relPath, true)
+			}
+			return m, nil
+		case modeSearch:
+			m.keepSearchInView()
 			if m.pv.absPath != "" {
 				return m, m.requestPreview(m.pv.absPath, m.pv.relPath, true)
 			}
@@ -594,10 +617,17 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.MouseMsg:
+		if m.mode != modeList && msg.Y == 0 && msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress {
+			if cmd, ok := m.handleTopBarClick(msg.X); ok {
+				return m, cmd
+			}
+		}
 		switch m.mode {
 		case modeFiles:
 			return m.filesMouse(msg)
-		case modeChanges:
+		case modeSearch:
+			return m.searchMouse(msg)
+		case modeChanges, modeLog:
 			return m.mouse(msg)
 		default:
 			return m.listMouse(msg)
@@ -609,11 +639,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.dirtyOnly && m.mode == modeList {
 			m.rebuild()
 		}
-		if m.mode == modeChanges && m.inChanges(msg.dir) {
+		if (m.mode == modeChanges || m.mode == modeLog) && m.inChanges(msg.dir) {
 			m.buildRows()
 			return m, m.requestDiff()
 		}
-		if m.mode == modeFiles && m.fs.root == msg.dir && m.fs.kind == fvRecent {
+		if m.mode == modeFiles && m.fs.root == msg.dir && (m.fs.kind == fvRecent || m.fs.view.Sort == "recent") {
 			m.rebuildFilesSidebar()
 		}
 		return m, nil
@@ -622,7 +652,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		info := msg.info
 		m.gits[msg.repo] = &info
 		fetch := m.maybeAutoFetch(msg.repo, info.fetched)
-		if m.mode == modeChanges && m.inChanges(msg.repo) {
+		if (m.mode == modeChanges || m.mode == modeLog) && m.inChanges(msg.repo) {
 			m.buildRows()
 			return m, tea.Batch(fetch, m.requestDiff())
 		}
@@ -638,7 +668,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 
 	case blameTick:
-		if msg.seq == m.blameSeq && (m.mode == modeChanges || m.mode == modeFiles) {
+		if msg.seq == m.blameSeq && m.mode != modeList {
 			return m, m.blameNow()
 		}
 		return m, nil
@@ -676,7 +706,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else if msg.err != nil && !quiet {
 			m.flash = fmt.Sprintf("%s failed: %v", msg.what, msg.err)
 		}
-		if m.mode == modeChanges && m.inChanges(msg.dir) {
+		if (m.mode == modeChanges || m.mode == modeLog) && m.inChanges(msg.dir) {
 			m.diffKey = "" // re-read the diff after any change
 			return m, tea.Batch(end, m.requestStatus(msg.dir, true), m.requestGitInfo(msg.dir))
 		}
@@ -714,13 +744,26 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m.quit()
 		}
-		// Inline file filter takes priority over single-key shortcuts.
+		// Inline filter / search inputs take priority over single-key shortcuts.
 		if m.mode == modeFiles && m.fs.filtering {
 			return m.updateFiles(msg)
+		}
+		if m.mode == modeSearch && m.sr.editing {
+			return m.updateSearch(msg)
 		}
 		if m.isPaletteKey(msg.String()) {
 			m.openPalette()
 			return m, nil
+		}
+		// Number keys 1..9 switch top-bar tabs; 0 returns to Places.
+		if m.mode != modeList {
+			ks := msg.String()
+			if len(ks) == 1 && ks[0] >= '1' && ks[0] <= '9' {
+				return m, m.openViewByIndex(int(ks[0] - '0'))
+			}
+			if ks == "0" {
+				return m.leaveRepoView()
+			}
 		}
 		// Keys bound to actions take the same path as the palette.
 		if cmd, ok := m.dispatchKey(msg); ok {
@@ -731,10 +774,12 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		switch m.mode {
-		case modeChanges:
+		case modeChanges, modeLog:
 			return m.updateChanges(msg)
 		case modeFiles:
 			return m.updateFiles(msg)
+		case modeSearch:
+			return m.updateSearch(msg)
 		}
 		mm, cmd := m.updateList(msg)
 		if m.mode == modeList && !m.quitting {

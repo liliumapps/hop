@@ -82,6 +82,44 @@ match = "*.broken"
 	if len(c.Unknown) != 1 {
 		t.Errorf("expected 1 validation warning for incomplete preview rule, got %v", c.Unknown)
 	}
+
+	// Custom views and repo-local .hop.toml parse cleanly.
+	os.WriteFile(filepath.Join(dir, "hop", "config.toml"), []byte(`
+views = ["changes", "files", "log", "search"]
+
+[[view]]
+id = "todos"
+name = "TODOs"
+kind = "grep"
+query = "TODO|FIXME"
+regex = true
+
+[[view]]
+id = "bad"
+kind = "bogus"
+`), 0o644)
+	c, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Views) != 4 || len(c.ViewSpecs) != 1 || c.ViewSpecs[0].ID != "todos" || !c.ViewSpecs[0].Regex {
+		t.Errorf("views config = %+v", c)
+	}
+	if len(c.Unknown) != 1 {
+		t.Errorf("expected 1 validation warning for invalid view kind, got %v", c.Unknown)
+	}
+
+	repoDir := t.TempDir()
+	os.WriteFile(filepath.Join(repoDir, ".hop.toml"), []byte(`
+views = ["files", "migrations"]
+[[view]]
+id = "migrations"
+include = ["sql/**/*.sql"]
+`), 0o644)
+	rc := LoadRepoConfig(repoDir)
+	if len(rc.Views) != 2 || len(rc.ViewSpecs) != 1 || rc.ViewSpecs[0].ID != "migrations" {
+		t.Errorf("repo config = %+v", rc)
+	}
 }
 
 func TestFindRoot(t *testing.T) {

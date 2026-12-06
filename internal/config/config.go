@@ -61,6 +61,11 @@ type Config struct {
 	PreviewWrap bool          `toml:"preview_wrap"` // soft-wrap long lines in code preview by default
 	Previews    []PreviewRule `toml:"preview"`      // custom external previewers ([[preview]] blocks)
 
+	// Views controls which view IDs appear in the top bar (1..9) and defines
+	// custom built-in/on-demand/project-scoped views ([[view]] blocks).
+	Views     []string   `toml:"views"`
+	ViewSpecs []ViewSpec `toml:"view"`
+
 	// Commands are custom palette commands ([[command]] blocks).
 	Commands []Command `toml:"command"`
 
@@ -93,6 +98,45 @@ type PreviewRule struct {
 	Match string `toml:"match"` // glob matched against filename or relative path, e.g. "*.parquet"
 	Run   string `toml:"run"`   // shell command; {file} {width} {height} filled in
 }
+
+// ViewSpec defines a custom view ([[view]] in config.toml or repo-local .hop.toml).
+// By default bar = false so custom views stay off the top bar until opened on demand.
+type ViewSpec struct {
+	ID           string   `toml:"id"`
+	Name         string   `toml:"name"`
+	Kind         string   `toml:"kind"`          // "files" (default) | "grep"
+	Bar          bool     `toml:"bar"`           // pin to top bar when matching (default: false)
+	HideEmpty    bool     `toml:"hide_empty"`    // hide from top bar if 0 files match
+	Repos        []string `toml:"repos"`         // repo name or path globs (supports ~ and **)
+	ExcludeRepos []string `toml:"exclude_repos"` // exclude repo names or path globs
+	Detect       []string `toml:"detect"`        // activate only if any of these files/dirs exist
+
+	// kind = "files" options
+	Include     []string `toml:"include"`      // path globs (supports **)
+	Exclude     []string `toml:"exclude"`      // path globs
+	Layout      string   `toml:"layout"`       // "" | "tree" | "flat"
+	Sort        string   `toml:"sort"`         // "" | "tree" | "name" | "recent"
+	ShowIgnored bool     `toml:"show_ignored"` // show gitignored/junk files in this view
+	Preview     string   `toml:"preview"`      // "" | "rendered" | "raw"
+	Follow      bool     `toml:"follow"`       // open preview in tail/follow mode
+
+	// kind = "grep" options
+	Query string `toml:"query"` // search pattern
+	Regex bool   `toml:"regex"` // treat Query as a regular expression
+}
+
+// RepoConfig holds optional project-local view settings loaded from <root>/.hop.toml.
+type RepoConfig struct {
+	Views     []string   `toml:"views"`
+	ViewSpecs []ViewSpec `toml:"view"`
+}
+
+var (
+	viewKind    = map[string]bool{"": true, "files": true, "grep": true}
+	viewLayout  = map[string]bool{"": true, "tree": true, "flat": true}
+	viewSort    = map[string]bool{"": true, "tree": true, "name": true, "recent": true}
+	viewPreview = map[string]bool{"": true, "rendered": true, "raw": true}
+)
 
 var (
 	commandWhere  = map[string]bool{"": true, "repo": true, "folder": true, "each": true, "any": true}
@@ -215,6 +259,32 @@ func Load() (Config, error) {
 		previews = append(previews, pr)
 	}
 	c.Previews = previews
+	var vspecs []ViewSpec
+	for i, vs := range c.ViewSpecs {
+		label := vs.ID
+		if label == "" {
+			label = fmt.Sprintf("#%d", i+1)
+		}
+		switch {
+		case strings.TrimSpace(vs.ID) == "":
+			c.Unknown = append(c.Unknown, "view "+label+" needs id")
+			continue
+		case !viewKind[vs.Kind]:
+			c.Unknown = append(c.Unknown, fmt.Sprintf("view %s: kind = %q", label, vs.Kind))
+			continue
+		case !viewLayout[vs.Layout]:
+			c.Unknown = append(c.Unknown, fmt.Sprintf("view %s: layout = %q", label, vs.Layout))
+			continue
+		case !viewSort[vs.Sort]:
+			c.Unknown = append(c.Unknown, fmt.Sprintf("view %s: sort = %q", label, vs.Sort))
+			continue
+		case !viewPreview[vs.Preview]:
+			c.Unknown = append(c.Unknown, fmt.Sprintf("view %s: preview = %q", label, vs.Preview))
+			continue
+		}
+		vspecs = append(vspecs, vs)
+	}
+	c.ViewSpecs = vspecs
 	if c.WideAt <= 0 {
 		c.WideAt = 120
 	}
@@ -225,6 +295,27 @@ func Load() (Config, error) {
 		}
 	}
 	return c, nil
+}
+
+// LoadRepoConfig reads an optional .hop.toml inside dir. Missing or unreadable
+// files return an empty RepoConfig.
+func LoadRepoConfig(dir string) RepoConfig {
+	var rc RepoConfig
+	if dir == "" {
+		return rc
+	}
+	if _, err := toml.DecodeFile(filepath.Join(dir, ".hop.toml"), &rc); err != nil {
+		return RepoConfig{}
+	}
+	var valid []ViewSpec
+	for _, vs := range rc.ViewSpecs {
+		if strings.TrimSpace(vs.ID) == "" || !viewKind[vs.Kind] || !viewLayout[vs.Layout] || !viewSort[vs.Sort] || !viewPreview[vs.Preview] {
+			continue
+		}
+		valid = append(valid, vs)
+	}
+	rc.ViewSpecs = valid
+	return rc
 }
 
 // IgnoreSet merges the default and configured ignore lists.
@@ -416,6 +507,39 @@ const Template = `# hop settings. Everything is optional; the values shown are t
 # [[preview]]
 # match = "*.parquet"
 # run   = "duckdb -c \"SELECT * FROM '{file}' LIMIT 50\""
+
+# Top-bar tabs (1..9). Built-in views:
+#   core:    changes, files, log, search
+#   focused: docs, recent, configs, data, tests, assets (on-demand unless listed)
+# views = ["changes", "files", "log", "search"]
+
+# Custom views ([[view]]). bar defaults to false (on-demand via ^v / ^k); set
+# bar = true to pin to the top bar whenever repos/detect match.
+# [[view]]
+# id           = "logs"
+# name         = "Logs"
+# kind         = "files"          # files (default) | grep
+# include      = ["**/*.log", "**/*.jsonl"]
+# show_ignored = true
+# sort         = "recent"         # tree | name | recent
+# layout       = "flat"           # tree | flat
+# follow       = true
+#
+# [[view]]
+# id    = "todos"
+# name  = "TODOs"
+# kind  = "grep"
+# query = "TODO|FIXME|HACK"
+# regex = true
+#
+# [[view]]
+# id         = "specs"
+# name       = "Specs"
+# repos      = ["~/Projects/LiliumApps/**"]   # repo name or path glob
+# detect     = ["docs/"]                      # optional file/dir markers
+# bar        = true
+# hide_empty = true
+# include    = ["docs/**/*.md", "AGENTS.md", "CLAUDE.md"]
 
 # Fetch repos you look at in the background when their last fetch is older
 # than this ("30m", "2h"). Empty: never fetch on its own.

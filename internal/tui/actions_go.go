@@ -72,9 +72,9 @@ func init() {
 		action{cat: "Go", key: "esc", on: onList,
 			when: func(c *actx) bool { return c.m.input.Value() != "" },
 			name: named("Clear filter"), run: func(c *actx) tea.Cmd { return call(c.m, (*model).back) }},
-		action{cat: "Go", key: "enter", on: onChanges, name: named("Go to repo"),
+		action{cat: "Go", key: "enter", on: onDiff, name: named("Go to repo"),
 			run: func(c *actx) tea.Cmd { _, cmd := c.m.choose(c.repo); return cmd }},
-		action{cat: "Go", key: "esc", on: onChanges, name: named("Back to list"),
+		action{cat: "Go", key: "esc", on: onDiff, name: named("Back to list"),
 			run: func(c *actx) tea.Cmd { return call(c.m, (*model).leaveChanges) }},
 
 		// Open
@@ -84,29 +84,28 @@ func init() {
 			run: func(c *actx) tea.Cmd { return c.m.open(c.place.Path) }},
 		action{cat: "Open", key: "^g", on: onList, when: hasRepo, name: named("Open git tool"),
 			run: func(c *actx) tea.Cmd { return c.m.handoff(c.repo) }},
-		action{cat: "Open", key: "o", on: onChanges, name: named("Open repo folder"),
+		action{cat: "Open", key: "o", on: onDiff, name: named("Open repo folder"),
 			run: func(c *actx) tea.Cmd { return c.m.open(c.repo) }},
-		action{cat: "Open", key: "g", on: onChanges, name: named("Open git tool"),
+		action{cat: "Open", key: "g", on: onDiff, name: named("Open git tool"),
 			run: func(c *actx) tea.Cmd { return c.m.handoff(c.repo) }},
 		action{cat: "Open", when: hasRepo,
 			name: func(c *actx) string {
-				if c.screen == onChanges {
+				if c.screen == onChanges || c.screen == onLog {
 					return "Open repo on remote"
 				}
 				return "Open on remote"
 			},
 			run: func(c *actx) tea.Cmd { return call(c.m, c.m.openRemote(c.repo, "", 0)) }},
 		action{cat: "Open", name: named("Open terminal here"),
-			when: func(c *actx) bool { return c.hasPlace || c.screen == onChanges || c.screen == onFiles },
+			when: func(c *actx) bool { return c.hasPlace || c.screen != onList },
 			run: func(c *actx) tea.Cmd {
-				switch c.screen {
-				case onChanges:
-					return c.m.terminal(c.repo)
-				case onFiles:
-					return c.m.terminal(c.m.fs.root)
-				default:
-					return c.m.terminal(c.place.Path)
+				if c.screen != onList && c.m.viewRoot != "" {
+					return c.m.terminal(c.m.viewRoot)
 				}
+				if c.repo != "" {
+					return c.m.terminal(c.repo)
+				}
+				return c.m.terminal(c.place.Path)
 			}},
 
 		// Copy
@@ -117,7 +116,7 @@ func init() {
 		action{cat: "hop", key: "?", name: named("Keys for this screen"),
 			run: func(c *actx) tea.Cmd { c.m.helpOpen = true; return nil }},
 		action{cat: "hop", key: "^r", name: named("Rescan for repos"), run: func(c *actx) tea.Cmd { return c.m.rescan() }},
-		action{cat: "hop", key: "r", on: onChanges, name: named("Refresh"), run: func(c *actx) tea.Cmd { return c.m.refreshRepo(c.repo) }},
+		action{cat: "hop", key: "r", on: onDiff, name: named("Refresh"), run: func(c *actx) tea.Cmd { return c.m.refreshRepo(c.repo) }},
 		action{cat: "hop", name: named("Reload commands"),
 			when: func(c *actx) bool { return c.m.env.StartJS != nil },
 			run:  func(c *actx) tea.Cmd { return c.m.reloadJS() }},

@@ -13,6 +13,7 @@ import (
 	"github.com/liliumapps/hop/internal/discover"
 	"github.com/liliumapps/hop/internal/filetree"
 	"github.com/liliumapps/hop/internal/git"
+	"github.com/liliumapps/hop/internal/views"
 )
 
 type fileViewKind uint8
@@ -28,9 +29,11 @@ var fileViewNames = [...]string{"Tree", "Recent", "Docs"}
 type filesState struct {
 	root          string
 	isGit         bool
+	view          views.View
 	loading       bool
-	entries       []filetree.Entry
-	tree          *filetree.Tree
+	entries       []filetree.Entry // full scanned entries for root + scanIgnored
+	scanIgnored   bool
+	tree          *filetree.Tree // tree built from active view's filtered entries
 	rows          []filetree.Row
 	flat          []filetree.Entry
 	kind          fileViewKind
@@ -68,9 +71,39 @@ func (m *model) openFiles(dir string, isGit bool, selectRel string, line int, fo
 	if dir == "" {
 		return nil
 	}
+	m.resolveProjectViews(dir, isGit)
+	v, ok := m.findView("files")
+	if !ok {
+		v = views.View{ID: "files", Name: "Files", Kind: views.KindFiles, BuiltIn: true, Layout: "tree", Sort: "tree"}
+	}
+	return m.openFilesWithView(dir, isGit, v, selectRel, line, focusPreview)
+}
+
+func (m *model) openFilesWithView(dir string, isGit bool, v views.View, selectRel string, line int, focusPreview bool) tea.Cmd {
+	if dir == "" {
+		return nil
+	}
 	m.saveProjectState()
-	sameRoot := dir == m.fs.root && len(m.fs.entries) > 0
+	m.resolveProjectViews(dir, isGit)
+
+	// Determine effective showIgnored for this view: custom views with show_ignored=true
+	// force showing ignored files without overwriting the main Files view preference.
+	wantIgnored := m.env.ShowIgnored
+	if v.ID == "files" {
+		if p := m.st.Project(dir); p != nil && p.ShowIgnored != nil {
+			wantIgnored = *p.ShowIgnored
+		}
+	} else if v.ShowIgnored {
+		wantIgnored = true
+	}
+
+	needScan := dir != m.fs.root || len(m.fs.entries) == 0 || wantIgnored != m.fs.scanIgnored
+	sameView := dir == m.fs.root && m.fs.view.ID == v.ID
+
 	m.mode = modeFiles
+	m.activeView = v
+	m.fs.view = v
+	m.fs.showIgnored = wantIgnored
 	m.changesPreview = false
 	if isGit {
 		if m.repo != dir {
@@ -91,27 +124,32 @@ func (m *model) openFiles(dir string, isGit bool, selectRel string, line int, fo
 	m.fs.filter.Blur()
 	m.fs.filter.SetValue("")
 
+	// Set sidebar view mode based on view spec (built-in "files" restores saved mode).
+	switch {
+	case v.ID == "files":
+		m.fs.kind = fvTree
+		if p := m.st.Project(dir); p != nil && p.FilesView != "" {
+			m.fs.kind = parseFileView(p.FilesView)
+		}
+	case v.Sort == "recent":
+		m.fs.kind = fvRecent
+	case v.ID == "docs":
+		m.fs.kind = fvDocs
+	default:
+		m.fs.kind = fvTree
+	}
+
 	var cmds []tea.Cmd
 	if isGit {
 		cmds = append(cmds, m.requestStatus(dir, false), m.requestGitInfo(dir))
 	}
-	if !sameRoot {
-		// Restore per-project settings for Files view.
-		m.fs.showIgnored = m.env.ShowIgnored
-		m.fs.kind = fvTree
-		savedSel := ""
+	if selectRel == "" && v.ID == "files" {
 		if p := m.st.Project(dir); p != nil {
-			if p.ShowIgnored != nil {
-				m.fs.showIgnored = *p.ShowIgnored
-			}
-			if p.FilesView != "" {
-				m.fs.kind = parseFileView(p.FilesView)
-			}
-			savedSel = p.SelectedFile
+			selectRel = p.SelectedFile
 		}
-		if selectRel == "" {
-			selectRel = savedSel
-		}
+	}
+
+	if needScan {
 		m.fs.entries = nil
 		m.fs.tree = nil
 		m.fs.rows = nil
@@ -124,7 +162,6 @@ func (m *model) openFiles(dir string, isGit bool, selectRel string, line int, fo
 		m.fs.focusPreview = focusPreview
 		m.pv.clear()
 		if selectRel != "" {
-			// Immediately kick off preview of target file while the tree scans in parallel!
 			m.pv.pendingL = line
 			cmds = append(cmds, m.requestPreview(filepath.Join(dir, filepath.FromSlash(selectRel)), selectRel, false))
 		}
@@ -132,6 +169,14 @@ func (m *model) openFiles(dir string, isGit bool, selectRel string, line int, fo
 		return tea.Batch(cmds...)
 	}
 
+	// Entries already loaded for this root; rebuild tree/flat for the selected view.
+	m.rebuildViewTree()
+	if !sameView {
+		m.fs.cur, m.fs.off = 0, 0
+		if selectRel == "" {
+			m.fs.selected = ""
+		}
+	}
 	if selectRel != "" {
 		cmds = append(cmds, m.selectFileInTree(selectRel, line, focusPreview))
 	} else {
@@ -140,6 +185,29 @@ func (m *model) openFiles(dir string, isGit bool, selectRel string, line int, fo
 		cmds = append(cmds, m.previewSelectedFile())
 	}
 	return tea.Batch(cmds...)
+}
+
+func (m *model) viewFilteredEntries() []filetree.Entry {
+	return views.FilterEntries(m.fs.view, m.fs.entries)
+}
+
+func (m *model) rebuildViewTree() {
+	var prevExpanded map[string]bool
+	hasPrev := false
+	if m.fs.view.ID == "files" {
+		if m.fs.tree != nil {
+			prevExpanded = m.fs.tree.Expanded()
+			hasPrev = true
+		} else if p := m.st.Project(m.fs.root); p != nil && p.HasExpanded {
+			prevExpanded = p.ExpandedMap()
+			hasPrev = true
+		}
+	}
+	filtered := m.viewFilteredEntries()
+	m.fs.tree = filetree.NewTree(filtered)
+	if hasPrev {
+		m.fs.tree.RestoreExpanded(prevExpanded)
+	}
 }
 
 func (m *model) loadFileTree(root string, isGit bool) tea.Cmd {
@@ -167,20 +235,10 @@ func (m *model) applyFilesMsg(msg filesMsg) tea.Cmd {
 		m.flash = "files: " + msg.err.Error()
 		return nil
 	}
-	var prevExpanded map[string]bool
-	hasPrev := false
-	if m.fs.tree != nil {
-		prevExpanded = m.fs.tree.Expanded()
-		hasPrev = true
-	} else if p := m.st.Project(msg.root); p != nil && p.HasExpanded {
-		prevExpanded = p.ExpandedMap()
-		hasPrev = true
-	}
 	m.fs.entries = msg.entries
-	m.fs.tree = filetree.NewTree(msg.entries)
-	if hasPrev {
-		m.fs.tree.RestoreExpanded(prevExpanded)
-	}
+	m.fs.scanIgnored = msg.showIgnored
+	m.resolveProjectViews(m.fs.root, m.fs.isGit)
+	m.rebuildViewTree()
 
 	target := m.fs.pendingSelect
 	line := m.fs.pendingLine
@@ -189,10 +247,10 @@ func (m *model) applyFilesMsg(msg filesMsg) tea.Cmd {
 	m.fs.pendingLine = 0
 	m.fs.pendingFocus = false
 
+	filtered := m.viewFilteredEntries()
 	if target != "" {
-		// Verify target still exists; if deleted since last run, fall back to default.
 		exists := false
-		for _, e := range msg.entries {
+		for _, e := range filtered {
 			if e.Path == target {
 				exists = true
 				break
@@ -203,8 +261,7 @@ func (m *model) applyFilesMsg(msg filesMsg) tea.Cmd {
 		}
 	}
 	if m.fs.selected == "" {
-		// Default to README.md or the first file for an immediately useful preview.
-		if def := defaultFile(msg.entries); def != "" {
+		if def := defaultFile(filtered); def != "" {
 			m.fs.tree.Reveal(def)
 			m.fs.selected = def
 		}
@@ -233,7 +290,13 @@ func defaultFile(entries []filetree.Entry) string {
 }
 
 func (m *model) isFlatFiles() bool {
-	return m.fs.kind != fvTree || m.fs.filtering || strings.TrimSpace(m.fs.filter.Value()) != ""
+	if m.fs.filtering || strings.TrimSpace(m.fs.filter.Value()) != "" {
+		return true
+	}
+	if m.fs.view.ID != "" && m.fs.view.ID != "files" {
+		return m.fs.view.Layout != "tree"
+	}
+	return m.fs.kind != fvTree
 }
 
 func (m *model) filesSidebarLen() int {
@@ -254,32 +317,36 @@ func (m *model) filesSidebarRows() int {
 func (m *model) rebuildFilesSidebar() {
 	keep := m.fs.selected
 	q := strings.TrimSpace(m.fs.filter.Value())
+	base := m.viewFilteredEntries()
 	if q != "" {
-		base := m.fs.entries
-		switch m.fs.kind {
-		case fvDocs:
-			base = filetree.Docs(base)
-		case fvRecent:
-			base, _ = m.recentFilesFor(m.fs.root, base, 0)
+		if m.fs.view.ID == "files" {
+			switch m.fs.kind {
+			case fvDocs:
+				base = filetree.Docs(base)
+			case fvRecent:
+				base, _ = m.recentFilesFor(m.fs.root, base, 0)
+			}
 		}
 		m.fs.flat = filetree.Filter(base, q, 500)
 	} else if m.fs.filtering {
 		// Empty filter input shows recent files (MRU first, then dirty/newest).
-		m.fs.flat, _ = m.recentFilesFor(m.fs.root, m.fs.entries, 200)
-	} else {
-		switch m.fs.kind {
-		case fvTree:
-			if m.fs.tree != nil {
-				m.fs.rows = m.fs.tree.Rows()
-			} else {
-				m.fs.rows = nil
-			}
-			m.fs.flat = nil
-		case fvRecent:
-			m.fs.flat, _ = m.recentFilesFor(m.fs.root, m.fs.entries, 0)
-		case fvDocs:
-			m.fs.flat = filetree.Docs(m.fs.entries)
+		m.fs.flat, _ = m.recentFilesFor(m.fs.root, base, 200)
+	} else if m.isFlatFiles() {
+		switch {
+		case m.fs.view.Sort == "recent" || (m.fs.view.ID == "files" && m.fs.kind == fvRecent):
+			m.fs.flat, _ = m.recentFilesFor(m.fs.root, base, 0)
+		case m.fs.view.ID == "docs" || (m.fs.view.ID == "files" && m.fs.kind == fvDocs):
+			m.fs.flat = filetree.Docs(base)
+		default:
+			m.fs.flat = base
 		}
+	} else {
+		if m.fs.tree != nil {
+			m.fs.rows = m.fs.tree.Rows()
+		} else {
+			m.fs.rows = nil
+		}
+		m.fs.flat = nil
 	}
 
 	n := m.filesSidebarLen()
@@ -356,13 +423,15 @@ func (m *model) selectFileInTree(rel string, line int, focusPreview bool) tea.Cm
 	m.fs.filtering = false
 	m.fs.filter.Blur()
 	m.fs.filter.SetValue("")
-	m.fs.kind = fvTree
+	if m.fs.view.ID == "files" {
+		m.fs.kind = fvTree
+	}
 	if m.fs.tree != nil {
 		m.fs.tree.Reveal(rel)
 	}
 	m.fs.selected = rel
 	m.rebuildFilesSidebar()
-	m.fs.focusPreview = focusPreview
+	m.fs.focusPreview = focusPreview || m.hideSide
 	if line > 0 {
 		m.pv.pendingL = line
 	}
@@ -384,7 +453,11 @@ func (m *model) previewSelectedFile() tea.Cmd {
 		return nil
 	}
 	abs := filepath.Join(m.fs.root, filepath.FromSlash(rel))
-	return m.requestPreview(abs, rel, false)
+	cmd := m.requestPreview(abs, rel, false)
+	if m.fs.view.Follow {
+		m.pv.follow = true
+	}
+	return cmd
 }
 
 func (m *model) stepFileInFiles(delta int) tea.Cmd {
@@ -459,18 +532,9 @@ func (m *model) leaveRepoView() (tea.Model, tea.Cmd) {
 	return m, tea.Batch(m.badgeCmds(), m.previewCmd())
 }
 
-// openPlaceSmart opens a repo in its saved mode, else Changes if dirty or Files if clean.
+// openPlaceSmart opens a repo in its saved view, else Changes if dirty or Files if clean.
 func (m *model) openPlaceSmart(repo string) tea.Cmd {
-	if p := m.st.Project(repo); p != nil && p.Mode != "" {
-		if p.Mode == "files" {
-			return m.openFiles(repo, true, "", 0, false)
-		}
-		return m.openChanges(repo)
-	}
-	if rs := m.states[repo]; rs != nil && rs.loaded && rs.st.Err == nil && !rs.st.Dirty() {
-		return m.openFiles(repo, true, "", 0, false)
-	}
-	return m.openChanges(repo)
+	return m.openView(repo, true, "")
 }
 
 func (m *model) openPlaceFiles(p string) tea.Cmd {
@@ -489,11 +553,15 @@ func (m *model) updateFiles(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.rebuildFilesSidebar()
 			return m, m.previewSelectedFile()
 		case "enter":
+			// Reveal & preview the chosen file while keeping focus on it in the file tree.
+			rel, ok := m.selectedFilePath()
 			m.fs.filtering = false
 			m.fs.filter.Blur()
-			if rel, ok := m.selectedFilePath(); ok {
-				return m, m.selectFileInTree(rel, 0, true)
+			if ok {
+				return m, m.selectFileInTree(rel, 0, false)
 			}
+			m.fs.filter.SetValue("")
+			m.rebuildFilesSidebar()
 			return m, nil
 		case "up", "ctrl+p", "ctrl+k":
 			m.fs.cur = max(0, m.fs.cur-1)
@@ -699,6 +767,12 @@ func (m *model) filesMouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 		if idx >= 0 && idx < m.filesSidebarLen() {
 			m.fs.cur = idx
 			m.syncSelectedPath()
+			if m.fs.filtering {
+				if rel, ok := m.selectedFilePath(); ok {
+					return m, m.selectFileInTree(rel, 0, false)
+				}
+				return m, nil
+			}
 			if !m.isFlatFiles() && m.fs.rows[idx].Dir {
 				m.fs.tree.Toggle(m.fs.rows[idx].Path)
 				m.rebuildFilesSidebar()
@@ -752,8 +826,11 @@ func (m *model) filesSidebar(w, h int) []string {
 		return nil
 	}
 	out := make([]string, 0, h)
-	// Header: mode label + count + ignored indicator.
-	hdrTitle := strings.ToUpper(fileViewNames[m.fs.kind])
+	// Header: mode/view label + count + ignored indicator.
+	hdrTitle := strings.ToUpper(m.fs.view.Name)
+	if m.fs.view.ID == "" || m.fs.view.ID == "files" {
+		hdrTitle = strings.ToUpper(fileViewNames[m.fs.kind])
+	}
 	if m.fs.filtering && strings.TrimSpace(m.fs.filter.Value()) == "" {
 		hdrTitle = "RECENT"
 	} else if m.fs.filtering {

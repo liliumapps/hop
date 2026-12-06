@@ -193,7 +193,7 @@ func TestPalette(t *testing.T) {
 	repo := gitRepo(t)
 	ix := place.NewIndex([]place.Place{{Path: repo, Name: "demo", Kind: place.Repo}}, 1, nil)
 	m := newModel(Env{Index: ix, Usage: place.Usage{}})
-	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 38})
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
 	if !m.pal.open {
 		t.Fatal("/ should open the palette with an empty filter")
@@ -342,11 +342,23 @@ func TestGitSidebarAndCommands(t *testing.T) {
 	drive(m, cmd)
 	drive(m, m.openChanges(repo))
 	view := ansi.Strip(m.View())
-	for _, want := range []string{"CHANGES  1", "HISTORY", "compare with base", "init", "M a.txt", "unstaged", "never fetched"} {
+	for _, want := range []string{"CHANGES  1", "M a.txt", "unstaged", "never fetched", "3 Log"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("git view missing %q:\n%s", want, view)
 		}
 	}
+	// History & compare with base live cleanly in tab 3 (Log).
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")})
+	drive(m, cmd)
+	logView := ansi.Strip(m.View())
+	for _, want := range []string{"HISTORY", "compare with base", "init"} {
+		if !strings.Contains(logView, want) {
+			t.Errorf("log view missing %q:\n%s", want, logView)
+		}
+	}
+	// Back to tab 1 (Changes).
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
+	drive(m, cmd)
 
 	// Category search: "stage" lists Stage commands first.
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(":")})
@@ -377,7 +389,9 @@ func TestGitSidebarAndCommands(t *testing.T) {
 		t.Fatalf("log = %+v", log)
 	}
 
-	// The new commit is in History; selecting it shows its diff.
+	// The new commit is in Log (tab 3); selecting it shows its diff.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")})
+	drive(m, cmd)
 	for i, r := range m.rows {
 		if r.sec == secHistory && r.commit.Subject == "Second commit" {
 			m.ccur = i
@@ -391,7 +405,9 @@ func TestGitSidebarAndCommands(t *testing.T) {
 		}
 	}
 
-	// Stash a change and see it listed.
+	// Switch back to Changes (tab 1), stash a change, and see it listed.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
+	drive(m, cmd)
 	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("three\n"), 0o644)
 	drive(m, m.refreshRepo(repo))
 	runPalette(t, m, "stash changes")

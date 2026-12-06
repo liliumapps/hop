@@ -23,7 +23,8 @@ func TestStoreSaveLoadAndPrune(t *testing.T) {
 	s.Global.HideSidebar = false
 
 	p := s.EnsureProject("/work/hop")
-	p.Mode = "files"
+	p.ActiveView = "files"
+	p.TopBar = []string{"changes", "files", "docs"}
 	p.FilesView = "docs"
 	p.ShowIgnored = BoolPtr(true)
 	p.SetExpanded(map[string]bool{"internal/tui": true, "internal": true})
@@ -34,7 +35,7 @@ func TestStoreSaveLoadAndPrune(t *testing.T) {
 	p.TouchRecent("a.go")
 	p.SavePos("README.md", 12, 5, true)
 
-	s.SetStart("/work", Start{Scopes: []string{"/work"}, Selected: "/work/hop", Repo: "/work/hop", Mode: "files"})
+	s.SetStart("/work", Start{Scopes: []string{"/work"}, Selected: "/work/hop", Repo: "/work/hop", View: "files"})
 
 	if err := s.Save(path); err != nil {
 		t.Fatalf("Save: %v", err)
@@ -48,7 +49,7 @@ func TestStoreSaveLoadAndPrune(t *testing.T) {
 		t.Errorf("global = %+v", loaded.Global)
 	}
 	lp := loaded.Project("/work/hop")
-	if lp == nil || lp.Mode != "files" || lp.FilesView != "docs" || lp.ShowIgnored == nil || !*lp.ShowIgnored || !lp.ChangesPreview {
+	if lp == nil || lp.ActiveView != "files" || len(lp.TopBar) != 3 || lp.FilesView != "docs" || lp.ShowIgnored == nil || !*lp.ShowIgnored || !lp.ChangesPreview {
 		t.Fatalf("project = %+v", lp)
 	}
 	if len(lp.RecentFiles) != 2 || lp.RecentFiles[0] != "a.go" || lp.RecentFiles[1] != "b.go" {
@@ -62,7 +63,7 @@ func TestStoreSaveLoadAndPrune(t *testing.T) {
 		t.Errorf("pos = %+v", pos)
 	}
 	st := loaded.Start("/work")
-	if st == nil || st.Selected != "/work/hop" || st.Mode != "files" {
+	if st == nil || st.Selected != "/work/hop" || st.View != "files" {
 		t.Errorf("start = %+v", st)
 	}
 

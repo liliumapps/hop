@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/liliumapps/hop/internal/config"
 	"github.com/liliumapps/hop/internal/place"
 	"github.com/liliumapps/hop/internal/state"
 )
@@ -182,7 +183,7 @@ func TestQuickOpenGrepAndLiveReload(t *testing.T) {
 		Index:      ix,
 		Usage:      place.Usage{},
 		OpenDir:    repo,
-		OpenMode:   "files",
+		OpenView:   "files",
 		OpenFile:   "docs/plan.md",
 		DirectFile: true,
 	})
@@ -214,23 +215,115 @@ func TestQuickOpenGrepAndLiveReload(t *testing.T) {
 		t.Fatalf("Quick Open did not preview CSV: rel=%q doc=%+v", m.pv.relPath, m.pv.doc)
 	}
 
-	// Repo Grep (^f) finds unique_token_xyz in src/app.go and jumps right to line 4.
+	// Repo Search (^f) opens persistent split-pane Search view and live-previews the match at line 4.
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlF})
 	drive(m, cmd)
-	if m.find.mode != finderGrep {
-		t.Fatalf("^f did not open Grep")
+	if m.mode != modeSearch || !m.sr.editing {
+		t.Fatalf("^f should open persistent Search tab with query focused: mode=%v editing=%v", m.mode, m.sr.editing)
 	}
 	typeText(m, "unique_token_xyz")
-	// Trigger grep immediately without waiting for debounce timer.
-	_, cmd = m.Update(grepTickMsg{seq: m.find.grepSeq, root: m.find.root, query: "unique_token_xyz"})
-	drive(m, cmd)
-	if len(m.find.grepHits) != 1 || m.find.grepHits[0].Path != "src/app.go" || m.find.grepHits[0].Line != 4 {
-		t.Fatalf("grep hits = %+v", m.find.grepHits)
-	}
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	drive(m, cmd)
+	if len(m.sr.matches) != 1 || m.sr.matches[0].Path != "src/app.go" || m.sr.matches[0].Line != 4 {
+		t.Fatalf("search matches = %+v", m.sr.matches)
+	}
 	if m.pv.relPath != "src/app.go" || m.pv.doc == nil || m.pv.doc.LineAt(m.pv.cur) != 4 {
-		t.Fatalf("grep jump failed: rel=%q line=%d", m.pv.relPath, m.pv.doc.LineAt(m.pv.cur))
+		t.Fatalf("live search preview failed: rel=%q line=%d", m.pv.relPath, m.pv.doc.LineAt(m.pv.cur))
+	}
+}
+
+func TestFilterEnterFocusesFileInTreeAndCustomViews(t *testing.T) {
+	repoA := richRepo(t)
+	repoB := richRepo(t)
+	os.WriteFile(filepath.Join(repoA, "src", "app.go"), []byte("package main\n\n// TODO: refactor me\nfunc RunApp() {}\n"), 0o644)
+
+	specs := []config.ViewSpec{
+		// On-demand custom grep view (bar = false)
+		{ID: "todos", Name: "TODOs", Kind: "grep", Query: "TODO|FIXME", Regex: true},
+		// Project-specific path-matched view pinned to top bar ONLY for repoA
+		{ID: "plans", Name: "Plans", Repos: []string{repoA}, Bar: true, Kind: "files", Include: []string{"docs/**/*.md"}},
+		// On-demand logs view showing gitignored .log files without polluting main Files view
+		{ID: "logs", Name: "Logs", Kind: "files", Include: []string{"**/*.log"}, ShowIgnored: true, Follow: true},
+	}
+
+	ix := place.NewIndex([]place.Place{
+		{Path: repoA, Name: "repoA", Kind: place.Repo},
+		{Path: repoB, Name: "repoB", Kind: place.Repo},
+	}, 1, nil)
+
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, ViewSpecs: specs, OpenDir: repoA, OpenView: "files"})
+	_, sizeCmd := m.Update(tea.WindowSizeMsg{Width: 160, Height: 30})
+	drive(m, tea.Batch(sizeCmd, m.Init()))
+
+	// 1) Filter view Enter opens file AND keeps focus on that file in the file tree!
+	m.fs.focusPreview = false
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	drive(m, cmd)
+	typeText(m, "plan")
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drive(m, cmd)
+	if m.fs.filtering || m.fs.focusPreview {
+		t.Fatalf("filter enter should exit filter and focus file in tree: filtering=%v focusPreview=%v", m.fs.filtering, m.fs.focusPreview)
+	}
+	if m.fs.selected != "docs/plan.md" || m.pv.relPath != "docs/plan.md" {
+		t.Fatalf("filter enter did not select & preview docs/plan.md: selected=%q rel=%q", m.fs.selected, m.pv.relPath)
+	}
+
+	// 2) Project-specific "Plans" view is tab 5 in repoA; "TODOs" and "Logs" are on-demand (not in bar).
+	if len(m.barViews) != 5 || m.barViews[4].ID != "plans" {
+		t.Fatalf("repoA barViews = %+v", m.barViews)
+	}
+	// Press 5 -> switches to Plans view showing only docs/plan.md.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("5")})
+	drive(m, cmd)
+	if m.activeView.ID != "plans" || len(m.fs.flat) != 1 || m.fs.flat[0].Path != "docs/plan.md" {
+		t.Fatalf("Plans view wrong: active=%q flat=%+v", m.activeView.ID, m.fs.flat)
+	}
+
+	// 3) Open on-demand TODOs grep view -> appears as ephemeral tab and finds TODO in src/app.go!
+	drive(m, m.openViewByID("todos"))
+	if m.mode != modeSearch || m.activeView.ID != "todos" || len(m.sr.matches) != 1 {
+		t.Fatalf("TODOs view failed: mode=%v active=%q matches=%+v", m.mode, m.activeView.ID, m.sr.matches)
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "TODOs") {
+		t.Errorf("ephemeral on-demand tab missing from top bar:\n%s", ansi.Strip(m.View()))
+	}
+
+	// 4) Open on-demand Logs view -> reveals gitignored app.log without changing main Files view!
+	drive(m, m.openViewByID("logs"))
+	if m.activeView.ID != "logs" || len(m.fs.flat) != 1 || m.fs.flat[0].Path != "app.log" || !m.pv.follow {
+		t.Fatalf("Logs view failed: active=%q flat=%+v follow=%v", m.activeView.ID, m.fs.flat, m.pv.follow)
+	}
+	// Switching back to 2 (Files) restores clean gitignore-respecting tree!
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	drive(m, cmd)
+	if m.fs.showIgnored {
+		t.Error("main Files view must remain gitignore-clean after visiting show_ignored Logs view")
+	}
+
+	// 5) Clicking a tab hitbox in row 0 switches views.
+	_ = m.View() // populate topTabs
+	var logTabX int
+	for _, th := range m.topTabs {
+		if th.id == "log" {
+			logTabX = th.x0 + 1
+		}
+	}
+	if logTabX == 0 {
+		t.Fatalf("log tab hitbox not found: %+v", m.topTabs)
+	}
+	_, cmd = m.Update(tea.MouseMsg{X: logTabX, Y: 0, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	drive(m, cmd)
+	if m.mode != modeLog {
+		t.Fatalf("clicking Log tab did not switch to modeLog: mode=%v", m.mode)
+	}
+
+	// 6) In repoB, repoA-scoped Plans view must NOT exist.
+	drive(m, m.openView(repoB, true, "files"))
+	for _, v := range m.allViews {
+		if v.ID == "plans" {
+			t.Errorf("repoA-scoped Plans view leaked into repoB")
+		}
 	}
 }
 

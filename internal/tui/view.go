@@ -105,10 +105,12 @@ func (m *model) withPrompt(frame string) string {
 
 func (m *model) frame() string {
 	switch m.mode {
-	case modeChanges:
+	case modeChanges, modeLog:
 		return m.viewChangesFrame()
 	case modeFiles:
 		return m.viewFilesFrame()
+	case modeSearch:
+		return m.viewSearchFrame()
 	default:
 		return m.viewFull()
 	}
@@ -145,7 +147,7 @@ func (m *model) footer() string {
 		if m.changesPreview {
 			pvLabel = "diff"
 		}
-		keys = [][2]string{{":", "commands"}, {"2", "files"}, {"p", pvLabel}, {"space", "stage"}, {"tab", focus}, {"/", "search"}, {"^p", "open"}, {"e", "edit"}, {"←", "back"}}
+		keys = [][2]string{{":", "commands"}, {"^v", "views"}, {"p", pvLabel}, {"space", "stage"}, {"tab", focus}, {"/", "search"}, {"^p", "open"}, {"e", "edit"}, {"0", "places"}}
 		if m.focusDiff {
 			keys = [][2]string{{":", "commands"}, {"p", pvLabel}, {"V", "select"}, {"Y", "ref"}, {"C", "snippet"}, {"/", "search"}}
 			if m.hideSide {
@@ -155,9 +157,21 @@ func (m *model) footer() string {
 			}
 			keys = append(keys, [2]string{"e", "edit"}, [2]string{"esc", "back"})
 		}
+	case modeLog:
+		if m.focusDiff {
+			keys = [][2]string{{":", "commands"}, {"V", "select"}, {"Y", "ref"}, {"C", "snippet"}, {"/", "search"}}
+			if m.hideSide {
+				keys = append(keys, [2]string{"b", "sidebar"})
+			} else {
+				keys = append(keys, [2]string{"tab", "sidebar"})
+			}
+			keys = append(keys, [2]string{"e", "edit"}, [2]string{"esc", "back"})
+		} else {
+			keys = [][2]string{{":", "commands"}, {"^v", "views"}, {"tab", "diff"}, {"/", "search"}, {"^p", "open"}, {"r", "refresh"}, {"0", "places"}}
+		}
 	case modeFiles:
 		if m.fs.filtering {
-			keys = [][2]string{{"enter", "preview"}, {"↑↓", "select"}, {"esc", "clear filter"}}
+			keys = [][2]string{{"enter", "focus in tree"}, {"↑↓", "select"}, {"esc", "clear filter"}}
 		} else if m.fs.focusPreview {
 			keys = [][2]string{{":", "commands"}, {"/", "search"}, {"V", "select"}, {"Y", "ref"}, {"C", "snippet"}}
 			if m.pv.doc != nil && m.pv.doc.CanToggleRaw {
@@ -175,10 +189,19 @@ func (m *model) footer() string {
 			}
 			keys = append(keys, [2]string{"w", "wrap"}, [2]string{"e", "edit"}, [2]string{"esc", "back"})
 		} else {
-			if m.fs.isGit {
-				keys = append(keys, [2]string{"1", "changes"})
+			keys = [][2]string{{":", "commands"}, {"^v", "views"}, {"/", "filter"}, {"^p", "open"}, {"^f", "grep"}}
+			if m.fs.view.ID == "" || m.fs.view.ID == "files" {
+				keys = append(keys, [2]string{"t", fileViewNames[(m.fs.kind+1)%3]}, [2]string{".", "ignored"})
 			}
-			keys = append(keys, [2]string{":", "commands"}, [2]string{"/", "filter"}, [2]string{"^p", "open"}, [2]string{"^f", "grep"}, [2]string{"t", fileViewNames[(m.fs.kind+1)%3]}, [2]string{".", "ignored"}, [2]string{"tab", "preview"}, [2]string{"←", "back"})
+			keys = append(keys, [2]string{"tab", "preview"}, [2]string{"0", "places"})
+		}
+	case modeSearch:
+		if m.sr.editing {
+			keys = [][2]string{{"enter", "results"}, {"↓", "first match"}, {"esc", "done"}}
+		} else if m.sr.focusRight {
+			keys = [][2]string{{":", "commands"}, {"V", "select"}, {"Y", "ref"}, {"C", "snippet"}, {"[ ]", "match"}, {"e", "edit"}, {"esc", "results"}}
+		} else {
+			keys = [][2]string{{":", "commands"}, {"^v", "views"}, {"/", "edit query"}, {"R", "regex"}, {"tab", "preview"}, {"^p", "open"}, {"e", "edit"}, {"0", "places"}}
 		}
 	default:
 		changed := "changed only"

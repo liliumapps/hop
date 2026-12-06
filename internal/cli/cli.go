@@ -40,11 +40,12 @@ const usageText = `hop - jump between repos, browse files with rich previews, an
   hop .            smart view for here: repo/files view, or workspace dashboard for folders
   hop -f [path]    browse & preview files in a folder or file (respects .gitignore)
   hop -c [repo]    open git changes & diff review for a repo (default: current repo)
+  hop --view <id>  open any built-in or custom view (log, search, docs, todos…)
   hop -s <dir>     places list scoped to <dir>
   hop -w           scoped to the nearest workspace root (root_markers), else global
   hop -  /  hop +  back / forward in this shell
 
-Inside a repo: 1 Changes · 2 Files · ^p Quick Open · ^f Grep · : or ^k Command palette · ? Help.
+Inside a repo: 1–9 Top-bar tabs · ^v Switch view · 0 Places · ^p Quick Open · ^f Search · : or ^k Palette · ? Help.
 
 Setup (once): add to ~/.zshrc    eval "$(hop init zsh)"
               or ~/.bashrc        eval "$(hop init bash)"
@@ -105,6 +106,16 @@ func run(args []string) error {
 			target = args[1]
 		}
 		return openTarget(target, "changes")
+	case "--view":
+		if len(args) < 2 {
+			return errors.New("--view needs a view id (e.g. log, search, docs)")
+		}
+		viewID := args[1]
+		target := "."
+		if len(args) > 2 {
+			target = args[2]
+		}
+		return openTarget(target, viewID)
 	case "-w", "--workspace":
 		// Scoped to the nearest folder with a root marker, else global.
 		cfg, err := config.Load()
@@ -308,7 +319,7 @@ func (s *state) best(words []string) (place.Place, bool) {
 
 type openOpts struct {
 	dir        string
-	mode       string
+	view       string
 	file       string
 	directFile bool
 }
@@ -345,14 +356,14 @@ func interactiveSmartDot() error {
 				return runTUI("", dir, openOpts{})
 			}
 		}
-		return runTUI("", "", openOpts{dir: dir, mode: "files"})
+		return runTUI("", "", openOpts{dir: dir, view: "files"})
 	}
-	// Inside a repo: honor saved project mode (changes vs files), defaulting to files.
-	return runTUI("", "", openOpts{dir: dir, mode: ""})
+	// Inside a repo: honor saved project active view, defaulting to files.
+	return runTUI("", "", openOpts{dir: dir, view: ""})
 }
 
-// openTarget opens a file or directory directly in Files or Changes view.
-func openTarget(target, mode string) error {
+// openTarget opens a file or directory directly in the requested view.
+func openTarget(target, viewID string) error {
 	abs, err := resolvePath(target)
 	if err != nil {
 		return err
@@ -374,19 +385,19 @@ func openTarget(target, mode string) error {
 		}
 		return runTUI("", "", openOpts{
 			dir:        root,
-			mode:       "files",
+			view:       "files",
 			file:       filepath.ToSlash(rel),
 			directFile: true,
 		})
 	}
-	if mode == "changes" {
+	if viewID == "changes" || viewID == "log" {
 		root := findGitRoot(abs)
 		if root == "" {
 			return fmt.Errorf("%s is not inside a git repository", target)
 		}
-		return runTUI("", "", openOpts{dir: root, mode: "changes"})
+		return runTUI("", "", openOpts{dir: root, view: viewID})
 	}
-	return runTUI("", "", openOpts{dir: abs, mode: "files"})
+	return runTUI("", "", openOpts{dir: abs, view: viewID})
 }
 
 func resolvePath(p string) (string, error) {
@@ -437,8 +448,10 @@ func runTUI(query, scope string, open openOpts) error {
 		ShowIgnored: s.cfg.ShowIgnored,
 		PreviewWrap: s.cfg.PreviewWrap,
 		Previews:    s.cfg.Previews,
+		Views:       s.cfg.Views,
+		ViewSpecs:   s.cfg.ViewSpecs,
 		OpenDir:     open.dir,
-		OpenMode:    open.mode,
+		OpenView:    open.view,
 		OpenFile:    open.file,
 		DirectFile:  open.directFile,
 		Rescan: func() *place.Index {
