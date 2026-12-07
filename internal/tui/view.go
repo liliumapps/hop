@@ -193,7 +193,7 @@ func (m *model) View() string {
 	if m.quitting || m.width == 0 {
 		return ""
 	}
-	return m.withHelp(m.withFinder(m.withPalette(m.withPrompt(m.frame()))))
+	return m.withHelp(m.withBranchPopup(m.withFinder(m.withPalette(m.withPrompt(m.frame())))))
 }
 
 // withPrompt draws an open prompt (a question or a text box) over the last
@@ -233,10 +233,10 @@ func indexOf(keys [][2]string, k string) int {
 	return 0
 }
 
-// renderShortcuts formats contextual key hints on the left and global utility
-// hints on the right with clean spacing, dropping lower-priority left hints
-// gracefully on narrow terminals so nothing is truncated mid-label.
-func renderShortcuts(left, right [][2]string, w int) string {
+// renderShortcuts formats an optional left prefix chip (e.g. clickable branch),
+// contextual key hints on the left, and global utility hints on the right with
+// clean spacing, dropping lower-priority left hints gracefully on narrow terminals.
+func renderShortcuts(prefix string, left, right [][2]string, w int) string {
 	if w <= 0 {
 		return ""
 	}
@@ -275,15 +275,23 @@ func renderShortcuts(left, right [][2]string, w int) string {
 
 	var lBuf strings.Builder
 	lW := 0
+	if prefix != "" {
+		lBuf.WriteString(prefix)
+		lW = lipgloss.Width(prefix)
+	}
+	prefDiv := sDivider.Render("  │  ")
+	prefDivW := 5
 	for i, it := range left {
 		p := pair(it)
 		pw := lipgloss.Width(p)
 		need := pw
 		if i > 0 {
 			need += sepW
+		} else if prefix != "" {
+			need += prefDivW
 		}
 		if lW+need > maxLeft {
-			if i == 0 {
+			if i == 0 && prefix == "" {
 				// Always show at least the first hint even on tiny widths.
 				lBuf.WriteString(p)
 				lW = pw
@@ -293,6 +301,9 @@ func renderShortcuts(left, right [][2]string, w int) string {
 		if i > 0 {
 			lBuf.WriteString(sep)
 			lW += sepW
+		} else if prefix != "" {
+			lBuf.WriteString(prefDiv)
+			lW += prefDivW
 		}
 		lBuf.WriteString(p)
 		lW += pw
@@ -305,9 +316,9 @@ func renderShortcuts(left, right [][2]string, w int) string {
 	return fit(" "+lBuf.String()+strings.Repeat(" ", gap)+rStr+" ", w)
 }
 
-// renderFooterWithNote renders contextual left shortcuts alongside a quiet
-// right-aligned status note (e.g. resting-cursor git blame).
-func renderFooterWithNote(left [][2]string, note string, w int) string {
+// renderFooterWithNote renders an optional left prefix chip and contextual left
+// shortcuts alongside a quiet right-aligned status note (e.g. resting-cursor git blame).
+func renderFooterWithNote(prefix string, left [][2]string, note string, w int) string {
 	if w <= 0 {
 		return ""
 	}
@@ -324,12 +335,20 @@ func renderFooterWithNote(left [][2]string, note string, w int) string {
 
 	var lBuf strings.Builder
 	lW := 0
+	if prefix != "" {
+		lBuf.WriteString(prefix)
+		lW = lipgloss.Width(prefix)
+	}
+	prefDiv := sDivider.Render("  │  ")
+	prefDivW := 5
 	for i, it := range left {
 		p := pair(it)
 		pw := lipgloss.Width(p)
 		need := pw
 		if i > 0 {
 			need += sepW
+		} else if prefix != "" {
+			need += prefDivW
 		}
 		if lW+need > maxLeft {
 			break
@@ -337,6 +356,9 @@ func renderFooterWithNote(left [][2]string, note string, w int) string {
 		if i > 0 {
 			lBuf.WriteString(sep)
 			lW += sepW
+		} else if prefix != "" {
+			lBuf.WriteString(prefDiv)
+			lW += prefDivW
 		}
 		lBuf.WriteString(p)
 		lW += pw
@@ -346,6 +368,7 @@ func renderFooterWithNote(left [][2]string, note string, w int) string {
 }
 
 func (m *model) footer() string {
+	m.branchHit = tabHit{}
 	// Single clean bottom bar across all screens: running job or transient flash
 	// takes over briefly, then returns cleanly to contextual shortcuts.
 	if jl := m.jobLine(); jl != "" {
@@ -353,6 +376,20 @@ func (m *model) footer() string {
 	}
 	if m.flash != "" {
 		return fit(" "+sYellow.Render(m.flash), m.width)
+	}
+
+	branchPrefix := ""
+	if m.mode != modeList {
+		if repo := m.activeGitRepo(); repo != "" {
+			if rs := m.states[repo]; rs != nil && rs.loaded && rs.st.Err == nil && rs.st.Branch != "" {
+				br := rs.st.Branch
+				if lipgloss.Width(br) > 22 {
+					br = ansi.Truncate(br, 22, "…")
+				}
+				branchPrefix = sCyan.Render("⎇ " + br)
+				m.branchHit = tabHit{x0: 0, x1: 2 + lipgloss.Width(branchPrefix), id: repo}
+			}
+		}
 	}
 
 	var left, right [][2]string
@@ -402,7 +439,7 @@ func (m *model) footer() string {
 		if m.logFiltering {
 			left = [][2]string{{"↑↓", "select"}, {"enter", "apply"}, {"esc", "clear"}}
 			right = [][2]string{{"^v", "views"}, {"^k", "cmd"}}
-			return renderShortcuts(left, right, m.width)
+			return renderShortcuts(branchPrefix, left, right, m.width)
 		}
 		right = [][2]string{{":", "cmd"}, {"?", "help"}}
 		if m.focusDiff {
@@ -527,10 +564,10 @@ func (m *model) footer() string {
 	// When focused in a diff/preview and resting on a blamed line, show blame quietly on the right.
 	if m.mode != modeList {
 		if k, _, _, _, _ := m.blameKey(); k != "" && k == m.blameFor && m.blameText != "" {
-			return renderFooterWithNote(left, sDim.Render(m.blameText), m.width)
+			return renderFooterWithNote(branchPrefix, left, sDim.Render(m.blameText), m.width)
 		}
 	}
-	return renderShortcuts(left, right, m.width)
+	return renderShortcuts(branchPrefix, left, right, m.width)
 }
 
 // badge summarises a repo's state.

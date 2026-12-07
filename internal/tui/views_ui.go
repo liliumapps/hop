@@ -10,7 +10,6 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/liliumapps/hop/internal/config"
-	"github.com/liliumapps/hop/internal/git"
 	"github.com/liliumapps/hop/internal/views"
 )
 
@@ -185,7 +184,7 @@ func (m *model) handleTopBarClick(x int) (tea.Cmd, bool) {
 
 // openViewSwitcher opens a fuzzy picker of all applicable views (pinned 1..9 + on-demand).
 func (m *model) openViewSwitcher() {
-	if m.mode == modeList || m.viewRoot == "" {
+	if m.mode == modeList || m.viewRoot == "" || len(m.repos) > 1 {
 		dir, isGit := m.finderTarget()
 		if dir == "" {
 			return
@@ -328,6 +327,9 @@ func (m *model) viewSwitchActions(c *actx) []action {
 	if c.screen == onList {
 		return nil
 	}
+	if len(m.allViews) == 0 && c.repo != "" {
+		m.resolveProjectViews(c.repo, true)
+	}
 	barPos := map[string]int{}
 	for i, v := range m.barViews {
 		barPos[v.ID] = i + 1
@@ -426,28 +428,11 @@ func (m *model) topBar() string {
 
 	left := b.String()
 	right := ""
-	if rs := m.states[repo]; isGit && rs != nil && rs.loaded && rs.st.Err == nil {
-		st := rs.st
-		if len(m.repos) > 1 {
-			right = sAccent.Render(filepath.Base(repo)) + "  "
-		}
-		right += sCyan.Render(st.Branch)
-		if st.Upstream != "" {
-			right += sDim.Render(" → " + st.Upstream)
-		}
-		if st.Ahead > 0 {
-			right += sGreen.Render(fmt.Sprintf("  ↑%d", st.Ahead))
-		}
-		if st.Behind > 0 {
-			right += sRed.Render(fmt.Sprintf("  ↓%d", st.Behind))
-		}
-		if g := m.gits[repo]; g != nil && g.loaded {
-			if g.fetched.IsZero() {
-				right += sDimmer.Render("  ·  never fetched")
-			} else {
-				right += sDimmer.Render("  ·  fetched " + shortWhen(git.Ago(g.fetched)))
-			}
-		}
+	if len(m.repos) > 1 && repo != "" {
+		right = sAccent.Render(filepath.Base(repo))
+	}
+	if right == "" {
+		return fit(left, m.width)
 	}
 	gap := m.width - lipgloss.Width(left) - lipgloss.Width(right) - 1
 	if gap < 2 {

@@ -194,6 +194,9 @@ func init() {
 		action{cat: "Search", key: "r", on: onSearch, name: named("Re-run search & reload preview"),
 			run: func(c *actx) tea.Cmd {
 				cmds := []tea.Cmd{c.m.runSearchNow()}
+				if c.m.sr.isGit {
+					cmds = append(cmds, c.m.requestStatus(c.m.sr.root, true), c.m.requestGitInfo(c.m.sr.root))
+				}
 				if c.m.pv.absPath != "" {
 					c.m.pv.key = ""
 					cmds = append(cmds, c.m.requestPreview(c.m.pv.absPath, c.m.pv.relPath, true))
@@ -283,7 +286,7 @@ func init() {
 			run: func(c *actx) tea.Cmd {
 				cmds := []tea.Cmd{c.m.loadFileTree(c.m.fs.root, c.m.fs.isGit)}
 				if c.m.fs.isGit {
-					cmds = append(cmds, c.m.requestStatus(c.m.fs.root, true))
+					cmds = append(cmds, c.m.requestStatus(c.m.fs.root, true), c.m.requestGitInfo(c.m.fs.root))
 				}
 				if c.m.pv.absPath != "" {
 					c.m.pv.key = ""
@@ -412,6 +415,16 @@ func init() {
 					return nil
 				}
 				return c.m.copy(u)
+			}},
+		action{cat: "Open", on: onFiles | onSearch,
+			when: func(c *actx) bool { return c.m.viewIsGit && c.m.pv.relPath != "" },
+			name: named("Open this line on remote"),
+			run: func(c *actx) tea.Cmd {
+				ln := 0
+				if c.m.pv.doc != nil {
+					ln = c.m.pv.doc.LineAt(c.m.pv.cur)
+				}
+				return call(c.m, c.m.openRemote(c.m.viewRoot, c.m.pv.relPath, ln))
 			}},
 
 		// Open / Go from Files & Search views

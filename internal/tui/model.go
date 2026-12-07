@@ -161,6 +161,8 @@ type model struct {
 	barViews   []views.View
 	activeView views.View
 	topTabs    []tabHit
+	branchHit  tabHit
+	bp         branchPopup
 
 	// files, search & rich preview
 	fs             filesState
@@ -650,6 +652,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if m.bp.open {
+			return m.branchPopupMouse(msg)
+		}
 		if m.pal.open {
 			return m.paletteMouse(msg)
 		}
@@ -659,6 +664,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.mode != modeList && msg.Y == 0 && msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress {
 			if cmd, ok := m.handleTopBarClick(msg.X); ok {
 				return m, cmd
+			}
+		}
+		if m.mode != modeList && m.height > 0 && msg.Y == m.height-1 && msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress {
+			if m.branchHit.id != "" && msg.X >= m.branchHit.x0 && msg.X < m.branchHit.x1 {
+				return m, m.openBranchPopup()
 			}
 		}
 		if m.mode != modeList {
@@ -763,7 +773,21 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.mode == modeFiles && m.fs.root == msg.dir {
 			cmds := []tea.Cmd{end, m.loadFileTree(m.fs.root, m.fs.isGit)}
 			if m.fs.isGit {
-				cmds = append(cmds, m.requestStatus(msg.dir, true))
+				cmds = append(cmds, m.requestStatus(msg.dir, true), m.requestGitInfo(msg.dir))
+			}
+			if m.filesDiff {
+				m.diffKey = ""
+				cmds = append(cmds, m.requestFilesDiff())
+			} else if m.pv.absPath != "" {
+				m.pv.key = ""
+				cmds = append(cmds, m.requestPreview(m.pv.absPath, m.pv.relPath, true))
+			}
+			return m, tea.Batch(cmds...)
+		}
+		if m.mode == modeSearch && m.sr.root == msg.dir {
+			cmds := []tea.Cmd{end}
+			if m.sr.isGit {
+				cmds = append(cmds, m.requestStatus(msg.dir, true), m.requestGitInfo(msg.dir))
 			}
 			if m.pv.absPath != "" {
 				m.pv.key = ""
@@ -771,12 +795,15 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Batch(cmds...)
 		}
-		return m, tea.Batch(end, m.requestStatus(msg.dir, true))
+		return m, tea.Batch(end, m.requestStatus(msg.dir, true), m.requestGitInfo(msg.dir))
 
 	case tea.KeyMsg:
 		m.flash = ""
 		if m.prompt.active {
 			return m.updatePrompt(msg)
+		}
+		if m.bp.open {
+			return m.updateBranchPopup(msg)
 		}
 		if m.pal.open {
 			return m.updatePalette(msg)

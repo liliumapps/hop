@@ -307,6 +307,9 @@ func (m *model) previewBody(w, h int) []string {
 	if !ok || w < 20 {
 		return nil
 	}
+	if p.Kind == place.Group {
+		return m.wsPreviewBody(p, w, h)
+	}
 	iw := max(1, w-1)
 	var out []string
 	add := func(s string) {
@@ -403,8 +406,7 @@ func (m *model) previewBody(w, h int) []string {
 		}
 	}
 
-	switch p.Kind {
-	case place.Repo:
+	if p.Kind == place.Repo {
 		if units := m.ix.Units(p.Path); len(units) > 0 {
 			section(fmt.Sprintf("Packages (%d)", len(units)))
 			var names []string
@@ -413,8 +415,6 @@ func (m *model) previewBody(w, h int) []string {
 			}
 			add("  " + sCyan.Render(wrapJoin(names, iw-2)))
 		}
-	case place.Group:
-		m.wsPreview(p, iw, add, section)
 	}
 
 	if pv != nil && pv.readme != "" {

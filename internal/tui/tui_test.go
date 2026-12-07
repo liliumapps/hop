@@ -342,10 +342,29 @@ func TestGitSidebarAndCommands(t *testing.T) {
 	drive(m, cmd)
 	drive(m, m.openChanges(repo))
 	view := ansi.Strip(m.View())
-	for _, want := range []string{"CHANGES  1", "M a.txt", "unstaged", "never fetched", "3 Log"} {
+	for _, want := range []string{"CHANGES  1", "M a.txt", "unstaged", "⎇ ", "3 Log"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("git view missing %q:\n%s", want, view)
 		}
+	}
+	// Clicking the bottom branch chip opens the popup with upstream & fetch details.
+	if m.branchHit.id == "" {
+		t.Fatal("expected clickable bottom branch chip hit bounds")
+	}
+	_, cmd = m.Update(tea.MouseMsg{X: m.branchHit.x0 + 1, Y: m.height - 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	drive(m, cmd)
+	if !m.bp.open {
+		t.Fatal("clicking bottom branch chip should open branch popup")
+	}
+	bpView := ansi.Strip(m.View())
+	for _, want := range []string{"Branch · ", "Upstream", "never fetched", "Fetch from remote"} {
+		if !strings.Contains(bpView, want) {
+			t.Errorf("branch popup missing %q:\n%s", want, bpView)
+		}
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.bp.open {
+		t.Fatal("esc should close branch popup")
 	}
 	// History & compare with base live cleanly in tab 3 (Log).
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")})
@@ -470,7 +489,7 @@ func TestWorkspaceDashboard(t *testing.T) {
 	drive(m, m.badgeCmds())
 	drive(m, m.previewCmd())
 	view := ansi.Strip(m.View())
-	for _, want := range []string{"REPO", "BRANCH", "STATE", "src/Alpha", "mainline", "✓", "●1", "2 of 3 repos need attention", "Needs attention", "mainline ×3", "Recent activity", "start Gamma"} {
+	for _, want := range []string{"REPO", "BRANCH", "STATE", "src/Alpha", "mainline", "✓", "●1", "2 of 3 repos need attention", "NEEDS ATTENTION", "CLEAN", "mainline ×3", "RECENT ACTIVITY", "start Gamma"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("dashboard missing %q:\n%s", want, view)
 		}

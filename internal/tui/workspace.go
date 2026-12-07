@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -11,21 +12,37 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/liliumapps/hop/internal/git"
 	"github.com/liliumapps/hop/internal/place"
+	"github.com/liliumapps/hop/internal/preview"
 )
 
 // A folder of repos (a workspace) gets a dashboard: aligned columns in the
 // list, a summary in the preview, and folder-wide commands.
 
-const wsMaxRepos = 40 // repos summarised per folder
+const (
+	wsMaxRepos   = 40 // repos summarised per folder
+	wsMaxEntries = 24 // top-level entries sampled for non-git folder previews
+)
 
-// wsInfo is the per-folder summary: each repo's latest commit and fetch time.
+type folderEntry struct {
+	name  string
+	isDir bool
+	size  int64
+}
+
+// wsInfo is the per-folder summary: each repo's latest commit, fetch time, and
+// top-level directory entries (for non-git / mixed folder previews).
 type wsInfo struct {
-	loading bool
-	latest  map[string]git.Commit
-	fetched map[string]time.Time
+	loading   bool
+	latest    map[string]git.Commit
+	fetched   map[string]time.Time
+	entries   []folderEntry
+	dirCount  int
+	fileCount int
 }
 
 type wsMsg struct {
@@ -68,6 +85,7 @@ func (m *model) requestWorkspace(dir string) tea.Cmd {
 		sem := m.sem
 		cmds = append(cmds, func() tea.Msg {
 			info := wsInfo{latest: map[string]git.Commit{}, fetched: map[string]time.Time{}}
+			info.entries, info.dirCount, info.fileCount = readFolderEntries(dir)
 			var mu sync.Mutex
 			var wg sync.WaitGroup
 			for _, r := range repos {
@@ -127,87 +145,512 @@ func (m *model) wsSummary(dir string) (attention, loaded, total int) {
 	return attention, loaded, len(repos)
 }
 
-// wsPreview describes a folder: repos needing attention, branches in use,
-// and recent commits across its repos.
-func (m *model) wsPreview(p place.Place, w int, add, section func(string)) {
+// readFolderEntries samples top-level non-hidden directories and files in dir.
+func readFolderEntries(dir string) ([]folderEntry, int, int) {
+	des, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, 0, 0
+	}
+	var dirs, files []folderEntry
+	for _, de := range des {
+		name := de.Name()
+		if strings.HasPrefix(name, ".") || name == "node_modules" {
+			continue
+		}
+		if de.IsDir() {
+			dirs = append(dirs, folderEntry{name: name, isDir: true})
+			continue
+		}
+		var sz int64
+		if fi, ierr := de.Info(); ierr == nil {
+			sz = fi.Size()
+		}
+		files = append(files, folderEntry{name: name, size: sz})
+	}
+	sort.Slice(dirs, func(i, j int) bool { return strings.ToLower(dirs[i].name) < strings.ToLower(dirs[j].name) })
+	sort.Slice(files, func(i, j int) bool { return strings.ToLower(files[i].name) < strings.ToLower(files[j].name) })
+	all := make([]folderEntry, 0, min(wsMaxEntries, len(dirs)+len(files)))
+	all = append(all, dirs...)
+	all = append(all, files...)
+	if len(all) > wsMaxEntries {
+		all = all[:wsMaxEntries]
+	}
+	return all, len(dirs), len(files)
+}
+
+func formatCompactSize(n int64) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}
+
+// wsPreviewBody renders the redesigned Home folder preview: a tight 2-line split
+// header with health rollup, color-coded repo status chips, compact clean-repo
+// summary, tight Recent Activity columns, Branches, non-git Contents, and README.
+func (m *model) wsPreviewBody(p place.Place, w, h int) []string {
+	iw := max(1, w-1)
+	var out []string
+	add := func(s string) {
+		if s == "" {
+			out = append(out, fit("", w))
+			return
+		}
+		out = append(out, fit(" "+s, w))
+	}
+	section := func(title, count string) {
+		if len(out) > 0 && out[len(out)-1] != fit("", w) {
+			add("")
+		}
+		if count != "" {
+			add(sSection.Render(title) + sDim.Render("  "+count))
+		} else {
+			add(sSection.Render(title))
+		}
+	}
+
 	repos := m.wsRepos(p.Path)
+	ws := m.ws[p.Path]
+	pv := m.previews[p.Path]
+
 	rel := func(r string) string {
-		s, _ := filepath.Rel(p.Path, r)
+		s, err := filepath.Rel(p.Path, r)
+		if err != nil || s == "." {
+			return filepath.Base(r)
+		}
 		return filepath.ToSlash(s)
 	}
-	nameW := 12
-	for _, r := range repos {
-		nameW = max(nameW, len(rel(r)))
-	}
-	nameW = min(nameW, w/2)
 
-	var attention []string
-	branches := map[string]int{}
+	// Collect per-repo metrics for workspaces that contain git repos.
+	type attItem struct {
+		name string
+		st   git.Status
+	}
+	var attention []attItem
+	var clean []string
+	branches := map[string][]string{}
+	loaded, dirtyRepos, pushRepos, pullRepos, stashCount := 0, 0, 0, 0, 0
+	baseCounts := map[string]int{}
+	for _, r := range repos {
+		baseCounts[filepath.Base(r)]++
+	}
+	shortRepo := func(r string) string {
+		if baseCounts[filepath.Base(r)] == 1 {
+			return filepath.Base(r)
+		}
+		return rel(r)
+	}
 	for _, r := range repos {
 		rs := m.states[r]
 		if rs == nil || !rs.loaded || rs.st.Err != nil {
 			continue
 		}
-		branches[rs.st.Branch]++
-		if why := needsAttention(rs.st); why != "" {
-			attention = append(attention, "  "+fit(rel(r), nameW)+"  "+sYellow.Render(why))
+		loaded++
+		st := rs.st
+		if st.Branch != "" {
+			branches[st.Branch] = append(branches[st.Branch], shortRepo(r))
+		}
+		if st.Dirty() {
+			dirtyRepos++
+		}
+		if st.Ahead > 0 {
+			pushRepos++
+		}
+		if st.Behind > 0 {
+			pullRepos++
+		}
+		stashCount += st.Stashes
+		if needsAttention(st) != "" {
+			attention = append(attention, attItem{name: rel(r), st: st})
+		} else {
+			clean = append(clean, shortRepo(r))
 		}
 	}
-	add(sDim.Render(fmt.Sprintf("%d repos", len(repos))))
+
+	// Row 0 & Row 1: compact left/right-split folder header + hairline rule.
+	left0 := " " + sTitle.Render(p.Name) + sDimmer.Render("  folder")
+	left1 := " " + sDim.Render(tildify(p.Path))
+	var right0, right1 string
+	if len(repos) > 0 {
+		r0 := []string{sDim.Render(fmt.Sprintf("%d repo%s", len(repos), plural(len(repos))))}
+		switch {
+		case loaded < len(repos):
+			r0 = append(r0, sDimmer.Render(fmt.Sprintf("%d/%d loaded", loaded, len(repos))))
+		case dirtyRepos > 0:
+			r0 = append(r0, sYellow.Render(fmt.Sprintf("%d dirty", dirtyRepos)))
+		default:
+			r0 = append(r0, sGreen.Render("all clean"))
+		}
+		right0 = strings.Join(r0, sDimmer.Render(" · "))
+
+		var r1 []string
+		if pushRepos > 0 {
+			r1 = append(r1, sGreen.Render(fmt.Sprintf("↑%d push", pushRepos)))
+		}
+		if pullRepos > 0 {
+			r1 = append(r1, sRed.Render(fmt.Sprintf("↓%d pull", pullRepos)))
+		}
+		if stashCount > 0 {
+			r1 = append(r1, sAccent.Render(fmt.Sprintf("≡%d stash", stashCount)))
+		}
+		if ws != nil && len(ws.fetched) > 0 {
+			var newest time.Time
+			for _, t := range ws.fetched {
+				if t.After(newest) {
+					newest = t
+				}
+			}
+			if !newest.IsZero() {
+				r1 = append(r1, sDimmer.Render("fetched "+shortWhen(git.Ago(newest))))
+			}
+		}
+		right1 = strings.Join(r1, sDimmer.Render(" · "))
+	} else if ws != nil && !ws.loading {
+		var parts []string
+		if ws.dirCount > 0 {
+			parts = append(parts, sDim.Render(fmt.Sprintf("%d folder%s", ws.dirCount, plural(ws.dirCount))))
+		}
+		if ws.fileCount > 0 {
+			parts = append(parts, sDim.Render(fmt.Sprintf("%d file%s", ws.fileCount, plural(ws.fileCount))))
+		}
+		if len(parts) == 0 {
+			parts = append(parts, sDimmer.Render("empty"))
+		}
+		right0 = strings.Join(parts, sDimmer.Render(" · "))
+	}
+	out = append(out, joinEnds(left0, right0, w))
+	if right1 != "" {
+		out = append(out, joinEnds(left1, right1, w))
+	} else {
+		out = append(out, fit(left1, w))
+	}
+	add(sDivider.Render(strings.Repeat("─", max(0, iw-1))))
+
+	if len(repos) == 0 {
+		m.wsNonGitBody(ws, pv, iw, h, &out, add, section)
+		if len(out) > h {
+			out = out[:h]
+		}
+		return out
+	}
+
+	// ---- Workspace with git repos ----
+	rem := func() int { return h - len(out) }
+
+	// 1) NEEDS ATTENTION (or all-clean banner)
 	if len(attention) > 0 {
-		section("Needs attention")
-		for i, a := range attention {
-			if i == previewRepos {
-				add(sDim.Render(fmt.Sprintf("  … %d more   tab shows only these", len(attention)-i)))
+		add(sSection.Render("NEEDS ATTENTION") + sDim.Render(fmt.Sprintf("  %d", len(attention))))
+		maxAtt := min(len(attention), max(3, min(previewRepos, rem()/2+1)))
+		attW := 10
+		for i := 0; i < maxAtt; i++ {
+			attW = max(attW, lipgloss.Width(attention[i].name))
+		}
+		attW = min(attW, max(12, min(26, iw*44/100)))
+		badgeW := max(8, iw-2-attW-2)
+		for i := 0; i < maxAtt && rem() > 0; i++ {
+			it := attention[i]
+			add("  " + fit(it.name, attW) + "  " + formatRepoStatusChips(it.st, badgeW))
+		}
+		if len(attention) > maxAtt && rem() > 0 {
+			add(sDim.Render(fmt.Sprintf("  … %d more   tab shows only these", len(attention)-maxAtt)))
+		}
+	} else if loaded > 0 && rem() > 0 {
+		add(sGreen.Render(fmt.Sprintf("✓ all %d repo%s clean and in sync", len(repos), plural(len(repos)))))
+	}
+
+	// 2) CLEAN repos (compact wrapped 1–2 line rollup)
+	if len(clean) > 0 && rem() >= 3 {
+		sort.Strings(clean)
+		maxLines := 2
+		if len(attention) == 0 {
+			maxLines = 3
+		}
+		title := "CLEAN"
+		if len(attention) == 0 {
+			title = "REPOS"
+		}
+		section(title, fmt.Sprintf("%d", len(clean)))
+		for _, ln := range packNames(clean, iw-2, maxLines) {
+			if rem() <= 0 {
 				break
 			}
-			add(a)
+			add("  " + sDim.Render(ln))
 		}
-	} else if len(branches) > 0 {
-		add(sGreen.Render("all clean and in sync"))
 	}
-	if len(branches) > 0 {
-		section("Branches")
-		type bc struct {
-			b string
-			n int
-		}
-		var list []bc
-		for b, n := range branches {
-			list = append(list, bc{b, n})
-		}
-		sort.Slice(list, func(i, j int) bool { return list[i].n > list[j].n || list[i].n == list[j].n && list[i].b < list[j].b })
-		var parts []string
-		for _, x := range list {
-			parts = append(parts, sCyan.Render(x.b)+sDim.Render(fmt.Sprintf(" ×%d", x.n)))
-		}
-		add("  " + strings.Join(parts, "   "))
-	}
-	if ws := m.ws[p.Path]; ws != nil && len(ws.latest) > 0 {
+
+	// 3) RECENT ACTIVITY (tight per-section repo column so commit subjects breathe)
+	if ws != nil && len(ws.latest) > 0 && rem() >= 3 {
 		type rc struct {
 			repo string
+			name string
 			c    git.Commit
 			at   time.Duration
 		}
-		var list []rc
+		list := make([]rc, 0, len(ws.latest))
 		for r, c := range ws.latest {
-			list = append(list, rc{r, c, parseAgo(c.When)})
+			list = append(list, rc{repo: r, name: shortRepo(r), c: c, at: parseAgo(c.When)})
 		}
-		sort.Slice(list, func(i, j int) bool { return list[i].at < list[j].at })
-		section("Recent activity")
-		for i, x := range list {
-			if i == 5 {
-				break
+		sort.Slice(list, func(i, j int) bool {
+			if list[i].at != list[j].at {
+				return list[i].at < list[j].at
 			}
-			when := shortWhen(x.c.When)
-			hash := x.c.Hash
-			if len(hash) > 7 {
-				hash = hash[:7]
+			return list[i].name < list[j].name
+		})
+		// Leave room for BRANCHES if there are non-default/multiple branches and height allows.
+		showBranches := shouldShowBranches(branches)
+		reserve := 0
+		if showBranches && rem() >= 7 {
+			reserve = 2 + min(len(branches), 2)
+		}
+		maxRecent := min(5, min(len(list), max(1, rem()-2-reserve)))
+		if maxRecent > 0 {
+			section("RECENT ACTIVITY", "")
+			rcW := 8
+			for i := 0; i < maxRecent; i++ {
+				rcW = max(rcW, lipgloss.Width(list[i].name))
 			}
-			room := max(4, w-2-nameW-2-8-len(when)-2)
-			add("  " + fit(rel(x.repo), nameW) + "  " + sOrange.Render(fit(hash, 7)) + " " + fit(x.c.Subject, room) + "  " + sDim.Render(when))
+			rcW = min(rcW, max(10, min(18, iw*30/100)))
+			for i := 0; i < maxRecent && rem() > 0; i++ {
+				x := list[i]
+				when := shortWhen(x.c.When)
+				hash := x.c.Hash
+				if len(hash) > 7 {
+					hash = hash[:7]
+				}
+				subjW := max(4, iw-2-rcW-2-8-lipgloss.Width(when)-3)
+				add("  " + fit(x.name, rcW) + "  " + sOrange.Render(fit(hash, 7)) + " " + fit(x.c.Subject, subjW) + "  " + sDim.Render(when))
+			}
 		}
 	}
+
+	// 4) BRANCHES (shown when multiple branches or a non-main/master branch is active)
+	if shouldShowBranches(branches) && rem() >= 3 {
+		type bc struct {
+			b     string
+			repos []string
+		}
+		list := make([]bc, 0, len(branches))
+		for b, rs := range branches {
+			sort.Strings(rs)
+			list = append(list, bc{b: b, repos: rs})
+		}
+		sort.Slice(list, func(i, j int) bool {
+			if len(list[i].repos) != len(list[j].repos) {
+				return len(list[i].repos) > len(list[j].repos)
+			}
+			return list[i].b < list[j].b
+		})
+		section("BRANCHES", "")
+		if len(list) == 1 {
+			x := list[0]
+			add("  " + sCyan.Render(x.b) + sDim.Render(fmt.Sprintf(" ×%d", len(x.repos))))
+		} else {
+			for i, x := range list {
+				if rem() <= 0 {
+					break
+				}
+				if i == 3 && len(list) > 4 {
+					add("  " + sDimmer.Render(fmt.Sprintf("+%d more branches", len(list)-i)))
+					break
+				}
+				line := sCyan.Render(x.b) + sDim.Render(fmt.Sprintf(" ×%d", len(x.repos)))
+				if x.b != "main" && x.b != "master" && len(x.repos) <= 3 {
+					line += sDimmer.Render("  (" + strings.Join(x.repos, ", ") + ")")
+				}
+				add("  " + line)
+			}
+		}
+	}
+
+	// 5) README excerpt if remaining space permits
+	if pv != nil && pv.readme != "" && rem() >= 4 {
+		section("README", "")
+		bodyRem := rem()
+		if pv.readmeIsMD {
+			for _, l := range preview.RenderExcerpt(pv.readme, iw-2, min(bodyRem, 10)) {
+				add("  " + l)
+			}
+		} else {
+			for _, l := range wrap(pv.readme, iw-2, min(bodyRem, 6)) {
+				add("  " + sDim.Render(l))
+			}
+		}
+	}
+
+	if len(out) > h {
+		out = out[:h]
+	}
+	return out
+}
+
+func (m *model) wsNonGitBody(ws *wsInfo, pv *previewCache, iw, h int, out *[]string, add func(string), section func(string, string)) {
+	rem := func() int { return h - len(*out) }
+	if ws == nil || ws.loading {
+		add(sDim.Render("loading folder…"))
+		return
+	}
+	if len(ws.entries) == 0 {
+		add(sDimmer.Render("(empty folder)"))
+	} else {
+		add(sSection.Render("CONTENTS"))
+		reserveReadme := 0
+		if pv != nil && pv.readme != "" && rem() >= 8 {
+			reserveReadme = min(7, rem()/2)
+		}
+		availRows := max(1, rem()-reserveReadme)
+		twoCol := iw >= 46 && len(ws.entries) > 1
+		shown := 0
+		if twoCol {
+			colW := (iw - 4) / 2
+			maxRows := min(availRows, (len(ws.entries)+1)/2)
+			if len(ws.entries) > maxRows*2 && maxRows > 1 {
+				maxRows--
+			}
+			for r := 0; r < maxRows && rem() > 0; r++ {
+				li := r * 2
+				ri := li + 1
+				leftCell := formatFolderCell(ws.entries[li], colW)
+				if ri < len(ws.entries) {
+					rightCell := formatFolderCell(ws.entries[ri], colW)
+					add("  " + leftCell + "  " + rightCell)
+					shown += 2
+				} else {
+					add("  " + leftCell)
+					shown++
+				}
+			}
+		} else {
+			maxRows := min(availRows, len(ws.entries))
+			if len(ws.entries) > maxRows && maxRows > 1 {
+				maxRows--
+			}
+			for i := 0; i < maxRows && rem() > 0; i++ {
+				add("  " + formatFolderCell(ws.entries[i], iw-2))
+				shown++
+			}
+		}
+		totalItems := ws.dirCount + ws.fileCount
+		if totalItems > shown && rem() > 0 {
+			add(sDimmer.Render(fmt.Sprintf("  … %d more   ^p browse files", totalItems-shown)))
+		}
+	}
+	if pv != nil && pv.readme != "" && rem() >= 4 {
+		section("README", "")
+		bodyRem := rem()
+		if pv.readmeIsMD {
+			for _, l := range preview.RenderExcerpt(pv.readme, iw-2, min(bodyRem, 12)) {
+				add("  " + l)
+			}
+		} else {
+			for _, l := range wrap(pv.readme, iw-2, min(bodyRem, 6)) {
+				add("  " + sDim.Render(l))
+			}
+		}
+	}
+}
+
+func formatFolderCell(e folderEntry, w int) string {
+	if e.isDir {
+		return fit(sDim.Render("▸ ")+sOrange.Render(e.name+"/"), w)
+	}
+	sz := formatCompactSize(e.size)
+	nameW := max(4, w-2-len(sz)-1)
+	return "  " + fit(e.name, nameW) + " " + sDim.Render(sz)
+}
+
+func formatRepoStatusChips(st git.Status, maxW int) string {
+	s, mo, u, c := st.Counts()
+	var parts []string
+	if c > 0 {
+		parts = append(parts, sRed.Render(fmt.Sprintf("!%d", c)))
+	}
+	if n := s + mo + u; n > 0 {
+		parts = append(parts, sYellow.Render(fmt.Sprintf("●%d", n)))
+	}
+	if st.Ahead > 0 {
+		parts = append(parts, sGreen.Render(fmt.Sprintf("↑%d", st.Ahead)))
+	}
+	if st.Behind > 0 {
+		parts = append(parts, sRed.Render(fmt.Sprintf("↓%d", st.Behind)))
+	}
+	if st.Stashes > 0 {
+		parts = append(parts, sAccent.Render(fmt.Sprintf("≡%d", st.Stashes)))
+	}
+	base := strings.Join(parts, "  ")
+	if st.Branch != "" && st.Branch != "main" && st.Branch != "master" {
+		rem := maxW - lipgloss.Width(base) - 4
+		if rem >= 6 {
+			br := st.Branch
+			if lipgloss.Width(br) > rem {
+				br = ansi.Truncate(br, rem, "…")
+			}
+			if base != "" {
+				base += "  "
+			}
+			base += sCyan.Render("⎇ " + br)
+		}
+	}
+	return base
+}
+
+func shouldShowBranches(branches map[string][]string) bool {
+	if len(branches) == 0 {
+		return false
+	}
+	if len(branches) > 1 {
+		return true
+	}
+	for b := range branches {
+		return b != "main" && b != "master"
+	}
+	return false
+}
+
+// packNames packs names with " · " into at most maxLines lines of width w,
+// appending "· +N more" when additional names remain.
+func packNames(names []string, w, maxLines int) []string {
+	if len(names) == 0 || w < 8 || maxLines <= 0 {
+		return nil
+	}
+	var lines []string
+	cur := ""
+	for i, name := range names {
+		sep := ""
+		if cur != "" {
+			sep = " · "
+		}
+		cand := cur + sep + name
+		lastLine := len(lines) == maxLines-1
+		remAfter := len(names) - i - 1
+		reserve := 0
+		if lastLine && remAfter > 0 {
+			reserve = len(fmt.Sprintf(" · +%d more", remAfter))
+		}
+		if lipgloss.Width(cand)+reserve <= w || (cur == "" && (!lastLine || remAfter == 0)) {
+			cur = cand
+			continue
+		}
+		if lastLine {
+			more := fmt.Sprintf("+%d more", len(names)-i)
+			if cur != "" {
+				cur += " · " + more
+			} else {
+				cur = more
+			}
+			lines = append(lines, cur)
+			return lines
+		}
+		lines = append(lines, cur)
+		cur = name
+	}
+	if cur != "" {
+		lines = append(lines, cur)
+	}
+	return lines
 }
 
 // parseAgo turns "3 days ago" into a duration for sorting.

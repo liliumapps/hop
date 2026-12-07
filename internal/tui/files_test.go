@@ -928,3 +928,245 @@ func TestPreviewLeftArrowStaysInFileAndEscReturnsToTree(t *testing.T) {
 		t.Fatalf("Esc should return focus to file tree: mode=%v focusPreview=%v", m.mode, m.fs.focusPreview)
 	}
 }
+
+func TestRepoWideGitActionsAndBottomBranchPopup(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	repo := richRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, "src", "app.go"), []byte("package main\n\nfunc RunApp() string {\n\treturn \"EditedToken\"\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ix := place.NewIndex([]place.Place{{Path: repo, Name: filepath.Base(repo), Kind: place.Repo}}, 1, nil)
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, WideAt: 80})
+	_, cmd := m.Update(tea.WindowSizeMsg{Width: 120, Height: 26})
+	drive(m, cmd)
+
+	hasCmd := func(substr string) bool {
+		for _, c := range m.commands() {
+			if strings.Contains(c.name, substr) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Open Files view inside the git repo and verify common git commands are present.
+	drive(m, m.openFiles(repo, true, "src/app.go", 0, false))
+	for _, want := range []string{
+		"Commit all changes",
+		"Push and set upstream",
+		"Pull (fast-forward",
+		"Fetch",
+		"Switch branch",
+		"New branch",
+		"Stage all changes",
+		"Stage file  app.go",
+		"Stash changes",
+		"Compare with branch base",
+		"Branch & sync details",
+		"File history  app.go",
+		"Blame line",
+		"Open this line on remote",
+	} {
+		if !hasCmd(want) {
+			t.Errorf("Files view palette missing repo-wide git action %q", want)
+		}
+	}
+
+	// Verify top bar has no branch/upstream clutter and bottom bar shows compact branch chip.
+	lines := strings.Split(ansi.Strip(m.View()), "\n")
+	if strings.Contains(lines[0], "→") || strings.Contains(lines[0], "fetched") {
+		t.Errorf("top bar should not show upstream/fetch clutter, got: %q", lines[0])
+	}
+	bottomLine := lines[len(lines)-1]
+	if !strings.Contains(bottomLine, "⎇ ") {
+		t.Errorf("bottom bar should show compact branch chip, got: %q", bottomLine)
+	}
+
+	// Open Search view and verify repo-wide git commands & File history are available there too.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
+	drive(m, cmd)
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	drive(m, cmd)
+	typeText(m, "EditedToken")
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drive(m, cmd)
+	for _, want := range []string{
+		"Commit all changes",
+		"Fetch",
+		"Switch branch",
+		"Stash changes",
+		"Compare with branch base",
+		"Branch & sync details",
+		"File history  app.go",
+		"Blame line",
+	} {
+		if !hasCmd(want) {
+			t.Errorf("Search view palette missing repo-wide git action %q", want)
+		}
+	}
+
+	// Open Log view and verify repo-wide git actions are available there too.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")})
+	drive(m, cmd)
+	for _, want := range []string{
+		"Commit all changes",
+		"Fetch",
+		"Stage all changes",
+		"Stash changes",
+		"Branch & sync details",
+	} {
+		if !hasCmd(want) {
+			t.Errorf("Log view palette missing repo-wide git action %q", want)
+		}
+	}
+
+	// Click the bottom branch chip, verify popup contents, and close by clicking outside.
+	_ = m.View()
+	_, cmd = m.Update(tea.MouseMsg{X: m.branchHit.x0 + 1, Y: m.height - 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	drive(m, cmd)
+	if !m.bp.open {
+		t.Fatal("clicking bottom branch chip should open branch popup")
+	}
+	pop := ansi.Strip(m.View())
+	for _, want := range []string{"Upstream", "not tracking a remote", "Fetched", "Fetch from remote", "Switch branch"} {
+		if !strings.Contains(pop, want) {
+			t.Errorf("branch popup missing %q:\n%s", want, pop)
+		}
+	}
+	_, cmd = m.Update(tea.MouseMsg{X: 0, Y: 0, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	drive(m, cmd)
+	if m.bp.open {
+		t.Fatal("clicking outside branch popup should close it")
+	}
+
+	// From Files view, triggering 'c' inside branch popup jumps directly to the base row in Log.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	drive(m, cmd)
+	_ = m.View()
+	_, cmd = m.Update(tea.MouseMsg{X: m.branchHit.x0 + 1, Y: m.height - 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	drive(m, cmd)
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
+	drive(m, cmd)
+	if m.mode != modeLog {
+		t.Fatalf("branch popup 'c' should open Log view, got mode=%v", m.mode)
+	}
+	if r, ok := m.currentRow(); !ok || !r.base {
+		t.Fatalf("Compare with branch base should select base row, got ok=%v row=%+v", ok, r)
+	}
+}
+
+func TestHomeFolderPreviewWorkspaceAndNonGit(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	root := t.TempDir()
+
+	// 1) Workspace folder with 3 repos (1 dirty on feature branch, 2 clean on main)
+	ws := filepath.Join(root, "ws")
+	mkRepo := func(name, branch string, dirty bool) string {
+		dir := filepath.Join(ws, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		run := func(args ...string) {
+			cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.email=t@t", "-c", "user.name=t"}, args...)...)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		run("init", "-q", "-b", branch)
+		if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run("add", ".")
+		run("commit", "-q", "-m", "initial commit for "+name)
+		if dirty {
+			if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n// edited\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	rAlpha := mkRepo("alpha", "feat/new-ui", true)
+	rBeta := mkRepo("beta", "main", false)
+	rGamma := mkRepo("gamma", "main", false)
+
+	// 2) Non-git folder with subfolders, files, and README.md
+	notes := filepath.Join(root, "notes")
+	for _, d := range []string{"architecture", "specs"} {
+		if err := os.MkdirAll(filepath.Join(notes, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(notes, "README.md"), []byte("# Engineering Notes\nSystem architecture overview.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(notes, "roadmap.md"), []byte("Q4 goals\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ix := place.NewIndex([]place.Place{
+		{Path: ws, Name: "ws", Kind: place.Group},
+		{Path: rAlpha, Name: "alpha", Kind: place.Repo, Parent: ws},
+		{Path: rBeta, Name: "beta", Kind: place.Repo, Parent: ws},
+		{Path: rGamma, Name: "gamma", Kind: place.Repo, Parent: ws},
+		{Path: notes, Name: "notes", Kind: place.Group},
+	}, 1, nil)
+
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, WideAt: 80})
+	_, cmd := m.Update(tea.WindowSizeMsg{Width: 120, Height: 26})
+	drive(m, cmd)
+
+	selectPath := func(target string) {
+		for i, it := range m.items {
+			if it.Path == target {
+				m.cur = i
+				break
+			}
+		}
+		drive(m, tea.Batch(m.badgeCmds(), m.previewCmd()))
+	}
+
+	// Workspace preview checks
+	selectPath(ws)
+	wsView := ansi.Strip(m.View())
+	for _, want := range []string{
+		"ws  folder",
+		"3 repos · 1 dirty",
+		"NEEDS ATTENTION  1",
+		"●1",
+		"⎇ feat/new-ui",
+		"CLEAN  2",
+		"beta · gamma",
+		"RECENT ACTIVITY",
+		"initial commit for",
+		"BRANCHES",
+		"feat/new-ui ×1  (alpha)",
+	} {
+		if !strings.Contains(wsView, want) {
+			t.Errorf("workspace folder preview missing %q:\n%s", want, wsView)
+		}
+	}
+
+	// Non-git folder preview checks
+	selectPath(notes)
+	notesView := ansi.Strip(m.View())
+	for _, want := range []string{
+		"notes  folder",
+		"2 folders · 2 files",
+		"CONTENTS",
+		"▸ architecture/",
+		"▸ specs/",
+		"README.md",
+		"roadmap.md",
+		"README",
+		"Engineering Notes",
+	} {
+		if !strings.Contains(notesView, want) {
+			t.Errorf("non-git folder preview missing %q:\n%s", want, notesView)
+		}
+	}
+}

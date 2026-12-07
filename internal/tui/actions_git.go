@@ -54,18 +54,19 @@ func commitActions() []action {
 				})
 				return nil
 			}},
-		{cat: "Commit", on: onChanges, suggest: func(*actx) bool { return true },
-			when: func(c *actx) bool { s, _, _, _, _ := c.counts(); return s > 0 },
+		{cat: "Commit", on: onRepo,
+			suggest: func(c *actx) bool { return c.screen == onChanges },
+			when:    func(c *actx) bool { s, _, _, _, _ := c.counts(); return hasRepo(c) && s > 0 },
 			name: func(c *actx) string {
 				s, _, _, _, _ := c.counts()
 				return fmt.Sprintf("Commit %d staged file%s…", s, plural(s))
 			},
 			run: func(c *actx) tea.Cmd { return call(c.m, c.m.commitPrompt(c.repo, false)) }},
-		{cat: "Commit", on: onChanges, name: named("Commit all changes…"),
+		{cat: "Commit", on: onRepo, when: hasRepo, name: named("Commit all changes…"),
 			run: func(c *actx) tea.Cmd { return call(c.m, c.m.commitAllPrompt(c.repo)) }},
-		{cat: "Commit", on: onChanges, when: unpushedOrLocal, name: named("Amend last commit…"),
+		{cat: "Commit", on: onRepo, when: func(c *actx) bool { return hasRepo(c) && unpushedOrLocal(c) }, name: named("Amend last commit…"),
 			run: func(c *actx) tea.Cmd { return call(c.m, c.m.commitPrompt(c.repo, true)) }},
-		{cat: "Commit", on: onChanges, when: unpushedOrLocal, name: named("Undo last commit (keep its changes)"),
+		{cat: "Commit", on: onRepo, when: func(c *actx) bool { return hasRepo(c) && unpushedOrLocal(c) }, name: named("Undo last commit (keep its changes)"),
 			confirm: func(*actx) string { return "Undo the last commit and keep its changes staged?" },
 			run:     gitOp("undid last commit", git.UndoCommit)},
 	}
@@ -75,16 +76,20 @@ func branchActions() []action {
 	behind := func(c *actx) int { _, _, _, _, b := c.counts(); return b }
 	ahead := func(c *actx) int { _, _, _, a, _ := c.counts(); return a }
 	return []action{
-		{cat: "Branch", on: onChanges, suggest: func(*actx) bool { return true },
-			when:    func(c *actx) bool { return ahead(c) > 0 },
+		{cat: "Branch", on: onRepo, when: hasRepo,
+			name: named("Branch & sync details…"),
+			run:  func(c *actx) tea.Cmd { return c.m.openBranchPopup() }},
+		{cat: "Branch", on: onAny,
+			suggest: func(c *actx) bool { return c.screen == onChanges || c.screen == onLog },
+			when:    func(c *actx) bool { return hasRepo(c) && ahead(c) > 0 },
 			name:    func(c *actx) string { return fmt.Sprintf("Push %d commit%s…", ahead(c), plural(ahead(c))) },
 			confirm: func(c *actx) string { return c.m.pushQuestion(c.repo, ahead(c), c.st.Upstream == "") },
 			run: func(c *actx) tea.Cmd {
 				setUp := c.st.Upstream == ""
 				return gitOp("pushed", func(ctx context.Context, r string) error { return git.Push(ctx, r, setUp) })(c)
 			}},
-		{cat: "Branch", on: onChanges,
-			when:    func(c *actx) bool { return c.st != nil && ahead(c) == 0 && c.st.Upstream == "" },
+		{cat: "Branch", on: onAny,
+			when:    func(c *actx) bool { return hasRepo(c) && c.st != nil && ahead(c) == 0 && c.st.Upstream == "" },
 			name:    named("Push and set upstream…"),
 			confirm: func(c *actx) string { return c.m.pushQuestion(c.repo, 0, true) },
 			run:     gitOp("pushed", func(ctx context.Context, r string) error { return git.Push(ctx, r, true) })},
@@ -108,7 +113,7 @@ func branchActions() []action {
 			run: gitOp("rebased", git.PullRebase)},
 		{cat: "Branch", on: onList, when: hasRepo, name: named("Fetch"),
 			run: func(c *actx) tea.Cmd { return c.m.fetch(c.repo) }},
-		{cat: "Branch", key: "f", on: onDiff, name: named("Fetch"),
+		{cat: "Branch", key: "f", on: onRepo, when: hasRepo, name: named("Fetch"),
 			run: func(c *actx) tea.Cmd { return c.m.fetch(c.repo) }},
 		{cat: "Branch", on: onRepo, when: hasRepo, name: named("Switch branch…"),
 			run: func(c *actx) tea.Cmd { return call(c.m, c.m.branchPicker(c.repo)) }},
@@ -167,8 +172,56 @@ func stageActions() []action {
 				f := c.row.file
 				return gitOp("discarded "+fileName(c), func(ctx context.Context, r string) error { return git.Discard(ctx, r, f) })(c)
 			}},
-		{cat: "Stage", on: onChanges, name: named("Stage all changes"), run: gitOp("staged all", git.StageAll)},
-		{cat: "Stage", on: onChanges, name: named("Unstage all"), run: gitOp("unstaged all", git.UnstageAll)},
+		{cat: "Stage", on: onFiles,
+			when: func(c *actx) bool {
+				if !hasRepo(c) {
+					return false
+				}
+				_, _, ok := c.m.selectedGitFile()
+				return ok
+			},
+			name: func(c *actx) string {
+				f, staged, _ := c.m.selectedGitFile()
+				if staged && f.Y == '.' {
+					return "Unstage file  " + filepath.Base(f.Path)
+				}
+				return "Stage file  " + filepath.Base(f.Path)
+			},
+			run: func(c *actx) tea.Cmd {
+				f, staged, ok := c.m.selectedGitFile()
+				if !ok {
+					return nil
+				}
+				if staged && f.Y == '.' {
+					return gitOp("unstaged "+filepath.Base(f.Path), func(ctx context.Context, r string) error { return git.Unstage(ctx, r, f) })(c)
+				}
+				return gitOp("staged "+filepath.Base(f.Path), func(ctx context.Context, r string) error { return git.Stage(ctx, r, f.Path) })(c)
+			}},
+		{cat: "Stage", on: onFiles,
+			when: func(c *actx) bool {
+				if !hasRepo(c) {
+					return false
+				}
+				f, staged, ok := c.m.selectedGitFile()
+				return ok && (!staged || f.Y != '.')
+			},
+			name: named("Discard changes in file…"),
+			confirm: func(c *actx) string {
+				f, _, _ := c.m.selectedGitFile()
+				if f.Untrack {
+					return "Delete untracked " + filepath.Base(f.Path) + "? It cannot be undone."
+				}
+				return "Discard changes in " + filepath.Base(f.Path) + "? It cannot be undone."
+			},
+			run: func(c *actx) tea.Cmd {
+				f, _, ok := c.m.selectedGitFile()
+				if !ok {
+					return nil
+				}
+				return gitOp("discarded "+filepath.Base(f.Path), func(ctx context.Context, r string) error { return git.Discard(ctx, r, f) })(c)
+			}},
+		{cat: "Stage", on: onRepo, when: hasRepo, name: named("Stage all changes"), run: gitOp("staged all", git.StageAll)},
+		{cat: "Stage", on: onRepo, when: hasRepo, name: named("Unstage all"), run: gitOp("unstaged all", git.UnstageAll)},
 		{cat: "Stage", when: func(c *actx) bool { return c.st != nil && modified(c) > 0 },
 			name: named("Discard all unstaged changes…"),
 			confirm: func(c *actx) string {
@@ -221,9 +274,9 @@ func stashActions() []action {
 		}
 	}
 	return []action{
-		{cat: "Stash", on: onChanges, name: named("Stash changes…"),
+		{cat: "Stash", on: onRepo, when: hasRepo, name: named("Stash changes…"),
 			run: func(c *actx) tea.Cmd { return call(c.m, c.m.stashPrompt(c.repo, false)) }},
-		{cat: "Stash", on: onChanges, name: named("Stash staged only…"),
+		{cat: "Stash", on: onRepo, when: hasRepo, name: named("Stash staged only…"),
 			run: func(c *actx) tea.Cmd { return call(c.m, c.m.stashPrompt(c.repo, true)) }},
 		{cat: "Stash", on: onChanges, when: onStash, suggest: onStash,
 			name: func(c *actx) string { return fmt.Sprintf("Pop stash@{%d}", idx(c)) }, run: stashOp("pop", "popped stash")},
@@ -233,8 +286,8 @@ func stashActions() []action {
 			name:    func(c *actx) string { return fmt.Sprintf("Drop stash@{%d}…", idx(c)) },
 			confirm: func(c *actx) string { return fmt.Sprintf("Drop stash@{%d}? It cannot be undone.", idx(c)) },
 			run:     stashOp("drop", "dropped stash")},
-		{cat: "Stash", on: onChanges,
-			when: func(c *actx) bool { return !onStash(c) && c.gi != nil && len(c.gi.stashes) > 0 },
+		{cat: "Stash", on: onRepo,
+			when: func(c *actx) bool { return hasRepo(c) && !onStash(c) && c.gi != nil && len(c.gi.stashes) > 0 },
 			name: named("Pop latest stash"), run: stashOp("pop", "popped stash")},
 	}
 }
@@ -249,19 +302,44 @@ func historyActions() []action {
 				c.m.selKey = ""
 				return c.m.openView(c.repo, true, "log")
 			}},
-		{cat: "History", on: onFiles, when: func(c *actx) bool { return c.m.fs.isGit && c.m.pv.relPath != "" },
+		{cat: "History", on: onFiles | onSearch, when: func(c *actx) bool { return hasRepo(c) && c.m.pv.relPath != "" },
 			name: func(c *actx) string { return "File history  " + filepath.Base(c.m.pv.relPath) },
 			run: func(c *actx) tea.Cmd {
-				gi := c.m.gitInfo(c.m.fs.root)
+				gi := c.m.gitInfo(c.repo)
 				gi.path, gi.n = c.m.pv.relPath, historyPage
 				c.m.selKey = ""
-				return c.m.openView(c.m.fs.root, true, "log")
+				return c.m.openView(c.repo, true, "log")
 			}},
-		{cat: "History", on: onChanges,
-			when: func(c *actx) bool { _, n := c.m.cursorText(); return c.file() && n > 0 },
+		{cat: "History", on: onRepo,
+			when: func(c *actx) bool {
+				if !hasRepo(c) {
+					return false
+				}
+				switch c.screen {
+				case onFiles:
+					if c.m.filesDiff {
+						_, n := c.m.cursorText()
+						return n > 0
+					}
+					return c.m.pv.doc != nil && c.m.pv.doc.NumWidth > 0 && c.m.pv.relPath != "" && c.m.pv.doc.LineAt(c.m.pv.cur) > 0
+				case onSearch:
+					return c.m.pv.doc != nil && c.m.pv.doc.NumWidth > 0 && c.m.pv.relPath != "" && c.m.pv.doc.LineAt(c.m.pv.cur) > 0
+				default:
+					_, n := c.m.cursorText()
+					return c.file() && !c.row.file.Untrack && n > 0
+				}
+			},
 			name: named("Blame line"),
 			run: func(c *actx) tea.Cmd {
-				c.m.focusDiff, c.m.blameFor = true, ""
+				switch c.screen {
+				case onFiles:
+					c.m.fs.focusPreview = true
+				case onSearch:
+					c.m.sr.focusRight = true
+				default:
+					c.m.focusDiff = true
+				}
+				c.m.blameFor = ""
 				return c.m.blameNow()
 			}},
 		{cat: "History", on: onLog, suggest: func(*actx) bool { return true },
@@ -272,24 +350,8 @@ func historyActions() []action {
 				gi.path, gi.n = "", historyPage
 				return c.m.requestGitInfo(c.repo)
 			}},
-		{cat: "History", on: onDiff, name: named("Compare with branch base"),
-			run: func(c *actx) tea.Cmd {
-				m := c.m
-				if m.mode != modeLog {
-					gi := m.gitInfo(c.repo)
-					gi.path = ""
-					return m.openView(c.repo, true, "log")
-				}
-				for i, row := range m.rows {
-					if row.base {
-						m.ccur = i
-						m.fixFileCursor(1)
-						return m.selectionChanged()
-					}
-				}
-				m.flash = "show the full history first"
-				return nil
-			}},
+		{cat: "History", on: onRepo, when: hasRepo, name: named("Compare with branch base"),
+			run: func(c *actx) tea.Cmd { return c.m.openCompareWithBase(c.repo) }},
 		{cat: "Copy", on: onLog, suggest: func(*actx) bool { return true },
 			when: func(c *actx) bool { return c.hasRow && c.row.sec == secHistory && !c.row.base && !c.row.more },
 			name: func(c *actx) string { return "Copy commit hash  " + c.row.commit.Hash },
