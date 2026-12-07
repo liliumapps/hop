@@ -498,9 +498,7 @@ func (m *model) requestDiff() tea.Cmd {
 				hdr = append(hdr, fmt.Sprintf("%s · %s · %s", info.Author, info.When, info.Date))
 			}
 			if len(info.Message) > 1 {
-				for _, l := range info.Message[1:] {
-					hdr = append(hdr, l)
-				}
+				hdr = append(hdr, info.Message[1:]...)
 			}
 			return diffMsg{key: key, res: git.DiffResult{Raw: patch}, err: err, multi: true, header: hdr}
 		}

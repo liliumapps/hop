@@ -28,7 +28,6 @@ var (
 	sDim          = lipgloss.NewStyle().Foreground(cDim)
 	sDimmer       = lipgloss.NewStyle().Foreground(cDimmer)
 	sSel          = lipgloss.NewStyle().Foreground(cSelFg).Background(cSelBg)
-	sSelSub       = lipgloss.NewStyle().Foreground(cSelSubFg).Background(cSelBg)
 	sSelMuted     = lipgloss.NewStyle().Foreground(cSelMutedFg).Background(cSelBg)
 	sUnfocusedSel = lipgloss.NewStyle().Background(cUnfocusedBg)
 	sTabActive    = lipgloss.NewStyle().Foreground(cSelFg).Background(cTabActiveBg).Bold(true)

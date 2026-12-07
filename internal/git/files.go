@@ -141,11 +141,17 @@ func grepGit(ctx context.Context, dir, query string, regex, caseSens bool, inclu
 	if !caseSens && query == strings.ToLower(query) {
 		args = append(args, "-i")
 	}
-	args = append(args, "--", query)
+	args = append(args, "-e", query)
 	if len(include) > 0 {
-		args = append(args, "--")
+		var specs []string
 		for _, inc := range include {
-			args = append(args, ":(glob)"+inc)
+			if spec := gitPathspec(inc); spec != "" {
+				specs = append(specs, spec)
+			}
+		}
+		if len(specs) > 0 {
+			args = append(args, "--")
+			args = append(args, specs...)
 		}
 	}
 	out, err := run(ctx, dir, args, 1)
@@ -255,20 +261,50 @@ func grepWalk(ctx context.Context, dir, query string, regex, caseSens bool, incl
 	return out, nil
 }
 
+func gitPathspec(inc string) string {
+	inc = strings.TrimSpace(inc)
+	if inc == "" {
+		return ""
+	}
+	inc, exclude := strings.CutPrefix(inc, "!")
+	if inc == "" {
+		return ""
+	}
+	if !strings.Contains(inc, "/") {
+		inc = "**/" + inc
+	}
+	if exclude {
+		return ":(glob,exclude)" + inc
+	}
+	return ":(glob)" + inc
+}
+
 func matchAnyInclude(pats []string, rel string) bool {
 	base := path.Base(rel)
+	hasPos, posMatch := false, false
 	for _, pat := range pats {
 		pat = strings.TrimSpace(pat)
 		if pat == "" {
 			continue
 		}
-		clean := strings.TrimPrefix(pat, "**/")
-		if ok, _ := path.Match(clean, base); ok {
-			return true
+		clean, exclude := strings.CutPrefix(pat, "!")
+		clean = strings.TrimPrefix(clean, "**/")
+		if clean == "" {
+			continue
 		}
-		if ok, _ := path.Match(clean, rel); ok {
-			return true
+		okBase, _ := path.Match(clean, base)
+		okRel, _ := path.Match(clean, rel)
+		hit := okBase || okRel
+		if exclude {
+			if hit {
+				return false
+			}
+			continue
+		}
+		hasPos = true
+		if hit {
+			posMatch = true
 		}
 	}
-	return false
+	return !hasPos || posMatch
 }

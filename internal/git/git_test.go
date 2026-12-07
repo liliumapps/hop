@@ -254,3 +254,83 @@ func TestDiscardUnstaged(t *testing.T) {
 		t.Error("staged content must stay")
 	}
 }
+
+func TestGrepBackendsGlobAndCase(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	g := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.email=t@t", "-c", "user.name=t"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	w := func(name, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g("init", "-q", "-b", "main")
+	w("root.go", "package main\n// UniqueToken in root\n")
+	w("src/app.go", "package app\n// UniqueToken in nested\n")
+	w("README.md", "# UniqueToken in docs\n")
+	g("add", ".")
+	g("commit", "-qm", "init")
+
+	ctx := context.Background()
+	backends := []struct {
+		name string
+		run  func(query string, caseSens bool, inc []string) ([]GrepMatch, error)
+	}{
+		{
+			name: "grepGit",
+			run: func(q string, cs bool, inc []string) ([]GrepMatch, error) {
+				return grepGit(ctx, dir, q, false, cs, inc, 50)
+			},
+		},
+		{
+			name: "grepWalk",
+			run: func(q string, cs bool, inc []string) ([]GrepMatch, error) {
+				return grepWalk(ctx, dir, q, false, cs, inc, 50)
+			},
+		},
+		{
+			name: "Grep",
+			run: func(q string, cs bool, inc []string) ([]GrepMatch, error) {
+				return Grep(ctx, dir, true, GrepOptions{Query: q, CaseSensitive: cs, Include: inc, Limit: 50})
+			},
+		},
+	}
+
+	for _, b := range backends {
+		t.Run(b.name, func(t *testing.T) {
+			got, err := b.run("UniqueToken", false, []string{"*.go"})
+			if err != nil {
+				t.Fatalf("*.go error: %v", err)
+			}
+			if len(got) != 2 {
+				t.Fatalf("*.go expected 2 matches (root.go & src/app.go), got %+v", got)
+			}
+			got, err = b.run("UniqueToken", false, []string{"!*.md"})
+			if err != nil {
+				t.Fatalf("!*.md error: %v", err)
+			}
+			if len(got) != 2 {
+				t.Fatalf("!*.md expected 2 matches, got %+v", got)
+			}
+			got, err = b.run("uniquetoken", true, []string{"*.go"})
+			if err != nil {
+				t.Fatalf("case-sensitive error: %v", err)
+			}
+			if len(got) != 0 {
+				t.Fatalf("case-sensitive lowercase expected 0 matches, got %+v", got)
+			}
+		})
+	}
+}
