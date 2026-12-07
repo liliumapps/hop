@@ -163,6 +163,7 @@ type model struct {
 	topTabs    []tabHit
 	branchHit  tabHit
 	bp         branchPopup
+	branchWant string // repo whose branch picker is waiting for branches to load
 
 	// files, search & rich preview
 	fs             filesState
@@ -706,6 +707,23 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.requestFilesDiff()
 			}
 		}
+		return m, nil
+
+	case branchListMsg:
+		if msg.err != nil {
+			if m.branchWant == msg.repo {
+				m.flash = msg.err.Error()
+			}
+			m.branchWant = ""
+			return m, nil
+		}
+		if m.branchWant == msg.repo && !m.pal.open {
+			m.flash = ""
+			m.openBranchList(msg.repo, msg.branches)
+		}
+		m.branchWant = ""
+		g := m.gitInfo(msg.repo)
+		g.branches = msg.branches
 		return m, nil
 
 	case gitInfoMsg:

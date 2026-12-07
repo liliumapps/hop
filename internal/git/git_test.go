@@ -334,3 +334,64 @@ func TestGrepBackendsGlobAndCase(t *testing.T) {
 		})
 	}
 }
+
+func TestAllBranchesAndRemoteCheckout(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	root := t.TempDir()
+	g := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.email=t@t", "-c", "user.name=t"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	origin, a, b := filepath.Join(root, "origin.git"), filepath.Join(root, "a"), filepath.Join(root, "b")
+	g(root, "init", "-q", "--bare", "-b", "main", origin)
+	g(root, "clone", "-q", origin, a)
+	os.WriteFile(filepath.Join(a, "f.txt"), []byte("1\n"), 0o644)
+	g(a, "add", ".")
+	g(a, "commit", "-q", "-m", "base")
+	g(a, "push", "-q", "origin", "HEAD:main")
+	g(a, "switch", "-q", "-c", "feature")
+	g(a, "commit", "-q", "--allow-empty", "-m", "feature work")
+	g(a, "push", "-q", "origin", "feature")
+	g(root, "clone", "-q", origin, b)
+
+	ctx := context.Background()
+	bs, err := AllBranches(ctx, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	var feature Branch
+	for _, br := range bs {
+		names = append(names, br.Name)
+		if br.Local == "feature" {
+			feature = br
+		}
+	}
+	// origin/main is hidden behind local main; origin/HEAD is skipped.
+	if strings.Join(names, ",") != "main,origin/feature" {
+		t.Fatalf("branches = %v", names)
+	}
+	if feature.Remote != "origin" || feature.Subject != "feature work" || feature.When.IsZero() {
+		t.Fatalf("feature = %+v", feature)
+	}
+	if err := Checkout(ctx, b, feature); err != nil {
+		t.Fatalf("checkout remote: %v", err)
+	}
+	st := GetStatus(ctx, b)
+	if st.Branch != "feature" || st.Upstream != "origin/feature" {
+		t.Fatalf("after checkout = %+v", st)
+	}
+	// Checking out the remote again reuses the local branch.
+	g(b, "switch", "-q", "main")
+	if err := Checkout(ctx, b, feature); err != nil {
+		t.Fatalf("checkout existing: %v", err)
+	}
+	if st := GetStatus(ctx, b); st.Branch != "feature" {
+		t.Fatalf("second checkout = %+v", st)
+	}
+}

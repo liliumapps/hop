@@ -41,11 +41,12 @@ func init() {
 			name: named("Switch all to branch…"),
 			run: func(c *actx) tea.Cmd {
 				dir, name := c.ws.Path, c.ws.Name
-				c.m.ask("Switch every clean repo in "+name+" that has this branch", "enter switch · esc cancel", "", func(m *model, b string) (tea.Model, tea.Cmd) {
+				c.m.ask("Switch every clean repo in "+name+" that has this branch (local or remote)", "enter switch · esc cancel", "", func(m *model, b string) (tea.Model, tea.Cmd) {
 					return m, m.forAll(dir, "Switching to "+b+":", "switched to "+b, true, func(ctx context.Context, r string) error {
-						for _, have := range git.Branches(ctx, r) {
-							if have == b {
-								return git.Switch(ctx, r, b, false)
+						bs, _ := git.AllBranches(ctx, r)
+						for _, have := range bs {
+							if have.Local == b {
+								return git.Checkout(ctx, r, have)
 							}
 						}
 						return errSkip

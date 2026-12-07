@@ -66,6 +66,8 @@ type repoGit struct {
 	fetched  time.Time
 	n        int    // commits requested
 	path     string // file history filter ("" for the whole branch)
+
+	branches []git.Branch // local and remote branches, loaded in the background
 }
 
 type gitInfoMsg struct {
@@ -100,6 +102,7 @@ func (m *model) requestGitInfo(repo string) tea.Cmd {
 		info.commits, _ = git.Log(ctx, repo, n, path)
 		info.unpushed = git.Unpushed(ctx, repo)
 		info.fetched = git.LastFetch(ctx, repo)
+		info.branches, _ = git.AllBranches(ctx, repo)
 		return gitInfoMsg{repo, info}
 	}
 }

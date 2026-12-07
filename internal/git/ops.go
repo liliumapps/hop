@@ -240,13 +240,83 @@ func StashDo(ctx context.Context, dir, verb string, i int) error {
 
 // ---- branches and remotes ----
 
-// Branches lists local branches, most recently committed first.
-func Branches(ctx context.Context, dir string) []string {
-	out, err := runIn(ctx, dir, "", "for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads")
-	if err != nil || out == "" {
-		return nil
+// Branch is a local branch or a remote-tracking branch.
+type Branch struct {
+	Name    string    // short name: "feature" or "origin/feature"
+	Remote  string    // remote name for remote-tracking branches, "" for local
+	Local   string    // the local name a checkout uses ("feature" for "origin/feature")
+	When    time.Time // last commit time
+	Subject string    // last commit subject
+}
+
+// AllBranches lists local branches, then remote-tracking branches that have
+// no local branch of the same name, each group most recently committed first.
+func AllBranches(ctx context.Context, dir string) ([]Branch, error) {
+	ctx, cancel := quick(ctx)
+	defer cancel()
+	out, err := runIn(ctx, dir, "", "for-each-ref", "--sort=-committerdate",
+		"--format=%(refname)%00%(committerdate:unix)%00%(subject)", "refs/heads", "refs/remotes")
+	if err != nil {
+		return nil, err
 	}
-	return strings.Split(out, "\n")
+	return parseBranches(out), nil
+}
+
+func parseBranches(out string) []Branch {
+	var local, remote []Branch
+	have := map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.SplitN(line, "\x00", 3)
+		if len(f) < 3 {
+			continue
+		}
+		var b Branch
+		if sec, err := strconv.ParseInt(f[1], 10, 64); err == nil {
+			b.When = time.Unix(sec, 0)
+		}
+		b.Subject = f[2]
+		switch ref := f[0]; {
+		case strings.HasPrefix(ref, "refs/heads/"):
+			b.Name = strings.TrimPrefix(ref, "refs/heads/")
+			b.Local = b.Name
+			have[b.Name] = true
+			local = append(local, b)
+		case strings.HasPrefix(ref, "refs/remotes/"):
+			b.Name = strings.TrimPrefix(ref, "refs/remotes/")
+			rem, name, ok := strings.Cut(b.Name, "/")
+			if !ok || name == "HEAD" {
+				continue
+			}
+			b.Remote, b.Local = rem, name
+			remote = append(remote, b)
+		}
+	}
+	out2 := local
+	seen := map[string]bool{}
+	for _, b := range remote {
+		if have[b.Local] || seen[b.Local] {
+			continue
+		}
+		seen[b.Local] = true
+		out2 = append(out2, b)
+	}
+	return out2
+}
+
+// Checkout switches to b. For a remote-tracking branch it switches to the
+// local branch of the same name, creating it to track the remote when absent.
+func Checkout(ctx context.Context, dir string, b Branch) error {
+	if b.Remote == "" {
+		return Switch(ctx, dir, b.Name, false)
+	}
+	ctx, cancel := quick(ctx)
+	defer cancel()
+	if _, err := runIn(ctx, dir, "", "show-ref", "--verify", "--quiet", "refs/heads/"+b.Local); err == nil {
+		_, err = runIn(ctx, dir, "", "switch", "-q", b.Local)
+		return err
+	}
+	_, err := runIn(ctx, dir, "", "switch", "-q", "-c", b.Local, "--track", b.Name)
+	return err
 }
 
 // Switch checks out a branch, creating it when create is set.
