@@ -146,7 +146,7 @@ func (m *model) wsSummary(dir string) (attention, loaded, total int) {
 }
 
 // readFolderEntries samples top-level non-hidden directories and files in dir.
-func readFolderEntries(dir string) ([]folderEntry, int, int) {
+func readFolderEntries(dir string) (entries []folderEntry, dirCount, fileCount int) {
 	des, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, 0, 0

@@ -367,21 +367,18 @@ func (m *model) topBar() string {
 	m.topTabs = m.topTabs[:0]
 
 	var name, repo string
-	isGit := m.viewIsGit
 	switch {
 	case len(m.repos) > 1 && m.mode == modeChanges:
 		name = m.multiRoot + " › all changes"
 		repo = m.rowRepo()
-		isGit = true
 	case m.viewRoot != "":
 		name = filepath.Base(m.viewRoot)
-		if isGit {
+		if m.viewIsGit {
 			repo = m.viewRoot
 		}
 	default:
 		name = filepath.Base(m.repo)
 		repo = m.rowRepo()
-		isGit = repo != ""
 	}
 
 	var b strings.Builder
