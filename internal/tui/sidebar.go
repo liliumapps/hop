@@ -147,6 +147,7 @@ func (m *model) openChangesWithView(repo string, v views.View) tea.Cmd {
 	}
 	m.focusDiff = m.hideSide
 	m.repo = repo
+	m.markSeen(repo)
 	m.repos = []string{repo}
 	m.multiRoot = ""
 	m.buildRows()
@@ -185,6 +186,7 @@ func (m *model) openLogWithView(repo string, v views.View) tea.Cmd {
 	m.logFilter.Blur()
 	m.logFilter.SetValue("")
 	m.repo = repo
+	m.markSeen(repo)
 	m.repos = []string{repo}
 	m.multiRoot = ""
 	m.buildRows()

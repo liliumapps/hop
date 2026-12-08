@@ -84,6 +84,7 @@ type repoState struct {
 	loaded  bool
 	loading bool
 	busy    string // running operation, e.g. "fetch"
+	newUp   int    // upstream commits fetched since the repo was last opened
 }
 
 type (
@@ -101,10 +102,11 @@ type (
 	}
 	indexMsg struct{ ix *place.Index }
 	opMsg    struct {
-		dir  string
-		what string
-		err  error
-		job  int // status-line job to end, 0 for none
+		dir   string
+		what  string
+		err   error
+		job   int // status-line job to end, 0 for none
+		newUp int // commits a fetch brought to the upstream
 	}
 )
 
@@ -163,7 +165,7 @@ type model struct {
 	topTabs    []tabHit
 	branchHit  tabHit
 	bp         branchPopup
-	branchWant string // repo whose branch picker is waiting for branches to load
+	branchWant *branchWait // a branch picker waiting for branches to load
 
 	// files, search & rich preview
 	fs             filesState
@@ -473,19 +475,41 @@ func (m *model) diffFilter(width int) string {
 }
 
 func (m *model) op(dir, what string, fn func(ctx context.Context) error) tea.Cmd {
+	return m.opCount(dir, what, func(ctx context.Context) (int, error) { return 0, fn(ctx) })
+}
+
+// opCount is op for fetches: fn also returns the new upstream commits.
+func (m *model) opCount(dir, what string, fn func(ctx context.Context) (int, error)) tea.Cmd {
 	m.state(dir).busy = what
 	j, spin := m.startJob(progressive(what)+"  "+filepath.Base(dir), 1)
 	id := j.id
-	return tea.Batch(spin, func() tea.Msg { return opMsg{dir: dir, what: what, err: fn(context.Background()), job: id} })
+	return tea.Batch(spin, func() tea.Msg {
+		n, err := fn(context.Background())
+		return opMsg{dir: dir, what: what, err: err, job: id, newUp: n}
+	})
 }
 
 func (m *model) fetch(dir string) tea.Cmd {
 	sem := m.sem
-	return m.op(dir, "fetched", func(ctx context.Context) error {
+	return m.opCount(dir, "fetched", func(ctx context.Context) (int, error) {
 		sem <- struct{}{}
 		defer func() { <-sem }()
-		return git.Fetch(ctx, dir)
+		return git.FetchNew(ctx, dir)
 	})
+}
+
+// noteNew records upstream commits a fetch brought in, for the "new" badge.
+func (m *model) noteNew(repo string, n int) {
+	if n > 0 && repo != "" {
+		m.state(repo).newUp += n
+	}
+}
+
+// markSeen clears the "new" badge once the repo is opened.
+func (m *model) markSeen(repo string) {
+	if rs := m.states[repo]; rs != nil {
+		rs.newUp = 0
+	}
 }
 
 // launch runs an editor, opener, or git tool. Terminal programs take over
@@ -691,6 +715,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case statusMsg:
 		rs := m.state(msg.dir)
 		rs.st, rs.loaded, rs.loading = msg.st, true, false
+		if msg.st.Behind == 0 {
+			rs.newUp = 0
+		}
 		if m.dirtyOnly && m.mode == modeList {
 			m.rebuild()
 		}
@@ -710,21 +737,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case branchListMsg:
-		if msg.err != nil {
-			if m.branchWant == msg.repo {
-				m.flash = msg.err.Error()
-			}
-			m.branchWant = ""
-			return m, nil
-		}
-		if m.branchWant == msg.repo && !m.pal.open {
-			m.flash = ""
-			m.openBranchList(msg.repo, msg.branches)
-		}
-		m.branchWant = ""
-		g := m.gitInfo(msg.repo)
-		g.branches = msg.branches
-		return m, nil
+		return m, m.finishBranchList(msg)
 
 	case gitInfoMsg:
 		info := msg.info
@@ -773,13 +786,19 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case opMsg:
 		m.state(msg.dir).busy = ""
+		m.noteNew(msg.dir, msg.newUp)
+		m.offerCarry(msg.dir, msg.err)
 		quiet := map[string]bool{"editor": true, "opener": true, "git tool": true}[msg.what]
 		var end tea.Cmd
 		if msg.job != 0 {
 			if msg.err != nil {
 				end = m.endJob(msg.job, fmt.Sprintf("%s failed: %v", strings.ToLower(progressive(msg.what)), msg.err), true)
 			} else {
-				end = m.endJob(msg.job, msg.what+"  "+filepath.Base(msg.dir), false)
+				res := msg.what + "  " + filepath.Base(msg.dir)
+				if msg.newUp > 0 {
+					res += fmt.Sprintf("  ↓%d new", msg.newUp)
+				}
+				end = m.endJob(msg.job, res, false)
 			}
 		} else if msg.err != nil && !quiet {
 			m.flash = fmt.Sprintf("%s failed: %v", msg.what, msg.err)

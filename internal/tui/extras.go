@@ -132,6 +132,7 @@ func (m *model) helpKeys() (string, []keyHelp) {
 			{"alt+← →", "previous / next visited file"}, {"<  >", "resize sidebar (or drag │)"},
 			{"tab", "focus: tree ↔ preview"}, {"b", "hide / show sidebar"},
 			{"e", "edit file at line"}, {"o", "open folder"}, {"g", "git tool"}, {"r", "refresh"},
+			{"f  U  P", "fetch / pull / push"}, {"B  -", "switch branch / previous branch"}, {"S", "stash changes"},
 			{"esc", "step back"}, {"q  ^c", "quit"},
 		}
 		if m.fs.focusPreview {
@@ -158,6 +159,7 @@ func (m *model) helpKeys() (string, []keyHelp) {
 			{"e", "edit file at match line"}, {"<  >", "resize sidebar (or drag │)"},
 			{"1–9  ^v", "switch top-bar / on-demand view"}, {"^p", "quick open file"},
 			{"b", "hide / show sidebar"}, {"0  esc", "back to Places"},
+			{"f  U  P", "fetch / pull / push"}, {"B  -", "switch branch / previous branch"}, {"S", "stash changes"},
 		}
 	case modeChanges, modeLog:
 		common := []keyHelp{
@@ -169,7 +171,8 @@ func (m *model) helpKeys() (string, []keyHelp) {
 			{"[ ]", "previous / next file"}, {"{ }", "previous / next section or diff file"},
 			{"n  N", "next / prev hunk or match"}, {"v", "layout: auto, inline, split"},
 			{"c", "whole file / changes only"}, {"b  < >", "hide / resize sidebar"},
-			{"o", "open repo folder"}, {"g", "open git tool"}, {"f", "fetch"}, {"r", "refresh"},
+			{"o", "open repo folder"}, {"g", "open git tool"}, {"r", "refresh"},
+			{"f  U  P", "fetch / pull / push"}, {"B  -", "switch branch / previous branch"}, {"S", "stash changes"},
 		}
 		if m.focusDiff {
 			return "Keys: diff / preview", append([]keyHelp{
@@ -193,7 +196,7 @@ func (m *model) helpKeys() (string, []keyHelp) {
 			{"^p", "browse files in selected place"}, {"^f", "grep across files"},
 			{"tab", "only repos with changes"}, {"^k  /", "command palette"},
 			{"^e", "open in editor"}, {"^o", "open folder"}, {"^g", "git tool"},
-			{"^r", "rescan for repos"}, {"esc", "step back"},
+			{"^r", "rescan for repos"}, {"^s", "sync all repos in the opened folder"}, {"esc", "step back"},
 			{"click  dbl-click", "select / go"}, {"^c", "quit"},
 		}
 		return "Keys: list", keys

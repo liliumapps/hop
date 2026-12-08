@@ -10,11 +10,14 @@ import (
 	"github.com/liliumapps/hop/internal/git"
 )
 
-// Commit, Branch, Stage, Stash, and History actions.
+// Commit, Branch, Sync, Resolve, Worktree, Stage, Stash, and History actions.
 
 func init() {
 	register(commitActions()...)
 	register(branchActions()...)
+	register(syncActions()...)
+	register(resolveActions()...)
+	register(commitRowActions()...)
 	register(worktreeActions()...)
 	register(stageActions()...)
 	register(stashActions()...)
@@ -72,28 +75,67 @@ func commitActions() []action {
 	}
 }
 
+// gitKeys are the git shortcuts on every repo screen: f fetch, U pull,
+// P push, B switch branch, - previous branch, S stash.
 func branchActions() []action {
+	cur := func(c *actx) string { return c.m.branchOf(c.repo) }
+	onBranch := func(c *actx) bool { return hasRepo(c) && c.st != nil && !c.st.Detached }
+	return []action{
+		{cat: "Branch", key: "B", on: onRepo, when: hasRepo, name: named("Switch branch…"),
+			run: func(c *actx) tea.Cmd { return c.m.branchPicker(c.repo) }},
+		{cat: "Branch", on: onList, when: hasRepo, name: named("Switch branch…"),
+			run: func(c *actx) tea.Cmd { return c.m.branchPicker(c.repo) }},
+		{cat: "Branch", key: "-", on: onRepo, when: hasRepo, name: named("Switch to previous branch"),
+			run: gitOp("switched to previous branch", git.SwitchPrevious)},
+		{cat: "Branch", on: onRepo, when: hasRepo, name: named("New branch…"),
+			run: func(c *actx) tea.Cmd {
+				repo := c.repo
+				c.m.ask("New branch from "+cur(c), "enter create · esc cancel", "", func(m *model, v string) (tea.Model, tea.Cmd) {
+					return m, m.op(repo, "switched to new branch "+v, func(ctx context.Context) error { return git.Switch(ctx, repo, v, true) })
+				})
+				return nil
+			}},
+		{cat: "Branch", on: onRepo, when: onBranch,
+			name: func(c *actx) string { return "Rename branch " + cur(c) + "…" },
+			run: func(c *actx) tea.Cmd {
+				repo := c.repo
+				c.m.ask("Rename branch "+cur(c), "enter rename · esc cancel", cur(c), func(m *model, v string) (tea.Model, tea.Cmd) {
+					return m, m.op(repo, "renamed branch to "+v, func(ctx context.Context) error { return git.RenameBranch(ctx, repo, v) })
+				})
+				return nil
+			}},
+		{cat: "Branch", on: onRepo, when: onBranch,
+			name: func(c *actx) string { return "Merge a branch into " + cur(c) + "…" },
+			run:  func(c *actx) tea.Cmd { return c.m.mergePicker(c.repo) }},
+		{cat: "Branch", on: onRepo, when: onBranch,
+			name: func(c *actx) string { return "Rebase " + cur(c) + " onto a branch…" },
+			run:  func(c *actx) tea.Cmd { return c.m.rebasePicker(c.repo) }},
+		{cat: "Branch", on: onRepo, when: hasRepo, name: named("Delete a branch…"),
+			run: func(c *actx) tea.Cmd { return c.m.deletePicker(c.repo) }},
+		{cat: "Branch", on: onRepo, when: hasRepo, name: named("Clean up merged and gone branches…"),
+			run: func(c *actx) tea.Cmd { return c.m.cleanUpBranches(c.repo) }},
+		{cat: "Branch", on: onRepo, when: hasRepo, name: named("Compare with branch base"),
+			run: func(c *actx) tea.Cmd { return c.m.openCompareWithBase(c.repo) }},
+		{cat: "Branch", on: onRepo, when: hasRepo, name: named("Branch & sync details…"),
+			run: func(c *actx) tea.Cmd { return c.m.openBranchPopup() }},
+		{cat: "Copy", on: onRepo, when: onBranch,
+			name: func(c *actx) string { return "Copy branch name  " + cur(c) },
+			run:  func(c *actx) tea.Cmd { return c.m.copy(cur(c)) }},
+	}
+}
+
+func syncActions() []action {
 	behind := func(c *actx) int { _, _, _, _, b := c.counts(); return b }
 	ahead := func(c *actx) int { _, _, _, a, _ := c.counts(); return a }
+	diverged := func(c *actx) bool {
+		return hasRepo(c) && c.st != nil && c.st.Upstream != "" && ahead(c) > 0 && behind(c) > 0
+	}
 	return []action{
-		{cat: "Branch", on: onRepo, when: hasRepo,
-			name: named("Branch & sync details…"),
-			run:  func(c *actx) tea.Cmd { return c.m.openBranchPopup() }},
-		{cat: "Branch", on: onAny,
-			suggest: func(c *actx) bool { return c.screen == onChanges || c.screen == onLog },
-			when:    func(c *actx) bool { return hasRepo(c) && ahead(c) > 0 },
-			name:    func(c *actx) string { return fmt.Sprintf("Push %d commit%s…", ahead(c), plural(ahead(c))) },
-			confirm: func(c *actx) string { return c.m.pushQuestion(c.repo, ahead(c), c.st.Upstream == "") },
-			run: func(c *actx) tea.Cmd {
-				setUp := c.st.Upstream == ""
-				return gitOp("pushed", func(ctx context.Context, r string) error { return git.Push(ctx, r, setUp) })(c)
-			}},
-		{cat: "Branch", on: onAny,
-			when:    func(c *actx) bool { return hasRepo(c) && c.st != nil && ahead(c) == 0 && c.st.Upstream == "" },
-			name:    named("Push and set upstream…"),
-			confirm: func(c *actx) string { return c.m.pushQuestion(c.repo, 0, true) },
-			run:     gitOp("pushed", func(ctx context.Context, r string) error { return git.Push(ctx, r, true) })},
-		{cat: "Branch", when: hasRepo,
+		{cat: "Sync", on: onList, when: hasRepo, name: named("Fetch"),
+			run: func(c *actx) tea.Cmd { return c.m.fetch(c.repo) }},
+		{cat: "Sync", key: "f", on: onRepo, when: hasRepo, name: named("Fetch"),
+			run: func(c *actx) tea.Cmd { return c.m.fetch(c.repo) }},
+		{cat: "Sync", key: "U", when: hasRepo,
 			suggest: func(c *actx) bool { return behind(c) > 0 && ahead(c) == 0 },
 			name: func(c *actx) string {
 				if b := behind(c); b > 0 {
@@ -102,8 +144,8 @@ func branchActions() []action {
 				return "Pull (fast-forward only)"
 			},
 			run: gitOp("pulled", git.Pull)},
-		{cat: "Branch", when: hasRepo,
-			suggest: func(c *actx) bool { return behind(c) > 0 && ahead(c) > 0 }, // diverged: a fast-forward fails
+		{cat: "Sync", when: hasRepo,
+			suggest: func(c *actx) bool { return diverged(c) }, // a fast-forward fails
 			name: func(c *actx) string {
 				if b := behind(c); b > 0 {
 					return fmt.Sprintf("Pull %d commit%s with rebase", b, plural(b))
@@ -111,20 +153,93 @@ func branchActions() []action {
 				return "Pull with rebase"
 			},
 			run: gitOp("rebased", git.PullRebase)},
-		{cat: "Branch", on: onList, when: hasRepo, name: named("Fetch"),
-			run: func(c *actx) tea.Cmd { return c.m.fetch(c.repo) }},
-		{cat: "Branch", key: "f", on: onRepo, when: hasRepo, name: named("Fetch"),
-			run: func(c *actx) tea.Cmd { return c.m.fetch(c.repo) }},
-		{cat: "Branch", on: onRepo, when: hasRepo, name: named("Switch branch…"),
-			run: func(c *actx) tea.Cmd { return call(c.m, c.m.branchPicker(c.repo)) }},
-		{cat: "Branch", on: onRepo, when: hasRepo, name: named("New branch…"),
+		{cat: "Sync", key: "P",
+			suggest: func(c *actx) bool { return (c.screen == onChanges || c.screen == onLog) && !diverged(c) },
+			when: func(c *actx) bool {
+				return hasRepo(c) && c.st != nil && (ahead(c) > 0 || c.st.Upstream == "") && !c.st.Detached
+			},
+			name: func(c *actx) string {
+				if c.st.Upstream == "" {
+					return "Push and set upstream…"
+				}
+				return fmt.Sprintf("Push %d commit%s…", ahead(c), plural(ahead(c)))
+			},
+			confirm: func(c *actx) string { return c.m.pushQuestion(c.repo, ahead(c), c.st.Upstream == "") },
 			run: func(c *actx) tea.Cmd {
-				repo := c.repo
-				c.m.ask("New branch from HEAD", "enter create · esc cancel", "", func(m *model, v string) (tea.Model, tea.Cmd) {
-					return m, m.op(repo, "switched to new branch "+v, func(ctx context.Context) error { return git.Switch(ctx, repo, v, true) })
+				setUp := c.st.Upstream == ""
+				return gitOp("pushed", func(ctx context.Context, r string) error { return git.Push(ctx, r, setUp) })(c)
+			}},
+		{cat: "Sync", when: diverged,
+			name: func(c *actx) string {
+				return fmt.Sprintf("Force push %d commit%s (with lease)…", ahead(c), plural(ahead(c)))
+			},
+			confirm: func(c *actx) string {
+				return fmt.Sprintf("Overwrite %s with your %d commit%s? Its %d commit%s that you don't have are dropped. Refused if someone pushed since your last fetch.",
+					c.st.Upstream, ahead(c), plural(ahead(c)), behind(c), plural(behind(c)))
+			},
+			run: gitOp("force pushed", git.ForcePush)},
+	}
+}
+
+// resolveActions back out of, or finish, a merge, rebase, cherry-pick, or
+// revert that stopped on conflicts.
+func resolveActions() []action {
+	inOp := func(c *actx) bool { return hasRepo(c) && c.inProgress() != "" }
+	return []action{
+		{cat: "Resolve", on: onRepo, when: inOp, suggest: inOp,
+			name:    func(c *actx) string { return "Abort " + c.inProgress() + "…" },
+			confirm: func(c *actx) string { return "Abort the " + c.inProgress() + " and go back to where you were?" },
+			run: func(c *actx) tea.Cmd {
+				op := c.inProgress()
+				return gitOp("aborted "+op, func(ctx context.Context, r string) error { return git.AbortOp(ctx, r, op) })(c)
+			}},
+		{cat: "Resolve", on: onRepo, suggest: inOp,
+			when: func(c *actx) bool { return inOp(c) && c.st != nil && !c.st.Conflicted() },
+			name: func(c *actx) string { return "Continue " + c.inProgress() },
+			run: func(c *actx) tea.Cmd {
+				op := c.inProgress()
+				return gitOp("continued "+op, func(ctx context.Context, r string) error { return git.ContinueOp(ctx, r, op) })(c)
+			}},
+	}
+}
+
+// commitRowActions work on the commit selected in Log.
+func commitRowActions() []action {
+	onCommit := func(c *actx) bool { return c.hasRow && c.row.sec == secHistory && !c.row.base && !c.row.more }
+	hash := func(c *actx) string { return c.row.commit.Hash }
+	return []action{
+		{cat: "Commit", on: onLog, when: onCommit,
+			name:    func(c *actx) string { return "Revert commit  " + hash(c) + "…" },
+			confirm: func(c *actx) string { return "Add a commit that undoes " + hash(c) + " " + c.row.commit.Subject + "?" },
+			run: func(c *actx) tea.Cmd {
+				h := hash(c)
+				return gitOp("reverted "+h, func(ctx context.Context, r string) error { return git.Revert(ctx, r, h) })(c)
+			}},
+		{cat: "Commit", on: onLog, when: onCommit,
+			name: func(c *actx) string { return "Reset branch to  " + hash(c) + " (keep changes)…" },
+			confirm: func(c *actx) string {
+				q := fmt.Sprintf("Move %s back to %s? Changes from later commits stay in your working tree, unstaged.", c.m.branchOf(c.repo), hash(c))
+				if !c.row.ahead {
+					q += " Pushed commits would need a force push."
+				}
+				return q
+			},
+			run: func(c *actx) tea.Cmd {
+				h := hash(c)
+				return gitOp("reset to "+h, func(ctx context.Context, r string) error { return git.ResetTo(ctx, r, h, false) })(c)
+			}},
+		{cat: "Branch", on: onLog, when: onCommit,
+			name: func(c *actx) string { return "New branch from  " + hash(c) + "…" },
+			run: func(c *actx) tea.Cmd {
+				repo, h := c.repo, hash(c)
+				c.m.ask("New branch from "+h, "enter create · esc cancel", "", func(m *model, v string) (tea.Model, tea.Cmd) {
+					return m, m.op(repo, "switched to new branch "+v, func(ctx context.Context) error { return git.NewBranchAt(ctx, repo, v, h) })
 				})
 				return nil
 			}},
+		{cat: "Copy", on: onLog, when: onCommit,
+			name: func(c *actx) string { return "Copy commit message  " + hash(c) },
+			run:  func(c *actx) tea.Cmd { return c.m.copy(git.CommitMessage(context.Background(), c.repo, hash(c))) }},
 	}
 }
 
@@ -274,7 +389,7 @@ func stashActions() []action {
 		}
 	}
 	return []action{
-		{cat: "Stash", on: onRepo, when: hasRepo, name: named("Stash changes…"),
+		{cat: "Stash", key: "S", on: onRepo, when: hasRepo, name: named("Stash changes…"),
 			run: func(c *actx) tea.Cmd { return call(c.m, c.m.stashPrompt(c.repo, false)) }},
 		{cat: "Stash", on: onRepo, when: hasRepo, name: named("Stash staged only…"),
 			run: func(c *actx) tea.Cmd { return call(c.m, c.m.stashPrompt(c.repo, true)) }},
@@ -350,8 +465,6 @@ func historyActions() []action {
 				gi.path, gi.n = "", historyPage
 				return c.m.requestGitInfo(c.repo)
 			}},
-		{cat: "History", on: onRepo, when: hasRepo, name: named("Compare with branch base"),
-			run: func(c *actx) tea.Cmd { return c.m.openCompareWithBase(c.repo) }},
 		{cat: "Copy", on: onLog, suggest: func(*actx) bool { return true },
 			when: func(c *actx) bool { return c.hasRow && c.row.sec == secHistory && !c.row.base && !c.row.more },
 			name: func(c *actx) string { return "Copy commit hash  " + c.row.commit.Hash },

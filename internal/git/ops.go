@@ -356,17 +356,7 @@ func Push(ctx context.Context, dir string, setUpstream bool) error {
 func BaseDiff(ctx context.Context, dir string) (patch, baseRef string, err error) {
 	ctx, cancel := quick(ctx)
 	defer cancel()
-	base := ""
-	if ref, err := runIn(ctx, dir, "", "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"); err == nil && ref != "" {
-		base = ref
-	} else {
-		for _, b := range []string{"origin/main", "origin/mainline", "origin/master", "main", "mainline", "master"} {
-			if _, err := runIn(ctx, dir, "", "rev-parse", "--verify", "-q", b); err == nil {
-				base = b
-				break
-			}
-		}
-	}
+	base := BaseRef(ctx, dir)
 	if base == "" {
 		return "", "", errors.New("no base branch found")
 	}

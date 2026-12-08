@@ -81,6 +81,8 @@ func (m *model) openCompareWithBase(repo string) tea.Cmd {
 	return cmd
 }
 
+// branchPopupActions mirror the Branch and Sync palette actions, with the
+// same keys where those have one (f U P B -).
 func (m *model) branchPopupActions(repo string) []branchAction {
 	var st *git.Status
 	if rs := m.states[repo]; rs != nil && rs.loaded && rs.st.Err == nil {
@@ -88,77 +90,64 @@ func (m *model) branchPopupActions(repo string) []branchAction {
 		st = &s
 	}
 	var out []branchAction
-	out = append(out, branchAction{
-		key:  "f",
-		name: "Fetch from remote",
-		run:  func(m *model, r string) tea.Cmd { return m.fetch(r) },
-	})
+	add := func(key, name string, warn bool, run func(m *model, r string) tea.Cmd) {
+		out = append(out, branchAction{key: key, name: name, warn: warn, run: run})
+	}
+	add("f", "Fetch", false, func(m *model, r string) tea.Cmd { return m.fetch(r) })
 	pullLabel := "Pull (fast-forward only)"
 	if st != nil && st.Behind > 0 {
 		pullLabel = fmt.Sprintf("Pull %d commit%s (fast-forward)", st.Behind, plural(st.Behind))
 	}
-	out = append(out, branchAction{
-		key:  "p",
-		name: pullLabel,
-		run: func(m *model, r string) tea.Cmd {
-			return m.op(r, "pulled", func(ctx context.Context) error { return git.Pull(ctx, r) })
-		},
+	add("U", pullLabel, false, func(m *model, r string) tea.Cmd {
+		return m.op(r, "pulled", func(ctx context.Context) error { return git.Pull(ctx, r) })
 	})
-	if st != nil && st.Behind > 0 && st.Ahead > 0 {
-		out = append(out, branchAction{
-			key:  "r",
-			name: fmt.Sprintf("Pull %d commit%s with rebase", st.Behind, plural(st.Behind)),
-			run: func(m *model, r string) tea.Cmd {
-				return m.op(r, "rebased", func(ctx context.Context) error { return git.PullRebase(ctx, r) })
-			},
+	diverged := st != nil && st.Behind > 0 && st.Ahead > 0 && st.Upstream != ""
+	if diverged {
+		add("r", fmt.Sprintf("Pull %d commit%s with rebase", st.Behind, plural(st.Behind)), false, func(m *model, r string) tea.Cmd {
+			return m.op(r, "rebased", func(ctx context.Context) error { return git.PullRebase(ctx, r) })
 		})
 	}
-	if st != nil && (st.Ahead > 0 || st.Upstream == "") {
+	if st != nil && !st.Detached && (st.Ahead > 0 || st.Upstream == "") {
 		label := "Push and set upstream…"
-		if st.Ahead > 0 {
+		if st.Upstream != "" {
 			label = fmt.Sprintf("Push %d commit%s…", st.Ahead, plural(st.Ahead))
 		}
 		ahead, noUp := st.Ahead, st.Upstream == ""
-		out = append(out, branchAction{
-			key:  "P",
-			name: label,
-			warn: true,
-			run: func(m *model, r string) tea.Cmd {
-				q := m.pushQuestion(r, ahead, noUp)
-				m.confirm(q, func(m *model) (tea.Model, tea.Cmd) {
-					return m, m.op(r, "pushed", func(ctx context.Context) error { return git.Push(ctx, r, noUp) })
-				})
-				return nil
-			},
+		add("P", label, true, func(m *model, r string) tea.Cmd {
+			m.confirm(m.pushQuestion(r, ahead, noUp), func(m *model) (tea.Model, tea.Cmd) {
+				return m, m.op(r, "pushed", func(ctx context.Context) error { return git.Push(ctx, r, noUp) })
+			})
+			return nil
 		})
 	}
-	out = append(out,
-		branchAction{
-			key:  "b",
-			name: "Switch branch…",
-			run:  func(m *model, r string) tea.Cmd { return call(m, m.branchPicker(r)) },
-		},
-		branchAction{
-			key:  "n",
-			name: "New branch…",
-			run: func(m *model, r string) tea.Cmd {
-				m.ask("New branch from HEAD", "enter create · esc cancel", "", func(m *model, v string) (tea.Model, tea.Cmd) {
-					return m, m.op(r, "switched to new branch "+v, func(ctx context.Context) error { return git.Switch(ctx, r, v, true) })
+	if diverged {
+		ahead, behind, up := st.Ahead, st.Behind, st.Upstream
+		add("F", fmt.Sprintf("Force push %d commit%s (with lease)…", ahead, plural(ahead)), true, func(m *model, r string) tea.Cmd {
+			m.confirm(fmt.Sprintf("Overwrite %s with your %d commit%s? Its %d commit%s that you don't have are dropped.", up, ahead, plural(ahead), behind, plural(behind)),
+				func(m *model) (tea.Model, tea.Cmd) {
+					return m, m.op(r, "force pushed", func(ctx context.Context) error { return git.ForcePush(ctx, r) })
 				})
-				return nil
-			},
-		},
-		branchAction{
-			key:  "c",
-			name: "Compare with branch base",
-			run:  func(m *model, r string) tea.Cmd { return m.openCompareWithBase(r) },
-		},
-		branchAction{
-			key:  "w",
-			name: "Switch worktree…",
-			run:  func(m *model, r string) tea.Cmd { return m.worktreePicker(r) },
-		},
-	)
+			return nil
+		})
+	}
+	add("B", "Switch branch…", false, func(m *model, r string) tea.Cmd { return m.branchPicker(r) })
+	add("-", "Switch to previous branch", false, func(m *model, r string) tea.Cmd {
+		return m.op(r, "switched to previous branch", func(ctx context.Context) error { return git.SwitchPrevious(ctx, r) })
+	})
+	add("n", "New branch…", false, func(m *model, r string) tea.Cmd {
+		m.ask("New branch from "+m.branchOf(r), "enter create · esc cancel", "", func(m *model, v string) (tea.Model, tea.Cmd) {
+			return m, m.op(r, "switched to new branch "+v, func(ctx context.Context) error { return git.Switch(ctx, r, v, true) })
+		})
+		return nil
+	})
+	if st != nil && !st.Detached {
+		add("m", "Merge a branch into "+st.Branch+"…", false, func(m *model, r string) tea.Cmd { return m.mergePicker(r) })
+		add("R", "Rebase "+st.Branch+" onto a branch…", false, func(m *model, r string) tea.Cmd { return m.rebasePicker(r) })
+	}
+	add("d", "Delete a branch…", true, func(m *model, r string) tea.Cmd { return m.deletePicker(r) })
+	add("x", "Clean up merged and gone branches…", true, func(m *model, r string) tea.Cmd { return m.cleanUpBranches(r) })
+	add("c", "Compare with branch base", false, func(m *model, r string) tea.Cmd { return m.openCompareWithBase(r) })
+	add("w", "Switch worktree…", false, func(m *model, r string) tea.Cmd { return m.worktreePicker(r) })
 	return out
 }
 

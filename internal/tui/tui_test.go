@@ -193,7 +193,7 @@ func TestPalette(t *testing.T) {
 	repo := gitRepo(t)
 	ix := place.NewIndex([]place.Place{{Path: repo, Name: "demo", Kind: place.Repo}}, 1, nil)
 	m := newModel(Env{Index: ix, Usage: place.Usage{}})
-	m.Update(tea.WindowSizeMsg{Width: 120, Height: 38})
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
 	if !m.pal.open {
 		t.Fatal("/ should open the palette with an empty filter")
@@ -357,7 +357,7 @@ func TestGitSidebarAndCommands(t *testing.T) {
 		t.Fatal("clicking bottom branch chip should open branch popup")
 	}
 	bpView := ansi.Strip(m.View())
-	for _, want := range []string{"Branch · ", "Upstream", "never fetched", "Fetch from remote"} {
+	for _, want := range []string{"Branch · ", "Upstream", "never fetched", "Fetch", "Switch branch"} {
 		if !strings.Contains(bpView, want) {
 			t.Errorf("branch popup missing %q:\n%s", want, bpView)
 		}

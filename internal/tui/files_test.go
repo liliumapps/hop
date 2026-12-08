@@ -1031,7 +1031,7 @@ func TestRepoWideGitActionsAndBottomBranchPopup(t *testing.T) {
 		t.Fatal("clicking bottom branch chip should open branch popup")
 	}
 	pop := ansi.Strip(m.View())
-	for _, want := range []string{"Upstream", "not tracking a remote", "Fetched", "Fetch from remote", "Switch branch"} {
+	for _, want := range []string{"Upstream", "not tracking a remote", "Fetched", "Fetch", "Switch branch", "Switch to previous branch"} {
 		if !strings.Contains(pop, want) {
 			t.Errorf("branch popup missing %q:\n%s", want, pop)
 		}

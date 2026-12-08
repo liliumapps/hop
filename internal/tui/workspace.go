@@ -227,13 +227,14 @@ func (m *model) wsPreviewBody(p place.Place, w, h int) []string {
 
 	// Collect per-repo metrics for workspaces that contain git repos.
 	type attItem struct {
-		name string
-		st   git.Status
+		name  string
+		st    git.Status
+		newUp int
 	}
 	var attention []attItem
 	var clean []string
 	branches := map[string][]string{}
-	loaded, dirtyRepos, pushRepos, pullRepos, stashCount := 0, 0, 0, 0, 0
+	loaded, dirtyRepos, pushRepos, pullRepos, newRepos, stashCount := 0, 0, 0, 0, 0, 0
 	baseCounts := map[string]int{}
 	for _, r := range repos {
 		baseCounts[filepath.Base(r)]++
@@ -262,10 +263,13 @@ func (m *model) wsPreviewBody(p place.Place, w, h int) []string {
 		}
 		if st.Behind > 0 {
 			pullRepos++
+			if rs.newUp > 0 {
+				newRepos++
+			}
 		}
 		stashCount += st.Stashes
 		if needsAttention(st) != "" {
-			attention = append(attention, attItem{name: rel(r), st: st})
+			attention = append(attention, attItem{name: rel(r), st: st, newUp: rs.newUp})
 		} else {
 			clean = append(clean, shortRepo(r))
 		}
@@ -293,6 +297,9 @@ func (m *model) wsPreviewBody(p place.Place, w, h int) []string {
 		}
 		if pullRepos > 0 {
 			r1 = append(r1, sRed.Render(fmt.Sprintf("↓%d pull", pullRepos)))
+		}
+		if newRepos > 0 {
+			r1 = append(r1, sNew.Render(fmt.Sprintf("%d new", newRepos)))
 		}
 		if stashCount > 0 {
 			r1 = append(r1, sAccent.Render(fmt.Sprintf("≡%d stash", stashCount)))
@@ -353,7 +360,7 @@ func (m *model) wsPreviewBody(p place.Place, w, h int) []string {
 		badgeW := max(8, iw-2-attW-2)
 		for i := 0; i < maxAtt && rem() > 0; i++ {
 			it := attention[i]
-			add("  " + fit(it.name, attW) + "  " + formatRepoStatusChips(it.st, badgeW))
+			add("  " + fit(it.name, attW) + "  " + formatRepoStatusChips(it.st, it.newUp, badgeW))
 		}
 		if len(attention) > maxAtt && rem() > 0 {
 			add(sDim.Render(fmt.Sprintf("  … %d more   tab shows only these", len(attention)-maxAtt)))
@@ -562,7 +569,7 @@ func formatFolderCell(e folderEntry, w int) string {
 	return "  " + fit(e.name, nameW) + " " + sDim.Render(sz)
 }
 
-func formatRepoStatusChips(st git.Status, maxW int) string {
+func formatRepoStatusChips(st git.Status, newUp, maxW int) string {
 	s, mo, u, c := st.Counts()
 	var parts []string
 	if c > 0 {
@@ -575,7 +582,11 @@ func formatRepoStatusChips(st git.Status, maxW int) string {
 		parts = append(parts, sGreen.Render(fmt.Sprintf("↑%d", st.Ahead)))
 	}
 	if st.Behind > 0 {
-		parts = append(parts, sRed.Render(fmt.Sprintf("↓%d", st.Behind)))
+		if newUp > 0 {
+			parts = append(parts, sNew.Render(fmt.Sprintf("↓%d new", st.Behind)))
+		} else {
+			parts = append(parts, sRed.Render(fmt.Sprintf("↓%d", st.Behind)))
+		}
 	}
 	if st.Stashes > 0 {
 		parts = append(parts, sAccent.Render(fmt.Sprintf("≡%d", st.Stashes)))
@@ -705,6 +716,24 @@ func (m *model) wsHeaderSummary() string {
 // forAll runs fn on every repo in dir in parallel. Progress shows in the
 // status line as each repo finishes. cleanOnly skips repos with changes.
 func (m *model) forAll(dir, doing, done string, cleanOnly bool, fn func(ctx context.Context, repo string) error) tea.Cmd {
+	return m.forAllNoted(dir, doing, done, cleanOnly, func(ctx context.Context, r string) (stepOut, error) {
+		return stepOut{}, fn(ctx, r)
+	})
+}
+
+// stepOut is what one repo of a workspace job reports besides its error: a
+// note (what it did, or with errSkip why it was left alone) and the
+// upstream commits a fetch brought in.
+type stepOut struct {
+	note  string
+	newUp int
+}
+
+// skipBecause skips a repo with a reason shown in the job's result.
+func skipBecause(why string) error { return fmt.Errorf("%w: %s", errSkip, why) }
+
+// forAllNoted is forAll where each repo can report a note and new commits.
+func (m *model) forAllNoted(dir, doing, done string, cleanOnly bool, fn func(ctx context.Context, repo string) (stepOut, error)) tea.Cmd {
 	repos := m.wsRepos(dir)
 	dirty := map[string]bool{}
 	for _, r := range repos {
@@ -730,9 +759,13 @@ func (m *model) forAll(dir, doing, done string, cleanOnly bool, fn func(ctx cont
 			go func(r string) {
 				defer wg.Done()
 				sem <- struct{}{}
-				err := fn(context.Background(), r)
+				out, err := fn(context.Background(), r)
 				<-sem
-				ch <- jobStep{id: id, repo: r, err: err, skipped: errors.Is(err, errSkip), ch: ch}
+				step := jobStep{id: id, repo: r, err: err, skipped: errors.Is(err, errSkip), note: out.note, newUp: out.newUp, ch: ch}
+				if why, ok := strings.CutPrefix(errString(err), errSkip.Error()+": "); step.skipped && ok {
+					step.note = why
+				}
+				ch <- step
 			}(r)
 		}
 		wg.Wait()
@@ -751,7 +784,12 @@ var errSkip error = skipErr{}
 // the folder's numbers refresh.
 func (m *model) finishForAll(j *job, last jobStep) tea.Cmd {
 	res := fmt.Sprintf("%s %d", last.doneLabel, j.done)
-	if j.skipped > 0 {
+	if len(j.updated) > 0 {
+		res += " · " + listSome(j.updated, 4)
+	}
+	if len(j.left) > 0 {
+		res += " · left alone: " + listSome(j.left, 3)
+	} else if j.skipped > 0 {
 		res += fmt.Sprintf(" · skipped %d", j.skipped)
 	}
 	if j.failed > 0 {
@@ -804,4 +842,19 @@ func joinEnds(left, right string, w int) string {
 		return fit(left, w)
 	}
 	return left + strings.Repeat(" ", gap) + right + " "
+}
+
+// listSome joins the first n items and counts the rest.
+func listSome(items []string, n int) string {
+	if len(items) <= n {
+		return strings.Join(items, ", ")
+	}
+	return strings.Join(items[:n], ", ") + fmt.Sprintf(" +%d more", len(items)-n)
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }

@@ -110,6 +110,7 @@ func (m *model) openFilesWithView(dir string, isGit bool, v views.View, selectRe
 	if isGit {
 		if m.repo != dir {
 			m.repo = dir
+			m.markSeen(dir)
 			m.repos = []string{dir}
 			m.multiRoot = ""
 		}

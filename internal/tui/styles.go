@@ -34,6 +34,7 @@ var (
 	sGreen        = lipgloss.NewStyle().Foreground(cGreen)
 	sYellow       = lipgloss.NewStyle().Foreground(cYellow)
 	sRed          = lipgloss.NewStyle().Foreground(cRed)
+	sNew          = lipgloss.NewStyle().Foreground(cRed).Bold(true) // upstream commits fetched since the repo was opened
 	sCyan         = lipgloss.NewStyle().Foreground(cCyan)
 	sOrange       = lipgloss.NewStyle().Foreground(cOrange)
 	sAccent       = lipgloss.NewStyle().Foreground(cAccent)

@@ -24,7 +24,9 @@ type job struct {
 	done    int
 	skipped int
 	failed  int
-	err     string // first failure
+	err     string   // first failure
+	updated []string // "repo ↓3" per repo that took a note on success
+	left    []string // "repo (why)" per repo skipped with a reason
 }
 
 type (
@@ -37,6 +39,8 @@ type (
 		repo    string
 		err     error
 		skipped bool
+		note    string // why it was skipped, or what it did
+		newUp   int    // upstream commits a fetch brought in
 		final   bool
 		ch      <-chan jobStep
 
@@ -160,9 +164,14 @@ func (m *model) handleJobMsg(msg tea.Msg) (tea.Cmd, bool) {
 			return nil, true
 		}
 		if !msg.final {
+			m.noteNew(msg.repo, msg.newUp)
+			name := filepath.Base(msg.repo)
 			switch {
 			case msg.skipped:
 				j.skipped++
+				if msg.note != "" {
+					j.left = append(j.left, name+" ("+msg.note+")")
+				}
 			case msg.err != nil:
 				j.failed++
 				if j.err == "" {
@@ -170,6 +179,9 @@ func (m *model) handleJobMsg(msg tea.Msg) (tea.Cmd, bool) {
 				}
 			default:
 				j.done++
+				if msg.note != "" {
+					j.updated = append(j.updated, name+" "+msg.note)
+				}
 			}
 			if msg.repo != "" {
 				m.state(msg.repo).busy = ""

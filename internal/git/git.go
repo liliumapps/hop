@@ -61,6 +61,9 @@ func (s Status) Counts() (staged, modified, untracked, conflicts int) {
 // Dirty reports any change, conflict, or untracked file.
 func (s Status) Dirty() bool { return len(s.Files) > 0 }
 
+// Conflicted reports whether any file still has merge conflicts.
+func (s Status) Conflicted() bool { _, _, _, c := s.Counts(); return c > 0 }
+
 func command(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks", "-C", dir}, args...)...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")

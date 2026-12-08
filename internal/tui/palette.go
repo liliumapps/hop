@@ -176,57 +176,6 @@ func (m *model) pushQuestion(repo string, n int, setUpstream bool) string {
 	return q
 }
 
-// branchListMsg carries branches loaded for the picker when none were cached.
-type branchListMsg struct {
-	repo     string
-	branches []git.Branch
-	err      error
-}
-
-// branchPicker lists local and remote branches. It opens at once from the
-// branches loaded in the background, and loads them first when none are cached.
-func (m *model) branchPicker(repo string) func(m *model) (tea.Model, tea.Cmd) {
-	return func(m *model) (tea.Model, tea.Cmd) {
-		if g := m.gits[repo]; g != nil && g.loaded && g.branches != nil {
-			m.openBranchList(repo, g.branches)
-			return m, m.requestGitInfo(repo)
-		}
-		m.flash = "loading branches…"
-		m.branchWant = repo
-		return m, func() tea.Msg {
-			bs, err := git.AllBranches(context.Background(), repo)
-			return branchListMsg{repo, bs, err}
-		}
-	}
-}
-
-func (m *model) openBranchList(repo string, bs []git.Branch) {
-	cur := m.branchOf(repo)
-	var cs []command
-	for _, b := range bs {
-		b := b
-		if b.Remote == "" && b.Name == cur {
-			continue
-		}
-		cat, msg := "Local", "switched to "+b.Name
-		if b.Remote != "" {
-			cat, msg = "Remote", "switched to "+b.Local+" (tracking "+b.Name+")"
-		}
-		hint := ""
-		if !b.When.IsZero() {
-			hint = git.Ago(b.When)
-		}
-		cs = append(cs, command{cat: cat, name: b.Name, key: hint, run: func(m *model) (tea.Model, tea.Cmd) {
-			return m, m.op(repo, msg, func(ctx context.Context) error { return git.Checkout(ctx, repo, b) })
-		}})
-	}
-	if len(cs) == 0 {
-		m.flash = "no other branches"
-		return
-	}
-	m.openPicker("Switch branch", cs)
-}
-
 func (m *model) branchOf(repo string) string {
 	if rs := m.states[repo]; rs != nil && rs.st.Branch != "" {
 		return rs.st.Branch

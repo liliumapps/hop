@@ -591,7 +591,11 @@ func (m *model) badge(dir string) []seg {
 		out = append(out, seg{fmt.Sprintf(" ↑%d", rs.st.Ahead), sGreen})
 	}
 	if rs.st.Behind > 0 {
-		out = append(out, seg{fmt.Sprintf(" ↓%d", rs.st.Behind), sRed})
+		if rs.newUp > 0 {
+			out = append(out, seg{fmt.Sprintf(" ↓%d new", rs.st.Behind), sNew})
+		} else {
+			out = append(out, seg{fmt.Sprintf(" ↓%d", rs.st.Behind), sRed})
+		}
 	}
 	if rs.st.Stashes > 0 {
 		out = append(out, seg{fmt.Sprintf(" ≡%d", rs.st.Stashes), sAccent})

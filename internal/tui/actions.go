@@ -47,6 +47,21 @@ type actx struct {
 
 	ws    place.Place // the workspace folder: opened folder, else selected folder
 	hasWS bool
+
+	op *string // the repo's operation in progress, read on first use
+}
+
+// inProgress names the merge, rebase, cherry-pick, or revert the repo is in
+// the middle of ("" when none). It reads git once per palette.
+func (c *actx) inProgress() string {
+	if c.op == nil {
+		s := ""
+		if c.repo != "" {
+			s = git.InProgress(context.Background(), c.repo)
+		}
+		c.op = &s
+	}
+	return *c.op
 }
 
 // file reports whether the changes view has a file selected.
@@ -185,6 +200,9 @@ func (m *model) commands() []command {
 		}
 		a := a
 		cmd := command{cat: a.cat, name: a.name(c), key: a.key, warn: a.warn}
+		if c.screen == onList && !listKey(a.key) {
+			cmd.key = "" // typing filters the list, so plain keys do not run there
+		}
 		if a.suggest != nil {
 			cmd.suggest = a.suggest(c)
 		}
@@ -192,6 +210,13 @@ func (m *model) commands() []command {
 		out = append(out, cmd)
 	}
 	return out
+}
+
+// listKey reports whether key runs an action in the list, where plain
+// letters type into the filter.
+func listKey(k string) bool {
+	k = normKey(k)
+	return k == "" || k == "?" || strings.HasPrefix(k, "^") || strings.HasPrefix(k, "alt+") || navigation[k]
 }
 
 // keyName turns a key press into the names actions use: "^e", "space", "?".

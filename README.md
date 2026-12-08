@@ -33,7 +33,12 @@ commits and a Glamour-rendered README excerpt.
 
 - `→` on a folder opens it as a workspace dashboard with repo, branch, and state columns.
 - `→` on a repo opens **Changes** when dirty, or **Files** when clean (`1` / `2` switches instantly).
-- `^p` opens **Files** directly for any selected repo or folder; `^f` greps across it.
+- `^p` opens **Files** directly for any selected repo or folder; `^f` greps across it. In a
+  folder of repos the search runs repo by repo, each with its own `.gitignore`.
+- `^s` **syncs a folder**: fetches every repo and fast-forwards the clean ones that are only
+  behind, then reports what moved and what was left alone (diverged, local changes, no upstream).
+- After any fetch (manual, `auto_fetch`, or sync), repos whose upstream got new commits show
+  **`↓N new`** until you open them, so you see upstream changes without visiting each repo.
 - Pinned places (`^k` → Pin) stay at the top with a ★, and hop reopens where you left off.
 
 ## Files & rich preview (`2`)
@@ -76,17 +81,29 @@ with an `↑N` badge for unpushed commits.
 ## Commands (`:` / `^k`)
 
 `^k` opens the command palette everywhere (`:` in Changes/Files, `/` on an empty
-Places list). Every action is listed as `Category  Command`, searchable by either:
-commit (full message in your editor via `^e`), amend, stash, pull, pull with rebase,
-push, switch branch, compare with branch base, copy remote URL, workspace bulk actions,
-and "Clone repo…". `?` shows the keys for the current screen; `esc` steps back.
+Places list). Every action is listed as `Category  Command`, searchable by either.
+`?` shows the keys for the current screen; `esc` steps back.
+
+| Category | Commands | Keys (repo screens) |
+| --- | --- | --- |
+| **Sync** | fetch, pull (fast-forward), pull with rebase, push / push and set upstream, force push with lease (when diverged) | `f` `U` `P` |
+| **Branch** | switch (local and remote branches; remote ones get a tracking branch), previous branch, new, rename, merge into current, rebase onto, delete, clean up merged and gone branches, compare with base, branch & sync details | `B` `-` |
+| **Commit** | commit staged / all (full message via `^e`), amend, undo last commit; in Log: revert a commit, reset the branch to a commit (keeps changes), new branch from a commit | |
+| **Resolve** | abort or continue a merge, rebase, cherry-pick, or revert in progress | |
+| **Stage / Stash** | stage or discard files and hunks; stash, stash staged, pop, apply, drop | `space` `s` `u` `S` |
+| **Workspace** | sync all, fetch all, pull all, switch all to a branch, search across all repos, changes across all repos | `^s` |
+
+Switching branches with local changes in the way offers to carry them over (stash, switch,
+reapply). Rebase, revert, and pull-with-rebase abort on conflicts so nothing is left half
+done; a conflicted merge stays for you to resolve, with **Resolve → Abort merge** one key away.
 
 ## Settings
 
 All optional, in `~/.config/hop/config.toml`. `^k` → "Edit hop settings" creates a
 documented config covering: extra scan roots, `learn_levels`, `root_markers`,
 `editor`, `opener`, `handoff`, `wide_at`, external `diff` renderer, `file_ignore`,
-`show_ignored`, `preview_wrap`, custom `[[preview]]` renderers, `auto_fetch`,
+`show_ignored`, `preview_wrap`, custom `[[preview]]` renderers, `auto_fetch` (fetch repos on
+screen, and every repo of an opened folder, in the background every interval; off by default),
 `keep_open`, and `workers`.
 
 ```toml

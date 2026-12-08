@@ -20,9 +20,28 @@ func init() {
 			suggest: func(c *actx) bool { return len(c.m.scopes) > 0 },
 			name:    func(c *actx) string { return "Changes across all repos in " + c.ws.Name },
 			run:     func(c *actx) tea.Cmd { return c.m.openMultiChanges(c.ws.Path, c.ws.Name) }},
+		action{cat: "Workspace", key: "^s", on: onList, when: hasRepos,
+			suggest: func(c *actx) bool { return len(c.m.scopes) > 0 },
+			name: func(c *actx) string {
+				return fmt.Sprintf("Sync all %d repos (fetch, fast-forward clean ones)", count(c))
+			},
+			run: func(c *actx) tea.Cmd { return c.m.syncAll(c.ws.Path) }},
 		action{cat: "Workspace", on: onList, when: hasRepos,
 			name: func(c *actx) string { return fmt.Sprintf("Fetch all %d repos", count(c)) },
-			run:  func(c *actx) tea.Cmd { return c.m.forAll(c.ws.Path, "Fetching", "fetched", false, git.Fetch) }},
+			run: func(c *actx) tea.Cmd {
+				return c.m.forAllNoted(c.ws.Path, "Fetching", "fetched", false, func(ctx context.Context, r string) (stepOut, error) {
+					n, err := git.FetchNew(ctx, r)
+					return stepOut{note: newNote(n), newUp: n}, err
+				})
+			}},
+		action{cat: "Workspace", on: onList, when: hasRepos,
+			name: func(c *actx) string { return fmt.Sprintf("Search text across %d repos in %s", count(c), c.ws.Name) },
+			run: func(c *actx) tea.Cmd {
+				cmd := c.m.openView(c.ws.Path, false, "search")
+				c.m.setSearchEditing(true)
+				c.m.sr.input.CursorEnd()
+				return cmd
+			}},
 		action{cat: "Workspace", on: onList, when: hasRepos,
 			name: named("Pull all (fast-forward, skips repos with changes)…"),
 			confirm: func(c *actx) string {
@@ -60,4 +79,29 @@ func init() {
 			name: func(c *actx) string { return "Open " + c.ws.Name + " in editor" },
 			run:  func(c *actx) tea.Cmd { return c.m.edit(c.ws.Path, "", 0) }},
 	)
+}
+
+func newNote(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("↓%d new", n)
+}
+
+// syncAll fetches every repo in dir and fast-forwards the clean ones that are
+// only behind; the result lists what moved and what was left alone and why.
+func (m *model) syncAll(dir string) tea.Cmd {
+	return m.forAllNoted(dir, "Syncing", "synced", false, func(ctx context.Context, r string) (stepOut, error) {
+		res, err := git.Sync(ctx, r)
+		out := stepOut{newUp: res.New}
+		switch {
+		case err != nil:
+			return out, err
+		case res.Note != "":
+			return out, skipBecause(res.Note)
+		case res.Pulled > 0:
+			out.note = fmt.Sprintf("↓%d", res.Pulled)
+		}
+		return out, nil
+	})
 }

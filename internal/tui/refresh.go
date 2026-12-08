@@ -25,8 +25,9 @@ var (
 type (
 	refreshTick  struct{}
 	autoFetchMsg struct {
-		repo string
-		err  error
+		repo  string
+		newUp int
+		err   error
 	}
 )
 
@@ -89,6 +90,7 @@ func (m *model) handleRefresh(msg tea.Msg) (tea.Cmd, bool) {
 		} else if g := m.gits[msg.repo]; g != nil {
 			g.fetched = time.Now()
 		}
+		m.noteNew(msg.repo, msg.newUp)
 		delete(m.ws, msg.repo)
 		cmds := []tea.Cmd{m.requestStatus(msg.repo, true)}
 		if m.mode == modeChanges && m.inChanges(msg.repo) {
@@ -115,7 +117,8 @@ func (m *model) maybeAutoFetch(repo string, last time.Time) tea.Cmd {
 	return func() tea.Msg {
 		sem <- struct{}{}
 		defer func() { <-sem }()
-		return autoFetchMsg{repo, git.Fetch(context.Background(), repo)}
+		n, err := git.FetchNew(context.Background(), repo)
+		return autoFetchMsg{repo, n, err}
 	}
 }
 
@@ -138,11 +141,21 @@ func (m *model) autoFetchOnScreen() tea.Cmd {
 			repos = []string{m.sr.root}
 		}
 	case modeList:
+		var cmds []tea.Cmd
 		if p, ok := m.selected(); ok {
 			if pv := m.previews[p.Path]; pv != nil && !pv.loading && pv.err == nil {
-				return m.maybeAutoFetch(place.RepoOf(p), pv.fetched)
+				cmds = append(cmds, m.maybeAutoFetch(place.RepoOf(p), pv.fetched))
 			}
 		}
+		// An opened folder keeps all of its repos fetched.
+		if sc, ok := m.scope(); ok {
+			if ws := m.ws[sc.Path]; ws != nil {
+				for r, t := range ws.fetched {
+					cmds = append(cmds, m.maybeAutoFetch(r, t))
+				}
+			}
+		}
+		return tea.Batch(cmds...)
 	}
 	var cmds []tea.Cmd
 	for _, r := range repos {

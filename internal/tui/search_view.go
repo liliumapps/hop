@@ -44,6 +44,7 @@ type searchState struct {
 	cur        int // index into matches
 	off        int // first visible row index into rows
 	focusRight bool
+	repoCount  int // repos searched one by one (a folder of repos), else 0
 }
 
 type (
@@ -111,6 +112,7 @@ func (m *model) openSearchView(root string, isGit bool, v views.View, focusInput
 	if isGit {
 		if m.repo != root {
 			m.repo = root
+			m.markSeen(root)
 			m.repos = []string{root}
 			m.multiRoot = ""
 		}
@@ -182,8 +184,20 @@ func (m *model) runSearchNow() tea.Cmd {
 		Include:       include,
 		Limit:         300,
 	}
+	// A folder of repos is searched repo by repo, each with its own ignores.
+	var repos []string
+	if !isGit {
+		repos = m.wsRepos(root)
+	}
+	m.sr.repoCount = len(repos)
 	return func() tea.Msg {
-		matches, err := git.Grep(context.Background(), root, isGit, opts)
+		var matches []git.GrepMatch
+		var err error
+		if len(repos) > 0 {
+			matches, err = git.GrepRepos(context.Background(), root, repos, opts)
+		} else {
+			matches, err = git.Grep(context.Background(), root, isGit, opts)
+		}
 		return searchResMsg{seq: seq, root: root, matches: matches, err: err}
 	}
 }
@@ -599,6 +613,9 @@ func (m *model) searchSidebar(w, h int) []string {
 		hdr += sDim.Render("  searching…")
 	} else {
 		hdr += sDim.Render(fmt.Sprintf("  %d", len(m.sr.matches)))
+	}
+	if m.sr.repoCount > 1 {
+		hdr += sDimmer.Render(fmt.Sprintf("  %d repos", m.sr.repoCount))
 	}
 	if m.sr.regex {
 		hdr += sOrange.Render("  re")

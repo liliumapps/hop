@@ -308,3 +308,54 @@ func matchAnyInclude(pats []string, rel string) bool {
 	}
 	return !hasPos || posMatch
 }
+
+// GrepRepos searches each repo under root in parallel (each with its own
+// .gitignore) and merges the matches with paths relative to root. Every repo
+// gets a fair share of the limit so one busy repo cannot hide the others.
+func GrepRepos(ctx context.Context, root string, repos []string, opts GrepOptions) ([]GrepMatch, error) {
+	if strings.TrimSpace(opts.Query) == "" || len(repos) == 0 {
+		return nil, nil
+	}
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = 200
+	}
+	per := opts
+	per.Limit = max(25, limit/len(repos))
+	results := make([][]GrepMatch, len(repos))
+	errs := make([]error, len(repos))
+	sem := make(chan struct{}, 8)
+	done := make(chan struct{})
+	for i, r := range repos {
+		go func(i int, r string) {
+			defer func() { done <- struct{}{} }()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			ms, err := Grep(ctx, r, true, per)
+			prefix, rerr := filepath.Rel(root, r)
+			if rerr != nil {
+				prefix = filepath.Base(r)
+			}
+			prefix = filepath.ToSlash(prefix)
+			for j := range ms {
+				ms[j].Path = path.Join(prefix, ms[j].Path)
+			}
+			results[i], errs[i] = ms, err
+		}(i, r)
+	}
+	for range repos {
+		<-done
+	}
+	var out []GrepMatch
+	var firstErr error
+	for i := range repos {
+		out = append(out, results[i]...)
+		if firstErr == nil && errs[i] != nil {
+			firstErr = errs[i]
+		}
+	}
+	if len(out) == 0 && firstErr != nil {
+		return nil, firstErr
+	}
+	return out, nil
+}
