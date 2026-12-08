@@ -145,9 +145,9 @@ type model struct {
 	resultSeq    int
 
 	ticks       int
-	autoFetched map[string]bool
-	scopes      []scope // folders opened with →, innermost last
-	baseScopes  int     // scopes ← cannot leave (1 when started with hop .)
+	autoFetched map[string]time.Time // when hop last started a background fetch per repo
+	scopes      []scope              // folders opened with →, innermost last
+	baseScopes  int                  // scopes ← cannot leave (1 when started with hop .)
 	previews    map[string]*previewCache
 	lastClick   int
 	lastClickAt time.Time
@@ -262,7 +262,7 @@ func newModel(env Env) *model {
 		jsRuns:      map[int]*jsRun{},
 		gits:        map[string]*repoGit{},
 		ws:          map[string]*wsInfo{},
-		autoFetched: map[string]bool{},
+		autoFetched: map[string]time.Time{},
 		blames:      map[string]string{},
 		previews:    map[string]*previewCache{},
 		sem:         make(chan struct{}, env.Workers),

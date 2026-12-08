@@ -49,7 +49,8 @@ type Config struct {
 	RootMarkers []string `toml:"root_markers"`
 
 	// AutoFetch fetches repos you look at in the background when their last
-	// fetch is older than this ("30m", "2h"). Empty: never.
+	// fetch is older than this ("30m", "2h"), repeating while hop stays open.
+	// Empty: never.
 	AutoFetch string `toml:"auto_fetch"`
 
 	// Node is the node binary for JavaScript commands (default: node on PATH).
@@ -542,7 +543,8 @@ const Template = `# hop settings. Everything is optional; the values shown are t
 # include    = ["docs/**/*.md", "AGENTS.md", "CLAUDE.md"]
 
 # Fetch repos you look at in the background when their last fetch is older
-# than this ("30m", "2h"). Empty: never fetch on its own.
+# than this ("30m", "2h"), and again every interval while hop stays open.
+# Empty: never fetch on its own.
 # auto_fetch = ""
 
 # Esc steps back one level. At the first screen it quits, unless keep_open is

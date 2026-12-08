@@ -1000,3 +1000,34 @@ func TestJSCommandThroughTUI(t *testing.T) {
 		t.Errorf("result = %q", m.resultText)
 	}
 }
+
+func TestAutoFetchRepeatsEveryInterval(t *testing.T) {
+	m := newModel(Env{Index: place.NewIndex(nil, 1, nil), Usage: place.Usage{}, AutoFetch: time.Hour})
+	repo := "/r"
+	old := time.Now().Add(-2 * time.Hour)
+	if m.maybeAutoFetch(repo, old) == nil {
+		t.Fatal("stale repo should fetch")
+	}
+	if m.maybeAutoFetch(repo, old) != nil {
+		t.Fatal("should not fetch again within the interval (in flight or failed)")
+	}
+	// An interval later the repo fetches again in the same session.
+	m.autoFetched[repo] = time.Now().Add(-61 * time.Minute)
+	if m.maybeAutoFetch(repo, old) == nil {
+		t.Fatal("should fetch again after the interval")
+	}
+	m.autoFetched[repo] = time.Time{}
+	if m.maybeAutoFetch(repo, time.Now().Add(-time.Minute)) != nil {
+		t.Fatal("recently fetched repo should not fetch")
+	}
+	m.autoFetched[repo] = time.Time{}
+	m.state(repo).busy = "pull"
+	if m.maybeAutoFetch(repo, old) != nil {
+		t.Fatal("busy repo should not fetch")
+	}
+	m.env.AutoFetch = 0
+	m.state(repo).busy = ""
+	if m.maybeAutoFetch(repo, old) != nil {
+		t.Fatal("auto_fetch off should never fetch")
+	}
+}

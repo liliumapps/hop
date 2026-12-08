@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"path/filepath"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -23,7 +24,10 @@ var (
 
 type (
 	refreshTick  struct{}
-	autoFetchMsg struct{ repo string }
+	autoFetchMsg struct {
+		repo string
+		err  error
+	}
 )
 
 func (m *model) refreshLater() tea.Cmd {
@@ -76,10 +80,15 @@ func (m *model) handleRefresh(msg tea.Msg) (tea.Cmd, bool) {
 		if m.mode != modeList || m.ticks%listEvery == 0 {
 			cmd = m.refreshNow(false)
 		}
-		return tea.Batch(cmd, m.refreshLater()), true
+		return tea.Batch(cmd, m.autoFetchOnScreen(), m.refreshLater()), true
 	case tea.FocusMsg:
 		return m.refreshNow(true), true
 	case autoFetchMsg:
+		if msg.err != nil {
+			m.flash = "auto-fetch " + filepath.Base(msg.repo) + ": " + msg.err.Error()
+		} else if g := m.gits[msg.repo]; g != nil {
+			g.fetched = time.Now()
+		}
 		delete(m.ws, msg.repo)
 		cmds := []tea.Cmd{m.requestStatus(msg.repo, true)}
 		if m.mode == modeChanges && m.inChanges(msg.repo) {
@@ -90,19 +99,56 @@ func (m *model) handleRefresh(msg tea.Msg) (tea.Cmd, bool) {
 	return nil, false
 }
 
-// maybeAutoFetch fetches repo quietly when auto_fetch is on and its last
-// fetch is older than that; at most once per repo per session.
+// maybeAutoFetch fetches repo quietly when auto_fetch is on and both its
+// last fetch and hop's last attempt are older than that, so a long session
+// keeps fetching every interval and a failing fetch waits an interval too.
 func (m *model) maybeAutoFetch(repo string, last time.Time) tea.Cmd {
 	every := m.env.AutoFetch
-	if every <= 0 || repo == "" || m.autoFetched[repo] || time.Since(last) < every {
+	if every <= 0 || repo == "" || time.Since(last) < every || time.Since(m.autoFetched[repo]) < every {
 		return nil
 	}
-	m.autoFetched[repo] = true
+	if rs := m.states[repo]; rs != nil && rs.busy != "" {
+		return nil
+	}
+	m.autoFetched[repo] = time.Now()
 	sem := m.sem
 	return func() tea.Msg {
 		sem <- struct{}{}
 		defer func() { <-sem }()
-		_ = git.Fetch(context.Background(), repo)
-		return autoFetchMsg{repo}
+		return autoFetchMsg{repo, git.Fetch(context.Background(), repo)}
 	}
+}
+
+// autoFetchOnScreen re-checks auto_fetch for the repos on screen whose last
+// fetch time is known, so fetching keeps going while hop stays open.
+func (m *model) autoFetchOnScreen() tea.Cmd {
+	if m.env.AutoFetch <= 0 {
+		return nil
+	}
+	var repos []string
+	switch m.mode {
+	case modeChanges, modeLog:
+		repos = m.repos
+	case modeFiles:
+		if m.fs.isGit {
+			repos = []string{m.fs.root}
+		}
+	case modeSearch:
+		if m.sr.isGit {
+			repos = []string{m.sr.root}
+		}
+	case modeList:
+		if p, ok := m.selected(); ok {
+			if pv := m.previews[p.Path]; pv != nil && !pv.loading && pv.err == nil {
+				return m.maybeAutoFetch(place.RepoOf(p), pv.fetched)
+			}
+		}
+	}
+	var cmds []tea.Cmd
+	for _, r := range repos {
+		if g := m.gits[r]; g != nil && g.loaded {
+			cmds = append(cmds, m.maybeAutoFetch(r, g.fetched))
+		}
+	}
+	return tea.Batch(cmds...)
 }
