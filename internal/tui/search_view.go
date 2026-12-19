@@ -40,6 +40,7 @@ type searchState struct {
 	rows       []searchRow // grouped display rows built from matches
 	loading    bool
 	err        error
+	repoErrs   []git.RepoError
 	seq        int
 	cur        int // index into matches
 	off        int // first visible row index into rows
@@ -54,10 +55,11 @@ type (
 		query string
 	}
 	searchResMsg struct {
-		seq     int
-		root    string
-		matches []git.GrepMatch
-		err     error
+		seq      int
+		root     string
+		matches  []git.GrepMatch
+		repoErrs []git.RepoError
+		err      error
 	}
 )
 
@@ -167,12 +169,14 @@ func (m *model) runSearchNow() tea.Cmd {
 		m.sr.rows = nil
 		m.sr.loading = false
 		m.sr.err = nil
+		m.sr.repoErrs = nil
 		m.sr.cur, m.sr.off = 0, 0
 		m.pv.clear()
 		return nil
 	}
 	m.sr.loading = true
 	m.sr.err = nil
+	m.sr.repoErrs = nil
 	root, isGit := m.sr.root, m.sr.isGit
 	include := make([]string, 0, len(m.sr.include)+len(extra))
 	include = append(include, m.sr.include...)
@@ -192,13 +196,14 @@ func (m *model) runSearchNow() tea.Cmd {
 	m.sr.repoCount = len(repos)
 	return func() tea.Msg {
 		var matches []git.GrepMatch
+		var repoErrs []git.RepoError
 		var err error
 		if len(repos) > 0 {
-			matches, err = git.GrepRepos(context.Background(), root, repos, opts)
+			matches, repoErrs = git.GrepReposPartial(context.Background(), root, repos, opts)
 		} else {
 			matches, err = git.Grep(context.Background(), root, isGit, opts)
 		}
-		return searchResMsg{seq: seq, root: root, matches: matches, err: err}
+		return searchResMsg{seq: seq, root: root, matches: matches, repoErrs: repoErrs, err: err}
 	}
 }
 
@@ -211,6 +216,7 @@ func (m *model) scheduleSearch() tea.Cmd {
 		m.sr.rows = nil
 		m.sr.loading = false
 		m.sr.err = nil
+		m.sr.repoErrs = nil
 		m.sr.cur, m.sr.off = 0, 0
 		m.pv.clear()
 		return nil
@@ -262,6 +268,7 @@ func (m *model) applySearchMsg(msg tea.Msg) (tea.Cmd, bool) {
 		}
 		m.sr.loading = false
 		m.sr.err = msg.err
+		m.sr.repoErrs = msg.repoErrs
 		m.sr.matches = msg.matches
 		m.rebuildSearchRows()
 		m.sr.cur, m.sr.off = 0, 0
@@ -275,7 +282,11 @@ func (m *model) applySearchMsg(msg tea.Msg) (tea.Cmd, bool) {
 }
 
 func (m *model) searchRowsAvail() int {
-	return max(1, m.bodyHeight()-3) // header + input + hairline separator
+	extra := 0
+	if len(m.sr.repoErrs) > 0 && len(m.sr.matches) > 0 {
+		extra = 1 // partial-failure warning line above matches
+	}
+	return max(1, m.bodyHeight()-3-extra) // header + input + hairline separator (+ warning)
 }
 
 func (m *model) keepSearchInView() {
@@ -542,7 +553,11 @@ func (m *model) searchMouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.setSearchEditing(false)
-		rowIdx := m.sr.off + e.Y - 5 // topBar + topRule + header + input + hairline
+		headerOffset := 5 // topBar + topRule + header + input + hairline
+		if len(m.sr.repoErrs) > 0 && len(m.sr.matches) > 0 {
+			headerOffset++
+		}
+		rowIdx := m.sr.off + e.Y - headerOffset
 		if rowIdx >= 0 && rowIdx < len(m.sr.rows) {
 			r := m.sr.rows[rowIdx]
 			if r.header && rowIdx+1 < len(m.sr.rows) && !m.sr.rows[rowIdx+1].header {
@@ -617,6 +632,9 @@ func (m *model) searchSidebar(w, h int) []string {
 	if m.sr.repoCount > 1 {
 		hdr += sDimmer.Render(fmt.Sprintf("  %d repos", m.sr.repoCount))
 	}
+	if len(m.sr.repoErrs) > 0 && !m.sr.loading {
+		hdr += sRed.Render(fmt.Sprintf("  %d failed", len(m.sr.repoErrs)))
+	}
 	if m.sr.regex {
 		hdr += sOrange.Render("  re")
 	}
@@ -637,7 +655,14 @@ func (m *model) searchSidebar(w, h int) []string {
 		return append(out, fit("  "+sDim.Render("press / or ^f to grep"), w))
 	}
 	if len(m.sr.matches) == 0 && !m.sr.loading {
+		if len(m.sr.repoErrs) > 0 {
+			out = append(out, fit("  "+sErr.Render(formatRepoGrepErrors(m.sr.repoErrs)), w))
+			return out
+		}
 		return append(out, fit("  "+sDim.Render("no matches"), w))
+	}
+	if len(m.sr.repoErrs) > 0 && !m.sr.loading {
+		out = append(out, fit("  "+sYellow.Render("⚠ "+formatRepoGrepErrors(m.sr.repoErrs)), w))
 	}
 
 	listFocused := !m.sr.focusRight && !m.sr.editing
@@ -680,4 +705,15 @@ func (m *model) searchSidebar(w, h int) []string {
 		out = append(out, rowStr)
 	}
 	return out
+}
+
+func formatRepoGrepErrors(errs []git.RepoError) string {
+	if len(errs) == 0 {
+		return ""
+	}
+	fs := make([]repoFailure, len(errs))
+	for i, e := range errs {
+		fs[i] = repoFailure{repo: e.Repo, name: filepath.Base(e.Repo), err: errString(e.Err)}
+	}
+	return fmt.Sprintf("%d repo%s failed (%s)", len(errs), plural(len(errs)), formatFailures(fs, 2))
 }

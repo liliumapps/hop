@@ -130,8 +130,14 @@ func customDir(c *actx, cc config.Command) string {
 
 func (m *model) runCustom(c *actx, cc config.Command) tea.Cmd {
 	if cc.Where == "each" {
+		// Snapshot per-repo environments on the main goroutine so worker
+		// goroutines never race with Bubble Tea mutating m.states.
+		envs := make(map[string][]string)
+		for _, r := range m.wsRepos(c.ws.Path) {
+			envs[r] = customEnv(c, r)
+		}
 		return m.forAll(c.ws.Path, cc.Name, cc.Name+":", false, func(ctx context.Context, repo string) error {
-			_, err := runShell(ctx, cc.Run, repo, customEnv(c, repo))
+			_, err := runShell(ctx, cc.Run, repo, envs[repo])
 			return err
 		})
 	}

@@ -47,28 +47,29 @@ func init() {
 			confirm: func(c *actx) string {
 				return fmt.Sprintf("Pull every clean repo in %s (fast-forward only)?", c.ws.Name)
 			},
-			run: func(c *actx) tea.Cmd { return c.m.forAll(c.ws.Path, "Pulling", "pulled", true, git.Pull) }},
+			run: func(c *actx) tea.Cmd { return c.m.pullAll(c.ws.Path, false) }},
 		action{cat: "Workspace", on: onList, when: hasRepos,
 			name: named("Pull all with rebase (skips repos with changes)…"),
 			confirm: func(c *actx) string {
 				return fmt.Sprintf("Pull every clean repo in %s with rebase? Conflicts are aborted and reported.", c.ws.Name)
 			},
-			run: func(c *actx) tea.Cmd {
-				return c.m.forAll(c.ws.Path, "Pulling with rebase", "rebased", true, git.PullRebase)
-			}},
+			run: func(c *actx) tea.Cmd { return c.m.pullAll(c.ws.Path, true) }},
 		action{cat: "Workspace", on: onList, when: hasRepos, warn: true,
 			name: named("Switch all to branch…"),
 			run: func(c *actx) tea.Cmd {
 				dir, name := c.ws.Path, c.ws.Name
 				c.m.ask("Switch every clean repo in "+name+" that has this branch (local or remote)", "enter switch · esc cancel", "", func(m *model, b string) (tea.Model, tea.Cmd) {
 					return m, m.forAll(dir, "Switching to "+b+":", "switched to "+b, true, func(ctx context.Context, r string) error {
-						bs, _ := git.AllBranches(ctx, r)
+						bs, err := git.AllBranches(ctx, r)
+						if err != nil {
+							return err
+						}
 						for _, have := range bs {
 							if have.Local == b {
 								return git.Checkout(ctx, r, have)
 							}
 						}
-						return errSkip
+						return skipBecause("no branch " + b)
 					})
 				})
 				return nil
@@ -101,6 +102,26 @@ func (m *model) syncAll(dir string) tea.Cmd {
 			return out, skipBecause(res.Note)
 		case res.Pulled > 0:
 			out.note = fmt.Sprintf("↓%d", res.Pulled)
+		}
+		return out, nil
+	})
+}
+
+// pullAll pulls every clean repo in dir (fast-forward or rebase), skipping
+// repos with local changes and reporting every pulled count and failure.
+func (m *model) pullAll(dir string, rebase bool) tea.Cmd {
+	doing, done, fn := "Pulling", "pulled", git.Pull
+	if rebase {
+		doing, done, fn = "Pulling with rebase", "rebased", git.PullRebase
+	}
+	return m.forAllNoted(dir, doing, done, true, func(ctx context.Context, r string) (stepOut, error) {
+		n, err := git.PullCount(ctx, r, fn)
+		if err != nil {
+			return stepOut{}, err
+		}
+		var out stepOut
+		if n > 0 {
+			out.note = fmt.Sprintf("↓%d", n)
 		}
 		return out, nil
 	})

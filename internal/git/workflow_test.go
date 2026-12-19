@@ -216,6 +216,37 @@ func TestFetchNew(t *testing.T) {
 	}
 }
 
+func TestPullCount(t *testing.T) {
+	root, origin, a, g := clonePair(t)
+	ctx := context.Background()
+	b := filepath.Join(root, "b")
+	g(root, "clone", "-q", origin, b)
+	g(b, "config", "user.email", "t@t")
+	g(b, "config", "user.name", "t")
+
+	if n, err := PullCount(ctx, b, Pull); err != nil || n != 0 {
+		t.Fatalf("up to date = %d, %v", n, err)
+	}
+	g(a, "commit", "-q", "--allow-empty", "-m", "one")
+	g(a, "commit", "-q", "--allow-empty", "-m", "two")
+	g(a, "push", "-q")
+	if n, err := PullCount(ctx, b, Pull); err != nil || n != 2 {
+		t.Fatalf("fast-forward = %d, %v", n, err)
+	}
+
+	// Rebase pull counts only the new upstream commits, not replayed local commits.
+	write(t, a, "up.txt", "upstream\n")
+	g(a, "add", "up.txt")
+	g(a, "commit", "-q", "-m", "up")
+	g(a, "push", "-q")
+	write(t, b, "local.txt", "local\n")
+	g(b, "add", "local.txt")
+	g(b, "commit", "-q", "-m", "local")
+	if n, err := PullCount(ctx, b, PullRebase); err != nil || n != 1 {
+		t.Fatalf("rebase = %d, %v", n, err)
+	}
+}
+
 func TestGrepRepos(t *testing.T) {
 	_, _, a, g := clonePair(t)
 	root := filepath.Dir(a)
@@ -237,5 +268,41 @@ func TestGrepRepos(t *testing.T) {
 	}
 	if strings.Join(got, ",") != "a/x.go,b/y.go" {
 		t.Fatalf("matches = %v", got)
+	}
+}
+
+func TestGrepReposPartial(t *testing.T) {
+	_, _, a, g := clonePair(t)
+	root := filepath.Dir(a)
+	missing := filepath.Join(root, "missing")
+	write(t, a, "x.go", "needle in a\n")
+	g(a, "add", ".")
+	ms, errs := GrepReposPartial(context.Background(), root, []string{a, missing}, GrepOptions{Query: "needle"})
+	if len(ms) != 1 || ms[0].Path != "a/x.go" {
+		t.Fatalf("matches = %+v, want a/x.go", ms)
+	}
+	if len(errs) != 1 || errs[0].Repo != missing || errs[0].Err == nil {
+		t.Fatalf("errs = %+v, want 1 error for %s", errs, missing)
+	}
+}
+
+func TestDiscardUnstagedUnbornBranch(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	cmd := exec.Command("git", "-C", dir, "init", "-q", "-b", "main")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	untracked := filepath.Join(dir, "junk.txt")
+	if err := os.WriteFile(untracked, []byte("tmp\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := DiscardUnstaged(context.Background(), dir, true); err != nil {
+		t.Fatalf("DiscardUnstaged on unborn branch with untracked file failed: %v", err)
+	}
+	if _, err := os.Stat(untracked); !os.IsNotExist(err) {
+		t.Fatalf("untracked file should have been removed")
 	}
 }

@@ -49,11 +49,14 @@ func commitActions() []action {
 			run: func(c *actx) tea.Cmd {
 				repos := c.m.stagedRepos()
 				c.m.ask(fmt.Sprintf("Commit to %d repos with one message", len(repos)), "enter commit · esc cancel", "", func(m *model, msg string) (tea.Model, tea.Cmd) {
-					var cmds []tea.Cmd
-					for _, r := range repos {
-						cmds = append(cmds, m.commit(r, msg, false, false))
-					}
-					return m, tea.Batch(cmds...)
+					label := fmt.Sprintf("Committing %d repo%s", len(repos), plural(len(repos)))
+					return m, m.forReposNoted("", repos, label, "Committing", "committed", false, func(ctx context.Context, r string) (stepOut, error) {
+						hash, err := git.MakeCommit(ctx, r, msg, false)
+						if err != nil {
+							return stepOut{}, err
+						}
+						return stepOut{note: hash}, nil
+					})
 				})
 				return nil
 			}},

@@ -197,7 +197,21 @@ func (m *model) finishJS(d jsDoneMsg) tea.Cmd {
 	case strings.TrimSpace(r.note) != "":
 		end = m.endJob(r.job, r.note, r.bad)
 	default:
-		end = m.endJob(r.job, r.name+" done", false)
+		if j := m.findJob(r.job); j != nil && j.failed > 0 {
+			head := fmt.Sprintf("%s: %d ok", r.name, j.done)
+			detail := formatFailures(j.failures, 2)
+			res := fmt.Sprintf("%s · %d failed", head, j.failed)
+			if detail != "" {
+				res += " (" + detail + ")"
+			}
+			failedAt := 0
+			if j.done > 0 {
+				failedAt = len(head)
+			}
+			end = m.endJobResult(r.job, res, true, failedAt)
+		} else {
+			end = m.endJob(r.job, r.name+" done", false)
+		}
 	}
 	if r.repo != "" {
 		return tea.Batch(end, m.refreshRepo(r.repo))
@@ -224,6 +238,7 @@ func (m *model) handleJSCall(c plugins.Call) tea.Cmd {
 	reply := func(v any) { h.Reply(c.CID, v) }
 	var p struct {
 		Title, Initial, Hint, Question, Text, Target, Path, Repo, Label, Cwd string
+		ErrorItem, ErrorMsg                                                  string
 		Line, Done, Total, Failed                                            int
 		Error                                                                bool
 		Cmd                                                                  []string
@@ -289,9 +304,19 @@ func (m *model) handleJSCall(c plugins.Call) tea.Cmd {
 	case "progress":
 		if run != nil {
 			if j := m.findJob(run.job); j != nil {
-				j.total, j.done, j.failed = max(1, p.Total), p.Done-p.Failed, p.Failed
+				j.total, j.done, j.failed = max(1, p.Total), max(0, p.Done-p.Failed), p.Failed
 				if p.Label != "" {
 					j.label = p.Label
+				}
+				if p.ErrorMsg != "" {
+					name := filepath.Base(p.ErrorItem)
+					if name == "" || name == "." {
+						name = p.ErrorItem
+					}
+					j.failures = append(j.failures, repoFailure{repo: p.ErrorItem, name: name, err: p.ErrorMsg})
+					if j.err == "" {
+						j.err = name + ": " + p.ErrorMsg
+					}
 				}
 			}
 		}

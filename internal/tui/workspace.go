@@ -348,6 +348,43 @@ func (m *model) wsPreviewBody(p place.Place, w, h int) []string {
 	// ---- Workspace with git repos ----
 	rem := func() int { return h - len(out) }
 
+	// 0) Active or failed workspace job progress & failure details
+	if rep := m.wsJobs[p.Path]; rep != nil && (rep.running || len(rep.failures) > 0) && rem() >= 2 {
+		if rep.running {
+			prog := fmt.Sprintf("%d/%d", rep.done+rep.skipped+len(rep.failures), rep.total)
+			if rep.done > 0 {
+				prog += fmt.Sprintf(" · %d ok", rep.done)
+			}
+			if rep.skipped > 0 {
+				prog += fmt.Sprintf(" · %d skipped", rep.skipped)
+			}
+			if len(rep.failures) > 0 {
+				prog += fmt.Sprintf(" · %d failed", len(rep.failures))
+			}
+			add(sYellow.Render(rep.label+"…") + sDim.Render("  "+prog))
+		} else {
+			summary := fmt.Sprintf("%s %d", rep.label, rep.done)
+			if rep.skipped > 0 {
+				summary += fmt.Sprintf(" · %d skipped", rep.skipped)
+			}
+			summary += fmt.Sprintf(" · %d failed", len(rep.failures))
+			add(sSection.Render("LAST RUN") + sDim.Render("  "+summary))
+		}
+		if len(rep.failures) > 0 && rem() > 0 {
+			maxFail := min(len(rep.failures), max(2, min(6, rem()/2)))
+			for i := 0; i < maxFail && rem() > 0; i++ {
+				f := rep.failures[i]
+				add("  " + sRed.Render("✗ "+f.name) + sDim.Render("  "+f.err))
+			}
+			if len(rep.failures) > maxFail && rem() > 0 {
+				add(sDim.Render(fmt.Sprintf("  … +%d more failures", len(rep.failures)-maxFail)))
+			}
+		}
+		if rem() > 0 {
+			add("")
+		}
+	}
+
 	// 1) NEEDS ATTENTION (or all-clean banner)
 	if len(attention) > 0 {
 		add(sSection.Render("NEEDS ATTENTION") + sDim.Render(fmt.Sprintf("  %d", len(attention))))
@@ -710,6 +747,9 @@ func (m *model) wsHeaderSummary() string {
 			summary += sDimmer.Render(fmt.Sprintf("  ·  %d never fetched", never))
 		}
 	}
+	if rep := m.wsJobs[sc.Path]; rep != nil && len(rep.failures) > 0 {
+		summary += sDimmer.Render("  ·  ") + sRed.Render(fmt.Sprintf("%d failed", len(rep.failures)))
+	}
 	return summary
 }
 
@@ -735,16 +775,33 @@ func skipBecause(why string) error { return fmt.Errorf("%w: %s", errSkip, why) }
 // forAllNoted is forAll where each repo can report a note and new commits.
 func (m *model) forAllNoted(dir, doing, done string, cleanOnly bool, fn func(ctx context.Context, repo string) (stepOut, error)) tea.Cmd {
 	repos := m.wsRepos(dir)
+	label := fmt.Sprintf("%s %d repo%s in %s", doing, len(repos), plural(len(repos)), filepath.Base(dir))
+	return m.forReposNoted(dir, repos, label, doing, done, cleanOnly, fn)
+}
+
+// forReposNoted runs fn across an explicit list of repos in parallel as one
+// tracked job with live progress, per-repo error recording, and partial-success
+// reporting. dir may be "" when the repos are not tied to a workspace folder.
+func (m *model) forReposNoted(dir string, repos []string, label, doing, done string, cleanOnly bool, fn func(ctx context.Context, repo string) (stepOut, error)) tea.Cmd {
 	dirty := map[string]bool{}
 	for _, r := range repos {
-		if rs := m.states[r]; rs != nil && rs.loaded {
+		rs := m.state(r)
+		rs.jobErr = ""
+		if rs.loaded && rs.st.Err == nil {
 			dirty[r] = rs.st.Dirty()
 		}
 		if !cleanOnly || !dirty[r] {
-			m.state(r).busy = strings.ToLower(doing)
+			rs.busy = strings.ToLower(doing)
 		}
 	}
-	j, spin := m.startJob(fmt.Sprintf("%s %d repo%s in %s", doing, len(repos), plural(len(repos)), filepath.Base(dir)), len(repos))
+	j, spin := m.startJob(label, len(repos))
+	j.dir = dir
+	if dir != "" {
+		if m.wsJobs == nil {
+			m.wsJobs = map[string]*wsJobReport{}
+		}
+		m.wsJobs[dir] = &wsJobReport{label: doing, total: len(repos), running: true}
+	}
 	id := j.id
 	ch := make(chan jobStep, len(repos)+1)
 	sem := m.sem
@@ -752,15 +809,24 @@ func (m *model) forAllNoted(dir, doing, done string, cleanOnly bool, fn func(ctx
 		var wg sync.WaitGroup
 		for _, r := range repos {
 			if cleanOnly && dirty[r] {
-				ch <- jobStep{id: id, repo: r, skipped: true, ch: ch}
+				ch <- jobStep{id: id, repo: r, skipped: true, note: "has local changes", ch: ch}
 				continue
 			}
 			wg.Add(1)
 			go func(r string) {
 				defer wg.Done()
-				sem <- struct{}{}
-				out, err := fn(context.Background(), r)
-				<-sem
+				runOne := func() (stepOut, error) {
+					sem <- struct{}{}
+					defer func() { <-sem }()
+					ctx := context.Background()
+					if cleanOnly {
+						if st := git.GetStatus(ctx, r); st.Err == nil && st.Dirty() {
+							return stepOut{}, skipBecause("has local changes")
+						}
+					}
+					return fn(ctx, r)
+				}
+				out, err := runOne()
 				step := jobStep{id: id, repo: r, err: err, skipped: errors.Is(err, errSkip), note: out.note, newUp: out.newUp, ch: ch}
 				if why, ok := strings.CutPrefix(errString(err), errSkip.Error()+": "); step.skipped && ok {
 					step.note = why
@@ -792,27 +858,69 @@ func (m *model) finishForAll(j *job, last jobStep) tea.Cmd {
 	} else if j.skipped > 0 {
 		res += fmt.Sprintf(" · skipped %d", j.skipped)
 	}
+	failedAt := 0
 	if j.failed > 0 {
-		res += fmt.Sprintf(" · %d failed (%s)", j.failed, j.err)
+		if j.done > 0 {
+			failedAt = len(res)
+		}
+		detail := formatFailures(j.failures, 2)
+		if detail == "" {
+			detail = j.err
+		}
+		res += fmt.Sprintf(" · %d failed (%s)", j.failed, detail)
 	}
-	delete(m.ws, last.dir)
-	cmds := []tea.Cmd{m.endJob(j.id, res, j.failed > 0)}
+	if last.dir != "" {
+		if m.wsJobs == nil {
+			m.wsJobs = map[string]*wsJobReport{}
+		}
+		if len(j.failures) > 0 {
+			m.wsJobs[last.dir] = &wsJobReport{
+				label:    last.doneLabel,
+				total:    j.total,
+				done:     j.done,
+				skipped:  j.skipped,
+				running:  false,
+				failures: append([]repoFailure(nil), j.failures...),
+			}
+		} else {
+			delete(m.wsJobs, last.dir)
+		}
+	}
+	cmds := []tea.Cmd{m.endJobResult(j.id, res, j.failed > 0, failedAt)}
 	for _, repo := range last.repos {
 		m.state(repo).busy = ""
 		cmds = append(cmds, m.requestStatus(repo, true))
+		if (m.mode == modeChanges || m.mode == modeLog) && m.inChanges(repo) {
+			m.diffKey = ""
+			cmds = append(cmds, m.requestGitInfo(repo))
+		}
 	}
-	return tea.Batch(append(cmds, m.requestWorkspace(last.dir))...)
+	if last.dir != "" {
+		delete(m.ws, last.dir)
+		cmds = append(cmds, m.requestWorkspace(last.dir))
+	}
+	return tea.Batch(cmds...)
 }
 
 // openMultiChanges opens one changes view over every repo in dir with changes.
 func (m *model) openMultiChanges(dir, name string) tea.Cmd {
 	var dirty []string
+	unloaded := 0
 	for _, r := range m.wsRepos(dir) {
-		if rs := m.states[r]; rs != nil && rs.loaded && rs.st.Dirty() {
+		rs := m.states[r]
+		if rs == nil || !rs.loaded {
+			unloaded++
+			continue
+		}
+		if rs.st.Dirty() {
 			dirty = append(dirty, r)
 		}
 	}
 	if len(dirty) == 0 {
+		if unloaded > 0 {
+			m.flash = fmt.Sprintf("still checking %d repo%s in %s…", unloaded, plural(unloaded), filepath.Base(dir))
+			return m.requestWorkspace(dir)
+		}
 		m.flash = "no repo in " + filepath.Base(dir) + " has changes"
 		return nil
 	}

@@ -199,20 +199,44 @@ func (m *model) cleanUpBranches(repo string) tea.Cmd {
 		m.flash = "no merged or gone branches to clean up"
 		return nil
 	}
+	es := func(n int) string {
+		if n == 1 {
+			return ""
+		}
+		return "es"
+	}
 	q := fmt.Sprintf("Delete %d merged or gone branch%s: %s? Branches whose remote was deleted go even if unmerged.",
-		len(stale), map[bool]string{true: "", false: "es"}[len(stale) == 1], listSome(stale, 6))
+		len(stale), es(len(stale)), listSome(stale, 6))
 	m.confirm(q, func(m *model) (tea.Model, tea.Cmd) {
-		return m, m.op(repo, fmt.Sprintf("deleted %d branch%s", len(stale), map[bool]string{true: "", false: "es"}[len(stale) == 1]), func(ctx context.Context) error {
-			var failed []string
+		rs := m.state(repo)
+		rs.busy = "cleaning branches"
+		rs.jobErr = ""
+		j, spin := m.startJob(fmt.Sprintf("Cleaning %d branch%s", len(stale), es(len(stale))), 1)
+		id := j.id
+		return m, tea.Batch(spin, func() tea.Msg {
+			ctx := context.Background()
+			deleted := 0
+			var failures []repoFailure
 			for _, b := range stale {
-				if git.DeleteBranch(ctx, repo, b, false) != nil && git.DeleteBranch(ctx, repo, b, true) != nil {
-					failed = append(failed, b)
+				if err := git.DeleteBranch(ctx, repo, b, false); err != nil {
+					if ferr := git.DeleteBranch(ctx, repo, b, true); ferr != nil {
+						failures = append(failures, repoFailure{name: b, err: ferr.Error()})
+						continue
+					}
 				}
+				deleted++
 			}
-			if len(failed) > 0 {
-				return errors.New("could not delete " + strings.Join(failed, ", "))
+			if len(failures) == 0 {
+				return opMsg{dir: repo, what: fmt.Sprintf("deleted %d branch%s", deleted, es(deleted)), job: id}
 			}
-			return nil
+			detail := formatFailures(failures, 2)
+			head := fmt.Sprintf("deleted %d branch%s", deleted, es(deleted))
+			res := fmt.Sprintf("%s · %d failed (%s)", head, len(failures), detail)
+			failedAt := 0
+			if deleted > 0 {
+				failedAt = len(head)
+			}
+			return opMsg{dir: repo, what: "deleted branches", err: errors.New(detail), job: id, result: res, failedAt: failedAt}
 		})
 	})
 	return nil

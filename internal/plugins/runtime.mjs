@@ -125,14 +125,18 @@ async function each(items, fn, opts = {}) {
   async function worker() {
     while (next < items.length) {
       const i = next++;
+      let errorItem = "";
+      let errorMsg = "";
       try {
         results[i] = { item: items[i], ok: true, value: await fn(items[i], i) };
       } catch (e) {
         failed++;
-        results[i] = { item: items[i], ok: false, error: e.message };
+        errorItem = String(items[i]);
+        errorMsg = e?.message || String(e);
+        results[i] = { item: items[i], ok: false, error: errorMsg };
       }
       done++;
-      await call("progress", { done, total: items.length, label, failed });
+      await call("progress", { done, total: items.length, label, failed, errorItem, errorMsg });
     }
   }
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));

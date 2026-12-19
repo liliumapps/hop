@@ -602,6 +602,8 @@ func (m *model) badge(dir string) []seg {
 	}
 	if rs.busy != "" {
 		out = append(out, seg{" " + rs.busy + "…", sYellow})
+	} else if rs.jobErr != "" {
+		out = append(out, seg{" ✗", sRed})
 	}
 	return out
 }

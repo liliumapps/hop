@@ -85,6 +85,7 @@ type repoState struct {
 	loading bool
 	busy    string // running operation, e.g. "fetch"
 	newUp   int    // upstream commits fetched since the repo was last opened
+	jobErr  string // error from the most recent operation on this repo
 }
 
 type (
@@ -102,11 +103,13 @@ type (
 	}
 	indexMsg struct{ ix *place.Index }
 	opMsg    struct {
-		dir   string
-		what  string
-		err   error
-		job   int // status-line job to end, 0 for none
-		newUp int // commits a fetch brought to the upstream
+		dir      string
+		what     string
+		err      error
+		job      int    // status-line job to end, 0 for none
+		newUp    int    // commits a fetch brought to the upstream
+		result   string // optional pre-formatted result (e.g. partial success)
+		failedAt int    // byte offset in result where the failure suffix begins
 	}
 )
 
@@ -138,13 +141,15 @@ type model struct {
 	jsQueue  []plugins.Call
 	helpOpen bool
 
-	jobs         []*job
-	jobSeq       int
-	spinning     bool
-	spinFrame    int
-	resultText   string
-	resultFailed bool
-	resultSeq    int
+	jobs           []*job
+	jobSeq         int
+	spinning       bool
+	spinFrame      int
+	resultText     string
+	resultFailed   bool
+	resultFailedAt int
+	resultSeq      int
+	wsJobs         map[string]*wsJobReport
 
 	ticks       int
 	autoFetched map[string]time.Time // when hop last started a background fetch per repo
@@ -264,6 +269,7 @@ func newModel(env Env) *model {
 		jsRuns:      map[int]*jsRun{},
 		gits:        map[string]*repoGit{},
 		ws:          map[string]*wsInfo{},
+		wsJobs:      map[string]*wsJobReport{},
 		autoFetched: map[string]time.Time{},
 		blames:      map[string]string{},
 		previews:    map[string]*previewCache{},
@@ -480,7 +486,9 @@ func (m *model) op(dir, what string, fn func(ctx context.Context) error) tea.Cmd
 
 // opCount is op for fetches: fn also returns the new upstream commits.
 func (m *model) opCount(dir, what string, fn func(ctx context.Context) (int, error)) tea.Cmd {
-	m.state(dir).busy = what
+	rs := m.state(dir)
+	rs.busy = what
+	rs.jobErr = ""
 	j, spin := m.startJob(progressive(what)+"  "+filepath.Base(dir), 1)
 	id := j.id
 	return tea.Batch(spin, func() tea.Msg {
@@ -789,11 +797,21 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.noteNew(msg.dir, msg.newUp)
 		m.offerCarry(msg.dir, msg.err)
 		quiet := map[string]bool{"editor": true, "opener": true, "git tool": true}[msg.what]
-		var end tea.Cmd
 		if msg.job != 0 {
 			if msg.err != nil {
-				end = m.endJob(msg.job, fmt.Sprintf("%s failed: %v", strings.ToLower(progressive(msg.what)), msg.err), true)
+				m.state(msg.dir).jobErr = msg.err.Error()
 			} else {
+				m.clearRepoJobErr(msg.dir)
+			}
+		}
+		var end tea.Cmd
+		if msg.job != 0 {
+			switch {
+			case msg.result != "":
+				end = m.endJobResult(msg.job, msg.result, msg.err != nil, msg.failedAt)
+			case msg.err != nil:
+				end = m.endJob(msg.job, fmt.Sprintf("%s failed: %v", strings.ToLower(progressive(msg.what)), msg.err), true)
+			default:
 				res := msg.what + "  " + filepath.Base(msg.dir)
 				if msg.newUp > 0 {
 					res += fmt.Sprintf("  ↓%d new", msg.newUp)

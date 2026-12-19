@@ -355,6 +355,9 @@ func (m *model) previewBody(w, h int) []string {
 			if st.Stashes > 0 {
 				b += sAccent.Render(fmt.Sprintf("  ≡%d stashed", st.Stashes))
 			}
+			if rs.busy != "" {
+				b += "  " + sYellow.Render(rs.busy+"…")
+			}
 			add(b)
 
 			files := st.Files
@@ -387,6 +390,12 @@ func (m *model) previewBody(w, h int) []string {
 					}
 					add("  " + statusStyle(code).Render(string(code)) + " " + tail(f.Path, iw-5))
 				}
+			}
+		}
+		if rs != nil && rs.jobErr != "" {
+			section("Last error")
+			for _, l := range wrap(rs.jobErr, iw-2, 4) {
+				add("  " + sRed.Render(l))
 			}
 		}
 	}
@@ -513,26 +522,43 @@ func (m *model) dashBody(sc place.Place, w, h, end int) []string {
 			n := len(m.ix.ReposUnder(p.Path))
 			segs = append(segs, seg{fit("", brW) + "  ", plain}, seg{fmt.Sprintf("%d repos", n), sDim})
 		case rs == nil || !rs.loaded:
-			segs = append(segs, seg{fit("…", brW), sDim})
+			if rs != nil && rs.busy != "" {
+				segs = append(segs, seg{fit("…", brW) + "  ", sDim}, seg{rs.busy + "…", sYellow})
+			} else if rs != nil && rs.jobErr != "" {
+				segs = append(segs, seg{fit("…", brW) + "  ", sDim}, seg{"✗ " + rs.jobErr, sRed})
+			} else {
+				segs = append(segs, seg{fit("…", brW), sDim})
+			}
 		case rs.st.Err != nil:
 			segs = append(segs, seg{fit("", brW) + "  ", plain}, seg{"git error", sRed})
 		default:
 			st := rs.st
 			segs = append(segs, seg{fit(st.Branch, brW) + "  ", sCyan})
-			if needsAttention(st) == "" {
-				segs = append(segs, seg{"✓", sGreen})
-			}
-			if n := len(st.Files); n > 0 {
-				segs = append(segs, seg{fmt.Sprintf("●%d ", n), sYellow})
-			}
-			if st.Ahead > 0 {
-				segs = append(segs, seg{fmt.Sprintf("↑%d ", st.Ahead), sGreen})
-			}
-			if st.Behind > 0 {
-				segs = append(segs, seg{fmt.Sprintf("↓%d ", st.Behind), sRed})
-			}
-			if st.Stashes > 0 {
-				segs = append(segs, seg{fmt.Sprintf("≡%d", st.Stashes), sAccent})
+			if rs.busy != "" {
+				segs = append(segs, seg{rs.busy + "…", sYellow})
+			} else {
+				if needsAttention(st) == "" && rs.jobErr == "" {
+					segs = append(segs, seg{"✓", sGreen})
+				}
+				if n := len(st.Files); n > 0 {
+					segs = append(segs, seg{fmt.Sprintf("●%d ", n), sYellow})
+				}
+				if st.Ahead > 0 {
+					segs = append(segs, seg{fmt.Sprintf("↑%d ", st.Ahead), sGreen})
+				}
+				if st.Behind > 0 {
+					if rs.newUp > 0 {
+						segs = append(segs, seg{fmt.Sprintf("↓%d new ", st.Behind), sNew})
+					} else {
+						segs = append(segs, seg{fmt.Sprintf("↓%d ", st.Behind), sRed})
+					}
+				}
+				if st.Stashes > 0 {
+					segs = append(segs, seg{fmt.Sprintf("≡%d ", st.Stashes), sAccent})
+				}
+				if rs.jobErr != "" {
+					segs = append(segs, seg{"✗ " + rs.jobErr, sRed})
+				}
 			}
 		}
 		out = append(out, line(w, sel, segs...))

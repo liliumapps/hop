@@ -115,8 +115,8 @@ func grepRG(ctx context.Context, rg, dir, query string, regex, caseSens bool, in
 	args = append(args, "--", query, ".")
 	cmd := exec.CommandContext(ctx, rg, args...)
 	cmd.Dir = dir
-	var out bytes.Buffer
-	cmd.Stdout = &out
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
 	if err != nil {
 		// Exit code 1 means no matches in ripgrep.
@@ -125,6 +125,9 @@ func grepRG(ctx context.Context, rg, dir, query string, regex, caseSens bool, in
 			return nil, nil
 		}
 		if out.Len() == 0 {
+			if msg := strings.TrimSpace(errb.String()); msg != "" {
+				return nil, errors.New(firstLine(msg))
+			}
 			return nil, err
 		}
 	}
@@ -309,10 +312,26 @@ func matchAnyInclude(pats []string, rel string) bool {
 	return !hasPos || posMatch
 }
 
+// RepoError pairs one repo path with the error from searching it.
+type RepoError struct {
+	Repo string
+	Err  error
+}
+
 // GrepRepos searches each repo under root in parallel (each with its own
 // .gitignore) and merges the matches with paths relative to root. Every repo
 // gets a fair share of the limit so one busy repo cannot hide the others.
 func GrepRepos(ctx context.Context, root string, repos []string, opts GrepOptions) ([]GrepMatch, error) {
+	out, repoErrs := GrepReposPartial(ctx, root, repos, opts)
+	if len(out) == 0 && len(repoErrs) > 0 {
+		return nil, repoErrs[0].Err
+	}
+	return out, nil
+}
+
+// GrepReposPartial is GrepRepos returning both matches from succeeding repos
+// and per-repo errors for any repos that could not be searched.
+func GrepReposPartial(ctx context.Context, root string, repos []string, opts GrepOptions) ([]GrepMatch, []RepoError) {
 	if strings.TrimSpace(opts.Query) == "" || len(repos) == 0 {
 		return nil, nil
 	}
@@ -347,15 +366,12 @@ func GrepRepos(ctx context.Context, root string, repos []string, opts GrepOption
 		<-done
 	}
 	var out []GrepMatch
-	var firstErr error
-	for i := range repos {
+	var repoErrs []RepoError
+	for i, r := range repos {
 		out = append(out, results[i]...)
-		if firstErr == nil && errs[i] != nil {
-			firstErr = errs[i]
+		if errs[i] != nil {
+			repoErrs = append(repoErrs, RepoError{Repo: r, Err: errs[i]})
 		}
 	}
-	if len(out) == 0 && firstErr != nil {
-		return nil, firstErr
-	}
-	return out, nil
+	return out, repoErrs
 }

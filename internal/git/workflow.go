@@ -324,3 +324,26 @@ func FetchNew(ctx context.Context, dir string) (int, error) {
 	n, _ := strconv.Atoi(strings.TrimSpace(out))
 	return n, nil
 }
+
+// PullCount runs pullFn (Pull or PullRebase) and returns how many new upstream
+// commits arrived on HEAD. Returns 0 when HEAD did not move or cannot be counted.
+func PullCount(ctx context.Context, dir string, pullFn func(context.Context, string) error) (int, error) {
+	head := func() string {
+		out, _ := runIn(ctx, dir, "", "rev-parse", "-q", "--verify", "HEAD")
+		return out
+	}
+	before := head()
+	if err := pullFn(ctx, dir); err != nil {
+		return 0, err
+	}
+	after := head()
+	if before == "" || after == "" || before == after {
+		return 0, nil
+	}
+	out, err := runIn(ctx, dir, "", "rev-list", "--count", "--cherry-pick", "--right-only", before+"..."+after)
+	if err != nil {
+		return 0, nil
+	}
+	n, _ := strconv.Atoi(strings.TrimSpace(out))
+	return n, nil
+}

@@ -597,14 +597,31 @@ func RepoName(remote string) string {
 func DiscardUnstaged(ctx context.Context, dir string, untracked bool) error {
 	ctx, cancel := quick(ctx)
 	defer cancel()
-	if _, err := runIn(ctx, dir, "", "restore", "--worktree", "--", ":/"); err != nil {
-		return err
+	_, restoreErr := runIn(ctx, dir, "", "restore", "--worktree", "--", ":/")
+	if !untracked {
+		return restoreErr
 	}
-	if untracked {
-		_, err := runIn(ctx, dir, "", "clean", "-fdq", "--", ":/")
-		return err
+	// On an unborn branch or repo with no tracked modifications, restore fails
+	// even when untracked files can still be cleaned. Always attempt clean and
+	// ignore a spurious restore error if no tracked modifications exist.
+	if restoreErr != nil {
+		if st := GetStatus(ctx, dir); st.Err == nil {
+			if _, mo, _, _ := st.Counts(); mo == 0 {
+				restoreErr = nil
+			}
+		}
 	}
-	return nil
+	_, cleanErr := runIn(ctx, dir, "", "clean", "-fdq", "--", ":/")
+	switch {
+	case restoreErr != nil && cleanErr != nil:
+		return fmt.Errorf("restore: %v; clean: %v", restoreErr, cleanErr)
+	case restoreErr != nil:
+		return fmt.Errorf("deleted untracked files, but restore failed: %v", restoreErr)
+	case cleanErr != nil:
+		return fmt.Errorf("restored tracked files, but clean failed: %v", cleanErr)
+	default:
+		return nil
+	}
 }
 
 // ---- worktrees ----
