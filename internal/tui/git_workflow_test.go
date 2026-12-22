@@ -28,15 +28,15 @@ func TestNewUpstreamBadge(t *testing.T) {
 	m := newModel(Env{Index: place.NewIndex(nil, 1, nil), Usage: place.Usage{}})
 	rs := m.state("/r")
 	rs.loaded, rs.st = true, git.Status{Branch: "main", Upstream: "origin/main", Behind: 3}
-	if got := segText(m.badge("/r")); !strings.Contains(got, "↓3") || strings.Contains(got, "new") {
+	if got := segText(m.stateSegs(m.state("/r"), true)); !strings.Contains(got, "↓3") || strings.Contains(got, "new") {
 		t.Fatalf("plain behind badge = %q", got)
 	}
 	m.noteNew("/r", 2)
-	if got := segText(m.badge("/r")); !strings.Contains(got, "↓3 new") {
+	if got := segText(m.stateSegs(m.state("/r"), true)); !strings.Contains(got, "↓3 new") {
 		t.Fatalf("new badge = %q", got)
 	}
 	m.markSeen("/r")
-	if got := segText(m.badge("/r")); strings.Contains(got, "new") {
+	if got := segText(m.stateSegs(m.state("/r"), true)); strings.Contains(got, "new") {
 		t.Fatalf("opened repo should drop the new mark, got %q", got)
 	}
 	// A pull that leaves nothing behind clears it too.
@@ -75,7 +75,7 @@ func TestListHidesPlainKeyHints(t *testing.T) {
 	ix := place.NewIndex([]place.Place{{Path: repo, Name: "demo", Kind: place.Repo}}, 1, nil)
 	m := newModel(Env{Index: ix, Usage: place.Usage{}})
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	m.Update(statusMsg{repo, git.GetStatus(context.Background(), repo)})
+	m.Update(statusMsg{dir: repo, st: git.GetStatus(context.Background(), repo)})
 	for _, c := range m.commands() {
 		if c.key != "" && !listKey(c.key) {
 			t.Errorf("list palette shows plain key %q for %q", c.key, c.name)
@@ -98,7 +98,7 @@ func TestRepoGitActionsAndKeys(t *testing.T) {
 	m := newModel(Env{Index: ix, Usage: place.Usage{}})
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 50})
 	drive(m, m.openChanges(repo))
-	m.Update(statusMsg{repo, git.GetStatus(context.Background(), repo)})
+	m.Update(statusMsg{dir: repo, st: git.GetStatus(context.Background(), repo)})
 	have := map[string]string{}
 	for _, c := range m.commands() {
 		have[c.name] = c.key
@@ -160,7 +160,7 @@ func TestResolveActionsDuringMerge(t *testing.T) {
 	m := newModel(Env{Index: ix, Usage: place.Usage{}})
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 50})
 	drive(m, m.openChanges(repo))
-	m.Update(statusMsg{repo, git.GetStatus(context.Background(), repo)})
+	m.Update(statusMsg{dir: repo, st: git.GetStatus(context.Background(), repo)})
 	var names []string
 	for _, c := range m.commands() {
 		if c.cat == "Resolve" {
@@ -352,7 +352,7 @@ func TestPullAllContinuesOnRepoFailuresAndShowsDetails(t *testing.T) {
 			break
 		}
 	}
-	if pv := ansi.Strip(m.View()); !strings.Contains(pv, "Last error") {
+	if pv := ansi.Strip(m.View()); !strings.Contains(pv, "LAST ERROR") {
 		t.Fatalf("selected failed repo preview should show Last error:\n%s", pv)
 	}
 

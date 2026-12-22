@@ -15,6 +15,8 @@ import (
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
 	"github.com/mattn/go-runewidth"
+
+	"github.com/liliumapps/hop/internal/theme"
 )
 
 const (
@@ -126,7 +128,7 @@ func renderJSONL(absPath, relPath string, fi os.FileInfo, data []byte, truncated
 			LineNo: idx + 1,
 		})
 		lines = append(lines, Line{
-			Rendered: "\x1b[38;2;195;155;255m\x1b[1m" + header + "\x1b[0m",
+			Rendered: theme.Fg(theme.P().Accent) + "\x1b[1m" + header + "\x1b[0m",
 			Plain:    header,
 			LineNo:   idx + 1,
 		})
@@ -150,7 +152,7 @@ func renderJSONL(absPath, relPath string, fi os.FileInfo, data []byte, truncated
 			}
 		} else {
 			lines = append(lines, Line{
-				Rendered: "\x1b[38;5;203m" + t + "\x1b[0m",
+				Rendered: theme.Fg(theme.P().Red) + t + "\x1b[0m",
 				Plain:    t,
 				LineNo:   idx + 1,
 			})
@@ -163,7 +165,7 @@ func renderJSONL(absPath, relPath string, fi os.FileInfo, data []byte, truncated
 	}
 	if total > shown {
 		note := fmt.Sprintf("… showing first %d of %d records (press m for raw) …", shown, total)
-		lines = append(lines, Line{Rendered: "\x1b[38;5;221m" + note + "\x1b[0m", Plain: note})
+		lines = append(lines, Line{Rendered: theme.Fg(theme.P().Yellow) + note + "\x1b[0m", Plain: note})
 	}
 
 	meta := fmt.Sprintf("%d records · %s", total, FormatSize(fi.Size()))
@@ -260,14 +262,14 @@ func renderTable(absPath, relPath string, fi os.FileInfo, data []byte, truncated
 		}
 		b.WriteString(right)
 		s := b.String()
-		return Line{Rendered: "\x1b[38;2;92;82;122m" + s + "\x1b[0m", Plain: s}
+		return Line{Rendered: theme.Fg(theme.P().Border) + s + "\x1b[0m", Plain: s}
 	}
 
 	var lines []Line
 	lines = append(lines, border("┌", "┬", "┐", "─"))
 	for ri, rec := range records {
 		var styled, plain strings.Builder
-		styled.WriteString("\x1b[38;2;92;82;122m│\x1b[0m")
+		styled.WriteString(theme.Fg(theme.P().Border) + "│\x1b[0m")
 		plain.WriteString("│")
 		for c := 0; c < cols; c++ {
 			val := ""
@@ -278,11 +280,11 @@ func renderTable(absPath, relPath string, fi os.FileInfo, data []byte, truncated
 			plain.WriteString(" " + cell + " │")
 			switch {
 			case ri == 0:
-				styled.WriteString(" \x1b[1m\x1b[38;2;195;155;255m" + cell + "\x1b[0m \x1b[38;2;92;82;122m│\x1b[0m")
+				styled.WriteString(" \x1b[1m" + theme.Fg(theme.P().Accent) + cell + "\x1b[0m " + theme.Fg(theme.P().Border) + "│\x1b[0m")
 			case numeric[c]:
-				styled.WriteString(" \x1b[38;5;80m" + cell + "\x1b[0m \x1b[38;2;92;82;122m│\x1b[0m")
+				styled.WriteString(" " + theme.Fg(theme.P().Cyan) + cell + "\x1b[0m " + theme.Fg(theme.P().Border) + "│\x1b[0m")
 			default:
-				styled.WriteString(" " + cell + " \x1b[38;2;92;82;122m│\x1b[0m")
+				styled.WriteString(" " + cell + " " + theme.Fg(theme.P().Border) + "│\x1b[0m")
 			}
 		}
 		lines = append(lines, Line{Rendered: styled.String(), Plain: plain.String(), LineNo: ri + 1})
@@ -294,7 +296,7 @@ func renderTable(absPath, relPath string, fi os.FileInfo, data []byte, truncated
 
 	if totalRows > len(records) {
 		note := fmt.Sprintf("… showing %d of %d rows (press m for raw) …", len(records)-1, totalRows-1)
-		lines = append(lines, Line{Rendered: "\x1b[38;5;221m" + note + "\x1b[0m", Plain: note})
+		lines = append(lines, Line{Rendered: theme.Fg(theme.P().Yellow) + note + "\x1b[0m", Plain: note})
 	}
 
 	kind := "CSV"
@@ -378,7 +380,7 @@ func renderLog(absPath, relPath string, fi os.FileInfo, data []byte, truncated b
 	}
 	if truncated {
 		lines = append(lines, Line{
-			Rendered: "\x1b[38;5;221m… file truncated at 2 MB …\x1b[0m",
+			Rendered: theme.Fg(theme.P().Yellow) + "… file truncated at 2 MB …\x1b[0m",
 			Plain:    "… file truncated at 2 MB …",
 		})
 	}
@@ -412,11 +414,11 @@ func renderLog(absPath, relPath string, fi os.FileInfo, data []byte, truncated b
 }
 
 func colorLogLine(s string) string {
-	s = reLogTime.ReplaceAllString(s, "\x1b[38;5;80m$0\x1b[0m")
-	s = reLogError.ReplaceAllString(s, "\x1b[1m\x1b[38;5;203m$1\x1b[0m")
-	s = reLogWarn.ReplaceAllString(s, "\x1b[1m\x1b[38;5;221m$1\x1b[0m")
-	s = reLogInfo.ReplaceAllString(s, "\x1b[38;5;114m$1\x1b[0m")
-	s = reLogDebug.ReplaceAllString(s, "\x1b[38;5;244m$1\x1b[0m")
-	s = reLogKV.ReplaceAllString(s, "\x1b[38;2;195;155;255m$1\x1b[0m=")
+	s = reLogTime.ReplaceAllString(s, theme.Fg(theme.P().Cyan)+"$0\x1b[0m")
+	s = reLogError.ReplaceAllString(s, "\x1b[1m"+theme.Fg(theme.P().Red)+"$1\x1b[0m")
+	s = reLogWarn.ReplaceAllString(s, "\x1b[1m"+theme.Fg(theme.P().Yellow)+"$1\x1b[0m")
+	s = reLogInfo.ReplaceAllString(s, theme.Fg(theme.P().Green)+"$1\x1b[0m")
+	s = reLogDebug.ReplaceAllString(s, theme.Fg(theme.P().Dim)+"$1\x1b[0m")
+	s = reLogKV.ReplaceAllString(s, theme.Fg(theme.P().Accent)+"$1\x1b[0m=")
 	return s
 }

@@ -74,7 +74,7 @@ func init() {
 			name: named("Clear filter"), run: func(c *actx) tea.Cmd { return call(c.m, (*model).back) }},
 		action{cat: "Go", on: onDiff, name: named("Go to repo (cd)"),
 			run: func(c *actx) tea.Cmd { _, cmd := c.m.choose(c.repo); return cmd }},
-		action{cat: "Go", key: "esc", on: onDiff, name: named("Back to Places"),
+		action{cat: "Go", key: "esc", on: onDiff, hidden: true, name: named("Back to Places"),
 			run: func(c *actx) tea.Cmd { return call(c.m, (*model).leaveChanges) }},
 
 		// Open
@@ -115,7 +115,7 @@ func init() {
 		// hop
 		action{cat: "hop", key: "?", name: named("Keys for this screen"),
 			run: func(c *actx) tea.Cmd { c.m.helpOpen = true; return nil }},
-		action{cat: "hop", key: "^r", name: named("Rescan for repos"), run: func(c *actx) tea.Cmd { return c.m.rescan() }},
+		action{cat: "hop", key: "^r", name: named("Rescan for repos"), run: func(c *actx) tea.Cmd { c.m.asked = true; return c.m.rescan() }},
 		action{cat: "hop", key: "r", on: onDiff, name: named("Refresh"), run: func(c *actx) tea.Cmd { return c.m.refreshRepo(c.repo) }},
 		action{cat: "hop", name: named("Reload commands"),
 			when: func(c *actx) bool { return c.m.env.StartJS != nil },

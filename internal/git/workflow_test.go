@@ -45,6 +45,7 @@ func write(t *testing.T, dir, name, body string) {
 }
 
 func TestBranchOps(t *testing.T) {
+	t.Parallel()
 	_, _, a, g := clonePair(t)
 	ctx := context.Background()
 
@@ -83,6 +84,7 @@ func TestBranchOps(t *testing.T) {
 }
 
 func TestStaleBranches(t *testing.T) {
+	t.Parallel()
 	_, _, a, g := clonePair(t)
 	ctx := context.Background()
 	g(a, "branch", "merged")
@@ -101,6 +103,7 @@ func TestStaleBranches(t *testing.T) {
 }
 
 func TestCommitOps(t *testing.T) {
+	t.Parallel()
 	_, _, a, g := clonePair(t)
 	ctx := context.Background()
 	write(t, a, "f.txt", "1\n2\nthree\n")
@@ -160,6 +163,7 @@ func TestCommitOps(t *testing.T) {
 }
 
 func TestSync(t *testing.T) {
+	t.Parallel()
 	root, origin, a, g := clonePair(t)
 	ctx := context.Background()
 	b := filepath.Join(root, "b")
@@ -201,6 +205,7 @@ func TestSync(t *testing.T) {
 }
 
 func TestFetchNew(t *testing.T) {
+	t.Parallel()
 	root, origin, a, g := clonePair(t)
 	ctx := context.Background()
 	b := filepath.Join(root, "b")
@@ -217,6 +222,7 @@ func TestFetchNew(t *testing.T) {
 }
 
 func TestPullCount(t *testing.T) {
+	t.Parallel()
 	root, origin, a, g := clonePair(t)
 	ctx := context.Background()
 	b := filepath.Join(root, "b")
@@ -248,6 +254,7 @@ func TestPullCount(t *testing.T) {
 }
 
 func TestGrepRepos(t *testing.T) {
+	t.Parallel()
 	_, _, a, g := clonePair(t)
 	root := filepath.Dir(a)
 	b := filepath.Join(root, "b")
@@ -272,6 +279,7 @@ func TestGrepRepos(t *testing.T) {
 }
 
 func TestGrepReposPartial(t *testing.T) {
+	t.Parallel()
 	_, _, a, g := clonePair(t)
 	root := filepath.Dir(a)
 	missing := filepath.Join(root, "missing")
@@ -287,6 +295,7 @@ func TestGrepReposPartial(t *testing.T) {
 }
 
 func TestDiscardUnstagedUnbornBranch(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}

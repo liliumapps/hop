@@ -3,8 +3,11 @@
 package diffview
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -24,6 +27,7 @@ type Line struct {
 	New  int // line number in the new file (0 for removed lines)
 	Text string
 
+	raw   string   // Text with its tabs kept, for copying
 	spans []span   // syntax colours over Text
 	emph  [][2]int // byte ranges that changed within a modified line
 }
@@ -32,6 +36,62 @@ type Line struct {
 type Hunk struct {
 	Header string // "@@ -10,6 +12,7 @@ func name"
 	Lines  []Line
+}
+
+var hunkRe = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$`)
+
+// declRe matches an unindented line that opens a function, type, or class.
+var declRe = regexp.MustCompile(`^[A-Za-z_$].*(\{|\(|:)\s*$`)
+
+// Title is the hunk header for people: the enclosing function, when git found
+// one, and the first changed line.
+func (h Hunk) Title() string {
+	m := hunkRe.FindStringSubmatch(h.Header)
+	if m == nil {
+		return h.Header
+	}
+	line, fn := m[1], m[2]
+	for i, l := range h.Lines {
+		if l.Kind == Context {
+			// git names the function above the hunk; the change may be in one
+			// that starts inside it.
+			if declRe.MatchString(l.Text) {
+				fn = l.Text
+			}
+			continue
+		}
+		n := l.New
+		if n == 0 { // a removal: where the next kept line now is
+			n, _ = strconv.Atoi(m[1])
+			for _, p := range h.Lines[:i] {
+				if p.New > 0 {
+					n = p.New + 1
+				}
+			}
+		}
+		line = strconv.Itoa(max(1, n))
+		break
+	}
+	fn = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(fn), "{"))
+	if fn == "" {
+		return "line " + line
+	}
+	return fn + " · line " + line
+}
+
+// Key identifies a hunk by what it changes, not where, so a reviewed mark
+// survives edits elsewhere in the file.
+func (h Hunk) Key() string {
+	sum := sha256.New()
+	for _, l := range h.Lines {
+		switch l.Kind {
+		case Add:
+			fmt.Fprintf(sum, "+%s\n", l.Text)
+		case Del:
+			fmt.Fprintf(sum, "-%s\n", l.Text)
+		}
+	}
+	return hex.EncodeToString(sum.Sum(nil)[:10])
 }
 
 // Diff is one file's parsed diff.
@@ -70,16 +130,16 @@ func Parse(raw string) *Diff {
 		case strings.HasPrefix(l, `\`):
 			// "\ No newline at end of file"
 		case strings.HasPrefix(l, "+"):
-			h.Lines = append(h.Lines, Line{Kind: Add, New: newN, Text: expandTabs(l[1:])})
+			h.Lines = append(h.Lines, Line{Kind: Add, New: newN, Text: expandTabs(l[1:]), raw: l[1:]})
 			newN++
 			d.Added++
 		case strings.HasPrefix(l, "-"):
-			h.Lines = append(h.Lines, Line{Kind: Del, Old: oldN, Text: expandTabs(l[1:])})
+			h.Lines = append(h.Lines, Line{Kind: Del, Old: oldN, Text: expandTabs(l[1:]), raw: l[1:]})
 			oldN++
 			d.Removed++
 		default:
 			text := strings.TrimPrefix(l, " ")
-			h.Lines = append(h.Lines, Line{Kind: Context, Old: oldN, New: newN, Text: expandTabs(text)})
+			h.Lines = append(h.Lines, Line{Kind: Context, Old: oldN, New: newN, Text: expandTabs(text), raw: text})
 			oldN++
 			newN++
 		}

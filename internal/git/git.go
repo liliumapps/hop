@@ -36,6 +36,8 @@ type Status struct {
 	Stashes  int
 	Files    []File
 	Err      error
+
+	LastCommit time.Time // zero without commits
 }
 
 // Counts summarises Files.
@@ -101,17 +103,20 @@ func firstLine(s string) string {
 	return s
 }
 
-// GetStatus reads branch, changes, and stash count.
+// GetStatus reads branch, changes, stash count, and the last commit time.
 func GetStatus(ctx context.Context, dir string) Status {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	b, err := run(ctx, dir, []string{"status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"})
+	b, err := run(ctx, dir, []string{"status", "--porcelain=v2", "--branch", "--show-stash", "-z", "--untracked-files=all"})
 	if err != nil {
 		return Status{Err: err}
 	}
 	st := ParseStatus(b)
-	if out, err := run(ctx, dir, []string{"stash", "list", "--format=x"}); err == nil {
-		st.Stashes = bytes.Count(out, []byte("\n"))
+	if out, err := run(ctx, dir, []string{"log", "-1", "--format=%ct"}); err == nil {
+		sec, _ := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+		if sec > 0 {
+			st.LastCommit = time.Unix(sec, 0)
+		}
 	}
 	return st
 }
@@ -137,6 +142,8 @@ func ParseStatus(b []byte) Status {
 			var a, bh int
 			fmt.Sscanf(strings.TrimPrefix(t, "# branch.ab "), "+%d -%d", &a, &bh)
 			st.Ahead, st.Behind = a, bh
+		case strings.HasPrefix(t, "# stash "):
+			st.Stashes, _ = strconv.Atoi(strings.TrimPrefix(t, "# stash "))
 		case strings.HasPrefix(t, "1 "):
 			f := strings.SplitN(t, " ", 9)
 			if len(f) == 9 {

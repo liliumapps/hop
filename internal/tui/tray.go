@@ -1,27 +1,20 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
 	"github.com/alecthomas/chroma/v2/lexers"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
-)
 
-// trayItem is one collected code/diff snippet with an optional review note,
-// assembled into a single Markdown prompt for AI agents.
-type trayItem struct {
-	repo      string
-	path      string
-	startLine int
-	endLine   int
-	ref       string // e.g. "internal/tui/model.go:42-50"
-	lang      string
-	body      string
-	note      string
-}
+	"github.com/liliumapps/hop/internal/launch"
+	"github.com/liliumapps/hop/internal/review"
+)
 
 // canAddToTray reports whether the current screen has a file/diff selection to capture.
 func (m *model) canAddToTray() bool {
@@ -43,14 +36,14 @@ func (m *model) canAddToTray() bool {
 }
 
 // buildTrayItem captures the active visual selection, hunk, or line from the current pane.
-func (m *model) buildTrayItem() (trayItem, bool) {
+func (m *model) buildTrayItem() (review.Note, bool) {
 	inPreview := (m.mode == modeFiles && !m.filesDiff) ||
 		m.mode == modeSearch ||
 		(m.mode == modeChanges && m.changesPreview)
 
 	if inPreview {
 		if m.pv.doc == nil || m.pv.relPath == "" {
-			return trayItem{}, false
+			return review.Note{}, false
 		}
 		lo, hi, active := m.pv.selRange()
 		m.pv.selStart = -1
@@ -59,14 +52,11 @@ func (m *model) buildTrayItem() (trayItem, bool) {
 		}
 		ref := m.pv.doc.FormatRangeRef(lo, hi)
 		body := m.pv.doc.RangeText(lo, hi)
-		return trayItem{
-			repo:      m.previewProjectRoot(),
-			path:      m.pv.relPath,
-			startLine: m.pv.doc.LineAt(lo),
-			endLine:   m.pv.doc.LineAt(hi),
-			ref:       ref,
-			lang:      m.pv.doc.Lang,
-			body:      body,
+		return review.Note{
+			Repo: m.previewProjectRoot(),
+			Ref:  ref,
+			Lang: m.pv.doc.Lang,
+			Body: body,
 		}, true
 	}
 
@@ -76,7 +66,7 @@ func (m *model) buildTrayItem() (trayItem, bool) {
 		refPath = m.pv.relPath
 	}
 	if refPath == "" || m.diffLen() == 0 {
-		return trayItem{}, false
+		return review.Note{}, false
 	}
 	lo, hi, active := m.diffSelRange()
 	m.dsel = -1
@@ -100,136 +90,221 @@ func (m *model) buildTrayItem() (trayItem, bool) {
 			}
 		}
 	}
-	startLine, endLine := 0, 0
-	var lines []string
-	for i := lo; i <= hi && i < m.diffLen(); i++ {
-		if m.dv != nil {
-			t, n := m.dv.TextAt(i)
-			lines = append(lines, t)
-			if n > 0 {
-				if startLine == 0 {
-					startLine = n
-				}
-				endLine = n
-			}
-		} else if i < len(m.diff) {
-			lines = append(lines, ansi.Strip(m.diff[i]))
-		}
+	ref, lang, body := m.diffSnippet(refPath, lo, hi)
+	if body == "" {
+		return review.Note{}, false
 	}
-	ref := refPath
-	switch {
-	case startLine > 0 && endLine > startLine:
-		ref = fmt.Sprintf("%s:%d-%d", refPath, startLine, endLine)
-	case startLine > 0:
-		ref = fmt.Sprintf("%s:%d", refPath, startLine)
-	}
-	lang := strings.TrimPrefix(strings.ToLower(filepath.Ext(refPath)), ".")
-	if lx := lexers.Match(filepath.Base(refPath)); lx != nil && len(lx.Config().Aliases) > 0 {
-		lang = lx.Config().Aliases[0]
-	}
-	return trayItem{
-		repo:      m.rowRepo(),
-		path:      refPath,
-		startLine: startLine,
-		endLine:   endLine,
-		ref:       ref,
-		lang:      lang,
-		body:      strings.Join(lines, "\n"),
-	}, true
+	return review.Note{Repo: m.rowRepo(), Ref: ref, Lang: lang, Body: body}, true
 }
 
-// addToTrayPrompt captures the active snippet and asks for an optional review note.
+// diffSnippet returns rows lo..hi of the diff as code to paste: where it is
+// ("path:3-9"), the language of its code block, and the text.
+func (m *model) diffSnippet(path string, lo, hi int) (ref, lang, body string) {
+	lang = strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")
+	if lx := lexers.Match(filepath.Base(path)); lx != nil && len(lx.Config().Aliases) > 0 {
+		lang = lx.Config().Aliases[0]
+	}
+	if m.dv == nil {
+		var lines []string
+		for i := max(0, lo); i <= hi && i < len(m.diff); i++ {
+			lines = append(lines, ansi.Strip(m.diff[i]))
+		}
+		return path, lang, strings.Join(lines, "\n")
+	}
+	body, first, last, patch := m.dv.Snippet(lo, hi)
+	if patch {
+		lang = "diff"
+	}
+	switch {
+	case last > first:
+		path = fmt.Sprintf("%s:%d-%d", path, first, last)
+	case first > 0:
+		path = fmt.Sprintf("%s:%d", path, first)
+	}
+	return path, lang, body
+}
+
+// addToTrayPrompt captures the active snippet and asks what to say about it.
 func (m *model) addToTrayPrompt() tea.Cmd {
 	it, ok := m.buildTrayItem()
 	if !ok {
-		m.flash = "nothing selected to add to tray"
+		m.flash = "nothing selected to add"
 		return nil
 	}
-	m.askOptional("Add to AI tray · "+it.ref, "optional note · enter add · esc cancel", "", func(m *model, note string) (tea.Model, tea.Cmd) {
-		it.note = note
-		m.tray = append(m.tray, it)
-		m.flash = fmt.Sprintf("added to AI tray (%d item%s · ^y copy all)", len(m.tray), plural(len(m.tray)))
+	m.askOptional("Feedback on "+it.Ref, "what should change? · enter add · esc cancel", "", func(m *model, note string) (tea.Model, tea.Cmd) {
+		it.Note = note
+		m.saved(m.rev.AddNote(it))
+		if m.flash == "" {
+			n := len(m.rev.Notes())
+			m.flash = fmt.Sprintf("added to the prompt (%d note%s)  ·  a send to agent  ·  ^y copy", n, plural(n))
+		}
 		return m, nil
 	})
 	return nil
 }
 
-// formatTrayMarkdown renders all collected tray items into one clean Markdown prompt.
-func (m *model) formatTrayMarkdown() string {
+// formatNotes renders notes as one Markdown prompt.
+func formatNotes(notes []review.Note) string {
 	var b strings.Builder
-	for i, it := range m.tray {
+	for i, it := range notes {
 		if i > 0 {
 			b.WriteString("\n\n")
 		}
-		fmt.Fprintf(&b, "### %d. `%s`\n", i+1, it.ref)
-		if it.note != "" {
-			fmt.Fprintf(&b, "> %s\n\n", it.note)
+		fmt.Fprintf(&b, "### %d. `%s`\n", i+1, it.Ref)
+		if it.Note != "" {
+			fmt.Fprintf(&b, "> %s\n\n", it.Note)
 		}
 		fence := "```"
-		if strings.Contains(it.body, "```") {
+		if strings.Contains(it.Body, "```") {
 			fence = "~~~~"
 		}
-		fmt.Fprintf(&b, "%s%s\n%s\n%s", fence, it.lang, it.body, fence)
+		fmt.Fprintf(&b, "%s%s\n%s\n%s", fence, it.Lang, it.Body, fence)
 	}
 	return b.String()
 }
 
 func (m *model) copyTray() tea.Cmd {
-	if len(m.tray) == 0 {
-		m.flash = "AI tray is empty (press A to add)"
+	notes := m.rev.Notes()
+	if len(notes) == 0 {
+		m.flash = "no feedback yet (A adds the code under the cursor)"
 		return nil
 	}
-	n := len(m.tray)
-	cmd := m.copy(m.formatTrayMarkdown())
+	cmd := m.copy(formatNotes(notes))
 	if !strings.HasPrefix(m.flash, "copy failed") && !strings.HasPrefix(m.flash, "no clipboard") {
-		m.flash = fmt.Sprintf("copied AI tray (%d item%s)", n, plural(n))
+		m.flash = fmt.Sprintf("copied the prompt (%d note%s)", len(notes), plural(len(notes)))
 	}
 	return cmd
 }
 
-func (m *model) openTrayPicker() {
-	if len(m.tray) == 0 {
-		m.flash = "AI tray is empty (press A to add a snippet)"
-		return
+// ---- sending to an agent ----
+
+const agentIntro = "Please address this review feedback on the code in this repository. " +
+	"Each item names a file and lines, shows the code as I saw it, and says what I want (no comment: take a second look).\n\n"
+
+// maxPromptArg is the longest prompt passed on the command line; longer ones
+// go through a file.
+const maxPromptArg = 100_000
+
+type agentMsg struct {
+	repo  string
+	notes []review.Note
+	file  string
+	err   error
+}
+
+// notesFor is the feedback on one repository.
+func (m *model) notesFor(repo string) []review.Note {
+	var out []review.Note
+	for _, n := range m.rev.Notes() {
+		if n.Repo == repo {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// sendToAgent hands the feedback on this repository to a coding agent.
+func (m *model) sendToAgent() tea.Cmd {
+	repo := m.activeProjectRoot()
+	if repo == "" {
+		repo = m.rowRepo()
+	}
+	notes := m.notesFor(repo)
+	if len(notes) == 0 {
+		m.flash = "no feedback on " + filepath.Base(repo) + " yet (A adds the code under the cursor)"
+		return nil
+	}
+	choices, err := launch.Agents(m.env.Agent)
+	if err != nil {
+		m.flash = err.Error()
+		return nil
+	}
+	if len(choices) == 1 {
+		return m.runAgent(choices[0], repo, notes)
 	}
 	var cs []command
-	cs = append(cs,
-		command{
-			cat:  "Tray",
-			name: fmt.Sprintf("Copy all %d item%s as Markdown prompt", len(m.tray), plural(len(m.tray))),
-			key:  "^y",
-			run:  func(m *model) (tea.Model, tea.Cmd) { return m, m.copyTray() },
-		},
-		command{
-			cat:  "Tray",
-			name: "Clear AI tray",
-			run: func(m *model) (tea.Model, tea.Cmd) {
-				m.tray = nil
-				m.flash = "cleared AI tray"
-				return m, nil
-			},
-		},
-	)
-	for i, it := range m.tray {
-		idx := i
-		label := it.ref
-		if it.note != "" {
-			label += "  — " + it.note
-		}
-		cs = append(cs, command{
-			cat:  fmt.Sprintf("#%d", i+1),
-			name: "Remove  " + label,
-			run: func(m *model) (tea.Model, tea.Cmd) {
-				if idx >= 0 && idx < len(m.tray) {
-					m.tray = append(m.tray[:idx], m.tray[idx+1:]...)
-					m.flash = fmt.Sprintf("removed item (%d left)", len(m.tray))
-					if len(m.tray) > 0 {
-						m.openTrayPicker()
-					}
-				}
-				return m, nil
-			},
-		})
+	for _, c := range choices {
+		cs = append(cs, command{cat: "Agent", name: c.Name, run: func(m *model) (tea.Model, tea.Cmd) {
+			return m, m.runAgent(c, repo, notes)
+		}})
 	}
-	m.openPicker(fmt.Sprintf("AI Review Tray · %d item%s", len(m.tray), plural(len(m.tray))), cs)
+	m.openPicker(fmt.Sprintf("Send %d note%s to", len(notes), plural(len(notes))), cs)
+	return nil
+}
+
+func (m *model) runAgent(c launch.AgentChoice, repo string, notes []review.Note) tea.Cmd {
+	prompt, file := agentIntro+formatNotes(notes), ""
+	if len(prompt) > maxPromptArg {
+		f, err := os.CreateTemp("", "hop-feedback-*.md")
+		if err == nil {
+			_, err = f.WriteString(prompt)
+			err = errors.Join(err, f.Close())
+			file = f.Name()
+		}
+		if err != nil {
+			m.flash = err.Error()
+			return nil
+		}
+		prompt = "Please read the review feedback in " + file + " and address it."
+	}
+	lc := c.Command(prompt, repo)
+	if _, err := exec.LookPath(lc.Args[0]); err != nil {
+		m.flash = lc.Args[0] + " not found"
+		return nil
+	}
+	cmd := exec.Command(lc.Args[0], lc.Args[1:]...)
+	cmd.Dir = repo
+	return tea.ExecProcess(cmd, func(err error) tea.Msg { return agentMsg{repo, notes, file, err} })
+}
+
+// finishAgent runs when the agent exits: the notes stay unless the user is
+// done with them.
+func (m *model) finishAgent(a agentMsg) tea.Cmd {
+	if a.file != "" {
+		_ = os.Remove(a.file)
+	}
+	refresh := m.refreshNow(true)
+	if a.err != nil {
+		m.flash = "the agent stopped: " + a.err.Error() + ". Your notes are kept"
+		return refresh
+	}
+	m.confirm(fmt.Sprintf("Clear the %d note%s you sent?", len(a.notes), plural(len(a.notes))), func(m *model) (tea.Model, tea.Cmd) {
+		m.saved(m.rev.RemoveNotes(a.notes))
+		return m, nil
+	})
+	return refresh
+}
+
+func (m *model) openTrayPicker() {
+	notes := m.rev.Notes()
+	if len(notes) == 0 {
+		m.flash = "no feedback yet (A adds the code under the cursor)"
+		return
+	}
+	cs := []command{
+		{cat: "Agent", name: "Send to agent…", key: "a", run: func(m *model) (tea.Model, tea.Cmd) { return m, m.sendToAgent() }},
+		{cat: "Agent", name: fmt.Sprintf("Copy all %d note%s as one prompt", len(notes), plural(len(notes))), key: "^y",
+			run: func(m *model) (tea.Model, tea.Cmd) { return m, m.copyTray() }},
+		{cat: "Agent", name: "Clear all notes…", warn: true, run: func(m *model) (tea.Model, tea.Cmd) {
+			m.confirm(fmt.Sprintf("Delete all %d note%s?", len(notes), plural(len(notes))), func(m *model) (tea.Model, tea.Cmd) {
+				m.saved(m.rev.RemoveNotes(notes))
+				return m, nil
+			})
+			return m, nil
+		}},
+	}
+	for i, it := range notes {
+		label := it.Ref
+		if it.Note != "" {
+			label += "  " + it.Note
+		}
+		cs = append(cs, command{cat: fmt.Sprintf("#%d", i+1), name: "Remove  " + label, run: func(m *model) (tea.Model, tea.Cmd) {
+			m.saved(m.rev.RemoveNotes([]review.Note{it}))
+			if len(m.rev.Notes()) > 0 {
+				m.openTrayPicker()
+			}
+			return m, nil
+		}})
+	}
+	m.openPicker(fmt.Sprintf("Feedback for your agent · %d", len(notes)), cs)
 }

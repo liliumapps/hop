@@ -26,9 +26,10 @@ const (
 	secStaged
 	secStash
 	secHistory
+	secSince
 )
 
-var secNames = [...]string{"CONFLICTS", "CHANGES", "STAGED", "STASHES", "HISTORY"}
+var secNames = [...]string{"CONFLICTS", "CHANGES", "STAGED", "STASHES", "HISTORY", ""}
 
 const historyPage = 50
 
@@ -45,6 +46,7 @@ type fileRow struct {
 	commit git.Commit // history rows
 	ahead  bool       // commit not pushed yet
 	base   bool       // the "compare with base" row
+	since  bool       // the "since your last look" row
 	more   bool       // "load more history"
 }
 
@@ -200,6 +202,8 @@ func rowKey(r fileRow) string {
 		return fmt.Sprintf("%s\x00%d\x00%s", r.repo, r.sec, r.file.Path)
 	case r.sec == secStash:
 		return fmt.Sprintf("%s\x00stash\x00%d", r.repo, r.stash.Index)
+	case r.since:
+		return r.repo + "\x00since"
 	case r.base:
 		return r.repo + "\x00base"
 	case r.more:
@@ -245,6 +249,15 @@ func (m *model) buildRows() {
 			}
 		}
 	}
+	// Open on the first file, not on the summary above it.
+	if idx < 0 && m.mode == modeChanges && keep == "" {
+		for i, r := range m.rows {
+			if r.isFile() {
+				idx = i
+				break
+			}
+		}
+	}
 	if idx < 0 {
 		idx = m.ccur
 	}
@@ -264,6 +277,9 @@ func (m *model) appendRepoRows(repo string) {
 		m.rows = append(m.rows, fileRow{header: true, sec: -1, repo: repo})
 	}
 	if m.mode != modeLog {
+		if rs := m.states[repo]; !multi && rs != nil && rs.since.n > 0 {
+			m.rows = append(m.rows, fileRow{sec: secSince, since: true, count: rs.since.n, repo: repo})
+		}
 		if rs := m.states[repo]; rs != nil && rs.loaded {
 			buckets := make([][]git.File, 3)
 			for _, f := range rs.st.Files {
@@ -449,11 +465,36 @@ func (m *model) selectFile(delta int) tea.Cmd {
 	return m.selectionChanged()
 }
 
-func (m *model) requestDiff() tea.Cmd {
+// requestDiff shows the selected row unless it is on screen already.
+func (m *model) requestDiff() tea.Cmd { return m.readDiff(false) }
+
+// reloadDiff re-reads the row on screen: an agent may have edited the file
+// again without its status changing. The view moves only if the diff did.
+func (m *model) reloadDiff() tea.Cmd { return m.readDiff(true) }
+
+// startDiff registers a diff read and returns how to tag its result.
+func (m *model) startDiff(key, row string, auto bool, read func() diffMsg) tea.Cmd {
+	if row != m.diffRow {
+		m.dscroll, m.dcur, m.dx = 0, 0, 0 // a different row, not a re-render
+		m.diffRow = row
+	}
+	m.diffKey = key
+	m.diffSeq++
+	m.diffBusy = true
+	seq := m.diffSeq
+	return func() tea.Msg {
+		msg := read()
+		msg.key, msg.row, msg.seq, msg.auto = key, row, seq, auto
+		return msg
+	}
+}
+
+func (m *model) readDiff(again bool) tea.Cmd {
 	r, ok := m.currentRow()
 	if !ok || r.more {
 		if !ok {
 			m.diff, m.diffKey, m.dv, m.dd, m.dfiles = nil, "", nil, nil, nil
+			m.shownRow, m.shownFP, m.raw = "", "", ""
 		}
 		return nil
 	}
@@ -461,7 +502,8 @@ func (m *model) requestDiff() tea.Cmd {
 		return m.requestPreview(filepath.Join(r.repo, filepath.FromSlash(r.file.Path)), r.file.Path, false)
 	}
 	width := m.diffWidth()
-	key := rowKey(r) + fmt.Sprintf("\x00%v", m.fullCtx)
+	row := rowKey(r)
+	key := row + fmt.Sprintf("\x00%v", m.fullCtx)
 	filter := ""
 	if r.isFile() {
 		filter = m.diffFilter(width)
@@ -469,33 +511,44 @@ func (m *model) requestDiff() tea.Cmd {
 			key += fmt.Sprintf("\x00%d", width) // filters render for a width
 		}
 	}
-	if key == m.diffKey {
-		return nil
-	}
-	if !strings.HasPrefix(m.diffKey, rowKey(r)+"\x00") {
-		m.dscroll, m.dcur = 0, 0 // a different row, not just a re-render
-	}
-	m.diffKey = key
 	repo := r.repo
+	since := m.state(repo).since.tree
+	if r.since {
+		key += "\x00" + since
+	}
+	auto := key == m.diffKey
+	if auto && (!again || m.diffBusy || (!r.isFile() && !r.base)) {
+		return nil // commits, stashes, and snapshots never change
+	}
 	switch {
+	case r.since:
+		s, mu := m.snaps(repo)
+		base, when := m.rev.Repo(repo).Seen, m.seenWhen(repo)
+		return m.startDiff(key, row, auto, func() diffMsg {
+			mu.Lock()
+			defer mu.Unlock()
+			patch, err := s.Diff(context.Background(), base, since)
+			return diffMsg{res: git.DiffResult{Raw: patch}, err: err, multi: true,
+				header: []string{"Everything that changed since your last look, " + when, "Commits included. M marks it all as seen."}}
+		})
 	case r.sec == secStash:
 		st := r.stash
-		return func() tea.Msg {
+		return m.startDiff(key, row, auto, func() diffMsg {
 			patch, err := git.StashPatch(context.Background(), repo, st.Index)
-			return diffMsg{key: key, res: git.DiffResult{Raw: patch}, err: err, multi: true}
-		}
+			return diffMsg{res: git.DiffResult{Raw: patch}, err: err, multi: true}
+		})
 	case r.base:
-		return func() tea.Msg {
+		return m.startDiff(key, row, auto, func() diffMsg {
 			patch, base, err := git.BaseDiff(context.Background(), repo)
 			var hdr []string
 			if err == nil && strings.TrimSpace(patch) == "" {
 				hdr = []string{"No commits on this branch beyond " + base}
 			}
-			return diffMsg{key: key, res: git.DiffResult{Raw: patch}, err: err, multi: true, header: hdr}
-		}
+			return diffMsg{res: git.DiffResult{Raw: patch}, err: err, multi: true, header: hdr}
+		})
 	case r.sec == secHistory:
 		hash := r.commit.Hash
-		return func() tea.Msg {
+		return m.startDiff(key, row, auto, func() diffMsg {
 			info, patch, err := git.Show(context.Background(), repo, hash)
 			var hdr []string
 			if info.Author != "" || info.When != "" {
@@ -505,16 +558,18 @@ func (m *model) requestDiff() tea.Cmd {
 			if len(info.Message) > 1 {
 				hdr = append(hdr, info.Message[1:]...)
 			}
-			return diffMsg{key: key, res: git.DiffResult{Raw: patch}, err: err, multi: true, header: hdr}
-		}
+			return diffMsg{res: git.DiffResult{Raw: patch}, err: err, multi: true, header: hdr}
+		})
 	}
 	f, staged := r.file, r.sec == secStaged
 	opt := git.DiffOptions{Filter: filter, Width: width}
 	if m.fullCtx {
 		opt.Context = 1 << 20
 	}
-	return func() tea.Msg {
+	return m.startDiff(key, row, auto, func() diffMsg {
+		// Contents first: an edit in between then counts as unseen.
+		fp := git.Fingerprint(repo, f.Path)
 		res, err := git.Diff(context.Background(), repo, f, staged, opt)
-		return diffMsg{key: key, path: f.Path, res: res, err: err}
-	}
+		return diffMsg{path: f.Path, res: res, err: err, print: fp}
+	})
 }

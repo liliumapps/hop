@@ -2,12 +2,12 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/alecthomas/chroma/v2/lexers"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -69,6 +69,7 @@ func (m *model) relayout() {
 		m.dv = diffview.LayoutFiles(m.dfiles, m.diffMode(), m.dheader)
 	case m.dd != nil:
 		m.dv = m.dd.Layout(m.diffMode())
+		m.syncDone()
 	}
 	m.scrollTo(m.dscroll)
 }
@@ -179,21 +180,22 @@ func (m *model) diffSelRange() (lo, hi int, active bool) {
 }
 
 func (m *model) copyLine(withRef bool) tea.Cmd {
-	lo, hi, active := m.diffSelRange()
+	lo, hi, _ := m.diffSelRange()
 	m.dsel = -1
 	if !withRef {
-		if !active {
-			text, _ := m.cursorText()
-			return m.copy(text)
-		}
 		var out []string
 		for i := lo; i <= hi; i++ {
 			if m.dv != nil {
-				t, _ := m.dv.TextAt(i)
-				out = append(out, t)
+				if t, ok := m.dv.CodeAt(i); ok {
+					out = append(out, t)
+				}
 			} else if i < len(m.diff) {
 				out = append(out, ansi.Strip(m.diff[i]))
 			}
+		}
+		if len(out) == 0 {
+			m.flash = "no code on this line to copy"
+			return nil
 		}
 		return m.copy(strings.Join(out, "\n"))
 	}
@@ -228,34 +230,11 @@ func (m *model) copyDiffSnippet() tea.Cmd {
 	}
 	lo, hi, _ := m.diffSelRange()
 	m.dsel = -1
-	startLine, endLine := 0, 0
-	var body []string
-	for i := lo; i <= hi; i++ {
-		if m.dv != nil {
-			t, n := m.dv.TextAt(i)
-			body = append(body, t)
-			if n > 0 {
-				if startLine == 0 {
-					startLine = n
-				}
-				endLine = n
-			}
-		} else if i < len(m.diff) {
-			body = append(body, ansi.Strip(m.diff[i]))
-		}
+	loc, lang, text := m.diffSnippet(ref, lo, hi)
+	if text == "" {
+		m.flash = "no code on this line to copy"
+		return nil
 	}
-	loc := ref
-	switch {
-	case startLine > 0 && endLine > startLine:
-		loc = fmt.Sprintf("%s:%d-%d", ref, startLine, endLine)
-	case startLine > 0:
-		loc = fmt.Sprintf("%s:%d", ref, startLine)
-	}
-	lang := strings.TrimPrefix(strings.ToLower(filepath.Ext(ref)), ".")
-	if lx := lexers.Match(filepath.Base(ref)); lx != nil && len(lx.Config().Aliases) > 0 {
-		lang = lx.Config().Aliases[0]
-	}
-	text := strings.Join(body, "\n")
 	fence := "```"
 	if strings.Contains(text, "```") {
 		fence = "~~~~"
@@ -383,6 +362,21 @@ func (m *model) nextMatchOrHunk(dir int) tea.Cmd {
 }
 
 func (m *model) setDiff(r diffMsg) {
+	sameRow := r.row == m.shownRow
+	if sameRow && r.auto && r.err == nil && r.res.Raw == m.raw && r.res.Text == m.shownText {
+		m.shownFP = r.print // nothing moved
+		return
+	}
+	at := m.anchorDiff()
+	if r.auto {
+		m.dsel = -1
+		if r.path != "" {
+			m.flash = filepath.Base(r.path) + " changed on disk, diff updated"
+		}
+	}
+	m.forgetBlame()
+	m.shownRow, m.shownText, m.shownFP = r.row, r.res.Text, r.print
+	m.hunkKeys = nil
 	m.diffLine = r.res.Line
 	m.raw = r.res.Raw
 	m.dd, m.dv, m.diff, m.dfiles, m.dheader = nil, nil, nil, nil, nil
@@ -413,8 +407,23 @@ func (m *model) setDiff(r diffMsg) {
 			m.dd = nil
 		}
 	}
+	if m.dd != nil {
+		for _, h := range m.dd.Hunks {
+			m.hunkKeys = append(m.hunkKeys, h.Key())
+		}
+	}
 	m.relayout()
-	m.moveCursor(m.dcur)
+	if sameRow {
+		m.restoreDiff(at)
+	} else {
+		m.moveCursor(m.dcur)
+	}
+	if m.dsearch != "" {
+		cur, top := m.dcur, m.dscroll
+		m.setDiffSearch(m.dsearch)
+		m.scrollTo(top)
+		m.moveCursor(cur)
+	}
 }
 
 func (m *model) leaveChanges() (tea.Model, tea.Cmd) {
@@ -629,7 +638,13 @@ func (m *model) toggleStage(stage bool) tea.Cmd {
 	}
 	dir, f := r.repo, r.file
 	if stage {
-		return m.op(dir, "staged "+filepath.Base(f.Path), func(ctx context.Context) error { return git.Stage(ctx, dir, f.Path) })
+		seen, known := m.shownPrint(r)
+		return m.op(dir, "staged "+filepath.Base(f.Path), func(ctx context.Context) error {
+			if known && git.Fingerprint(dir, f.Path) != seen {
+				return errors.New("it changed after you saw it. Check the updated diff, then stage again")
+			}
+			return git.Stage(ctx, dir, f.Path)
+		})
 	}
 	return m.op(dir, "unstaged "+filepath.Base(f.Path), func(ctx context.Context) error { return git.Unstage(ctx, dir, f) })
 }
@@ -998,19 +1013,76 @@ func fileCode(r fileRow) byte {
 	return r.file.Y
 }
 
-// altViewHints summarises other top-bar views using their actual tab numbers.
-func (m *model) altViewHints(maxItems int) string {
-	var parts []string
-	for i, v := range m.barViews {
-		if v.ID == m.activeView.ID {
-			continue
-		}
-		parts = append(parts, fmt.Sprintf("%d %s", i+1, v.Name))
-		if len(parts) >= maxItems {
-			break
+// fileStat is how many lines changed in a file row's section.
+func (m *model) fileStat(r fileRow) git.LineStat {
+	rs := m.states[r.repo]
+	if rs == nil {
+		return git.LineStat{}
+	}
+	if r.sec == secStaged {
+		return rs.stats.Staged[r.file.Path]
+	}
+	return rs.stats.Unstaged[r.file.Path]
+}
+
+// sectionStat adds up the files under a section heading.
+func (m *model) sectionStat(h fileRow) git.LineStat {
+	var sum git.LineStat
+	if h.sec > secStaged || h.count < 2 {
+		return sum
+	}
+	for _, r := range m.rows {
+		if r.isFile() && r.repo == h.repo && r.sec == h.sec {
+			s := m.fileStat(r)
+			sum.Added, sum.Removed = sum.Added+s.Added, sum.Removed+s.Removed
 		}
 	}
-	return strings.Join(parts, " · ")
+	return sum
+}
+
+// cleanPane fills the diff side when there is nothing to review: the last
+// commit, what is not pushed, and what to do next.
+func (m *model) cleanPane(st git.Status, w int) []string {
+	out := []string{"", fit(" "+sGreen.Render("✓")+sText.Bold(true).Render(" Working tree clean"), w), ""}
+	add := func(s string) { out = append(out, fit(" "+s, w)) }
+	if g := m.gits[m.repo]; g != nil && len(g.commits) > 0 {
+		c := g.commits[0]
+		add(sSection.Render("LAST COMMIT"))
+		add("  " + c.Subject)
+		add("  " + sDim.Render(c.Hash+"  "+c.Author+"  "+c.When))
+		if st.Ahead > 0 {
+			add("")
+			add(sSection.Render("NOT PUSHED") + sDimmer.Render(fmt.Sprintf("  %d", st.Ahead)))
+			shown := 0
+			for _, c := range g.commits {
+				if g.unpushed[c.Hash] && shown < 6 {
+					shown++
+					add("  " + sGreen.Render("↑ ") + c.Subject)
+				}
+			}
+		}
+		add("")
+	}
+	add(sSection.Render("NEXT"))
+	next := hints{}
+	if st.Ahead > 0 {
+		next = append(next, [2]string{"P", fmt.Sprintf("push %d commit%s", st.Ahead, plural(st.Ahead))})
+	}
+	if st.Behind > 0 {
+		next = append(next, [2]string{"U", fmt.Sprintf("pull %d commit%s", st.Behind, plural(st.Behind))})
+	} else {
+		next = append(next, [2]string{"f", "fetch"})
+	}
+	next = append(next, [2]string{"B", "switch branch"}, [2]string{"W", "worktrees"})
+	for i, v := range m.barViews {
+		if v.ID != m.activeView.ID {
+			next = append(next, [2]string{fmt.Sprint(i + 1), strings.ToLower(v.Name)})
+		}
+	}
+	for _, k := range next {
+		add("  " + renderHint(k))
+	}
+	return out
 }
 
 // fileList draws the sidebar.
@@ -1022,11 +1094,7 @@ func (m *model) fileList(w, h int) []string {
 	if len(m.rows) == 0 {
 		if m.mode == modeChanges {
 			if rs := m.states[m.repo]; rs != nil && rs.loaded {
-				out = append(out, fit("  "+sGreen.Render("✓ working tree clean"), w))
-				if hints := m.altViewHints(2); hints != "" {
-					out = append(out, fit("    "+sDim.Render(hints), w))
-				}
-				return out
+				return append(out, fit("  "+sGreen.Render("✓")+sText.Render(" Nothing to review"), w))
 			}
 		}
 		return append(out, fit("  "+sDim.Render("loading…"), w))
@@ -1078,7 +1146,11 @@ func (m *model) fileList(w, h int) []string {
 					}
 				}
 			}
-			rowStr := fit(hdrStyle.Render(label)+sDim.Render(count), cw)
+			head := hdrStyle.Render(label) + sDim.Render(count)
+			rowStr := fit(head, cw)
+			if st := renderSegs(statText(m.sectionStat(r))); st != "" {
+				rowStr = joinEnds(head, st, cw)
+			}
 			if hasBar {
 				rowStr += " " + scrollThumbCell(visIdx, visH, m.coff, len(m.rows))
 			}
@@ -1102,13 +1174,31 @@ func (m *model) fileList(w, h int) []string {
 			if dir == "." {
 				dir = ""
 			}
-			segs = []seg{cursor, {string(code) + " ", statusStyle(code)}, {name, plain}}
-			if room := cw - 4 - lipgloss.Width(name) - 1; dir != "" && room > 3 {
-				segs = append(segs, seg{" " + tail(dir, room), sDimmer})
+			done := m.fileReviewed(r.repo, r.file.Path)
+			nameSeg := seg{name, plain}
+			if done {
+				nameSeg.style = sDim
 			}
+			right := statText(m.fileStat(r))
+			if done {
+				right = append(right, seg{" ✓", sGreen})
+			}
+			if len(right) > 0 {
+				right = append([]seg{{" ", plain}}, right...)
+			}
+			left := []seg{nameSeg}
+			room := cw - 5 - segsWidth(right)
+			if d := room - lipgloss.Width(name) - 1; dir != "" && d > 3 {
+				left = append(left, seg{" " + tail(dir, d), sDimmer})
+			}
+			segs = []seg{cursor, {string(code) + " ", statusStyle(code)}}
+			segs = append(segs, padSegs(left, max(1, room))...)
+			segs = append(append(segs, right...), seg{" ", plain})
+		case r.since:
+			segs = []seg{cursor, {"◷ ", sCyan}, {"since your last look", plain}, {fmt.Sprintf("  %d file%s", r.count, plural(r.count)), sDim}}
 		case r.sec == secStash:
 			when := shortWhen(r.stash.When)
-			segs = []seg{cursor, {"≡ ", sAccent}, {fit(r.stash.Message, max(4, cw-6-lipgloss.Width(when))), plain}, {" " + when, sDim}}
+			segs = []seg{cursor, {"≡ ", sDim}, {fit(r.stash.Message, max(4, cw-6-lipgloss.Width(when))), plain}, {" " + when, sDim}}
 		case r.base:
 			segs = []seg{cursor, {"⎇ ", sCyan}, {"compare with base", plain}}
 		case r.more:
@@ -1145,14 +1235,7 @@ func (m *model) diffPane(w, h int) []string {
 	if !ok {
 		if m.mode == modeChanges {
 			if rs := m.states[m.repo]; rs != nil && rs.loaded {
-				hint := "Use ^v to switch views."
-				if alt := m.altViewHints(3); alt != "" {
-					hint = "Switch view: " + alt + " · or ^v"
-				}
-				return []string{
-					fit(" "+sGreen.Render("Working tree clean"), w),
-					fit(" "+sDim.Render(hint), w),
-				}
+				return m.cleanPane(rs.st, w)
 			}
 		}
 		return []string{sDim.Render(" nothing selected")}
@@ -1207,6 +1290,8 @@ func (m *model) diffPane(w, h int) []string {
 		if r.stash.When != "" {
 			rightParts = append(rightParts, sDim.Render(shortWhen(r.stash.When)))
 		}
+	case r.since:
+		left = " " + title.Render("Since your last look") + sDim.Render("  "+m.seenWhen(r.repo))
 	case r.base:
 		left = " " + title.Render("Branch vs base")
 	case r.more:

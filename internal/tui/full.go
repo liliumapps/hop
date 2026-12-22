@@ -48,10 +48,8 @@ func (m *model) enterScope(p place.Place) {
 	delete(m.ws, p.Path) // fresh numbers when opening a folder
 	m.scopes = append(m.scopes, scope{place: p, query: m.input.Value(), sel: p.Path})
 	m.input.SetValue("")
-	m.cur, m.loff = 0, 0
 	m.rebuild()
-	m.cur, m.loff = 0, 0
-	m.keepListInView()
+	m.toStart()
 }
 
 // canLeaveScope reports whether ← can go up a folder (never past the folder
@@ -81,7 +79,7 @@ func (m *model) breadcrumb() string {
 	for _, s := range m.scopes {
 		parts = append(parts, s.place.Name)
 	}
-	return sOrange.Render(strings.Join(parts, " › ")) + sDim.Render(" › ")
+	return sText.Bold(true).Render(strings.Join(parts, " › ")) + " "
 }
 
 type previewCache struct {
@@ -106,15 +104,6 @@ func (m *model) listRows() int {
 	return max(1, m.height-4) // input line, top rule, bottom rule, footer
 }
 
-// visibleListRows is how many selectable item rows fit in the list body
-// (one less when the workspace dashboard shows its column header).
-func (m *model) visibleListRows() int {
-	if len(m.scopes) > 0 {
-		return max(1, m.listRows()-1)
-	}
-	return m.listRows()
-}
-
 func (m *model) showPreview() bool { return m.width >= previewMinW }
 
 func (m *model) listWidth() int {
@@ -122,18 +111,6 @@ func (m *model) listWidth() int {
 		return m.width
 	}
 	return max(44, min(80, m.width*48/100))
-}
-
-// keepListInView scrolls the list so the cursor is visible.
-func (m *model) keepListInView() {
-	h := m.visibleListRows()
-	if m.cur < m.loff {
-		m.loff = m.cur
-	}
-	if m.cur >= m.loff+h {
-		m.loff = m.cur - h + 1
-	}
-	m.loff = max(0, min(m.loff, max(0, len(m.items)-h)))
 }
 
 // previewCmd loads what the preview of the selected place needs.
@@ -190,6 +167,7 @@ func readReadme(dir string) (string, bool) {
 // listMouse handles the mouse in the list: wheel moves, click selects,
 // double-click goes.
 func (m *model) listMouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
+	m.moved = true
 	switch e.Button {
 	case tea.MouseButtonWheelUp:
 		m.cur = max(0, m.cur-1)
@@ -204,13 +182,11 @@ func (m *model) listMouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 		if e.Y < 2 || e.Y >= 2+m.listRows() {
 			return m, nil
 		}
-		i := m.loff + e.Y - 2 // input line + top rule
-		if len(m.scopes) > 0 {
-			i-- // the dashboard's column header
-		}
-		if i < 0 || i >= len(m.items) {
+		row := m.loff + e.Y - 2 // input line + top rule
+		if row >= len(m.lrows) || m.lrows[row].item < 0 {
 			return m, nil
 		}
+		i := m.lrows[row].item
 		now := time.Now()
 		if m.cur == m.lastClick && i == m.lastClick && now.Sub(m.lastClickAt) < doubleClick {
 			return m.choose(m.items[i].Path)
@@ -226,14 +202,7 @@ func (m *model) listMouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 // ---- view ----
 
 func (m *model) viewFull() string {
-	count := fmt.Sprintf("  %d/%d", len(m.items), m.total)
-	if m.dirtyOnly {
-		count += "  changed only"
-	}
-	if m.scanning {
-		count += "  scanning…"
-	}
-	top := " " + sTitle.Render("hop") + "  " + m.breadcrumb() + m.input.View() + sDimmer.Render(count)
+	top := " " + sTitle.Render("hop") + "  " + m.breadcrumb() + m.input.View() + sDimmer.Render("  "+m.listCount())
 	rightTop := ""
 	if len(m.scopes) > 0 {
 		rightTop = m.wsHeaderSummary()
@@ -273,31 +242,6 @@ func (m *model) viewFull() string {
 	}
 	lines = append(lines, hRule(m.width, splitAt, "┴"), m.footer())
 	return strings.Join(lines, "\n")
-}
-
-func (m *model) listBody(w, h int) []string {
-	switch {
-	case len(m.ix.Places) == 0 && m.scanning:
-		return []string{sDim.Render("  looking for repos…")}
-	case len(m.ix.Places) == 0:
-		return []string{sDim.Render("  no repos yet: cd into one and hop learns its folder")}
-	case len(m.items) == 0:
-		return []string{sDim.Render("  no match")}
-	}
-	end := min(len(m.items), m.loff+h)
-	if sc, ok := m.scope(); ok {
-		return m.dashBody(sc, w, h, end)
-	}
-	nameW := 12
-	for i := m.loff; i < end; i++ {
-		nameW = max(nameW, lipgloss.Width(m.items[i].Name))
-	}
-	nameW = min(nameW, max(16, w*45/100))
-	out := make([]string, 0, h)
-	for i := m.loff; i < end; i++ {
-		out = append(out, m.listRow(i, nameW, w))
-	}
-	return out
 }
 
 // previewBody describes the selected place: where it is, its git state, what
@@ -353,7 +297,7 @@ func (m *model) previewBody(w, h int) []string {
 				b += sRed.Render(fmt.Sprintf("  ↓%d", st.Behind))
 			}
 			if st.Stashes > 0 {
-				b += sAccent.Render(fmt.Sprintf("  ≡%d stashed", st.Stashes))
+				b += sDim.Render(fmt.Sprintf("  ≡%d stashed", st.Stashes))
 			}
 			if rs.busy != "" {
 				b += "  " + sYellow.Render(rs.busy+"…")
@@ -373,7 +317,7 @@ func (m *model) previewBody(w, h int) []string {
 			if len(files) == 0 {
 				add(sGreen.Render("clean"))
 			} else {
-				section(fmt.Sprintf("Changes (%d)", len(files)))
+				section(fmt.Sprintf("CHANGES  %d", len(files)))
 				for i, f := range files {
 					if i == previewFiles {
 						add(sDim.Render(fmt.Sprintf("  … %d more   → to see them", len(files)-i)))
@@ -393,7 +337,7 @@ func (m *model) previewBody(w, h int) []string {
 			}
 		}
 		if rs != nil && rs.jobErr != "" {
-			section("Last error")
+			section("LAST ERROR")
 			for _, l := range wrap(rs.jobErr, iw-2, 4) {
 				add("  " + sRed.Render(l))
 			}
@@ -402,7 +346,7 @@ func (m *model) previewBody(w, h int) []string {
 
 	pv := m.previews[p.Path]
 	if pv != nil && len(pv.commits) > 0 {
-		section("Recent commits")
+		section("RECENT COMMITS")
 		for _, c := range pv.commits {
 			when := shortWhen(c.When)
 			subj := c.Subject
@@ -417,7 +361,7 @@ func (m *model) previewBody(w, h int) []string {
 
 	if p.Kind == place.Repo {
 		if units := m.ix.Units(p.Path); len(units) > 0 {
-			section(fmt.Sprintf("Packages (%d)", len(units)))
+			section(fmt.Sprintf("PACKAGES  %d", len(units)))
 			var names []string
 			for _, u := range units {
 				names = append(names, strings.TrimPrefix(u.Name, p.Name+"/"))
@@ -483,85 +427,6 @@ func wrap(s string, w, n int) []string {
 	}
 	if cur != "" {
 		out = append(out, cur)
-	}
-	return out
-}
-
-// dashBody draws an opened folder as columns: repo, branch, state.
-func (m *model) dashBody(sc place.Place, w, h, end int) []string {
-	rel := func(p place.Place) string {
-		r, err := filepath.Rel(sc.Path, p.Path)
-		if err != nil {
-			return p.Name
-		}
-		return filepath.ToSlash(r)
-	}
-	nameW, brW := 12, 8
-	for i := m.loff; i < end; i++ {
-		p := m.items[i]
-		nameW = max(nameW, lipgloss.Width(rel(p)))
-		if rs := m.states[place.RepoOf(p)]; rs != nil && rs.loaded {
-			brW = max(brW, lipgloss.Width(rs.st.Branch))
-		}
-	}
-	nameW = min(nameW, max(16, w*50/100))
-	brW = min(brW, max(8, w*25/100))
-	out := []string{sDimmer.Render(fit("    "+fit("REPO", nameW)+"  "+fit("BRANCH", brW)+"  STATE", w))}
-	for i := m.loff; i < end && len(out) < h; i++ {
-		p := m.items[i]
-		sel := i == m.cur
-		cursor := rowCursor(sel, true)
-		label := rel(p)
-		if m.pinned(p.Path) {
-			label = "★ " + label
-		}
-		segs := []seg{cursor, kindSeg(p.Kind), {" " + fit(label, nameW) + "  ", plain}}
-		rs := m.states[place.RepoOf(p)]
-		switch {
-		case p.Kind == place.Group:
-			n := len(m.ix.ReposUnder(p.Path))
-			segs = append(segs, seg{fit("", brW) + "  ", plain}, seg{fmt.Sprintf("%d repos", n), sDim})
-		case rs == nil || !rs.loaded:
-			if rs != nil && rs.busy != "" {
-				segs = append(segs, seg{fit("…", brW) + "  ", sDim}, seg{rs.busy + "…", sYellow})
-			} else if rs != nil && rs.jobErr != "" {
-				segs = append(segs, seg{fit("…", brW) + "  ", sDim}, seg{"✗ " + rs.jobErr, sRed})
-			} else {
-				segs = append(segs, seg{fit("…", brW), sDim})
-			}
-		case rs.st.Err != nil:
-			segs = append(segs, seg{fit("", brW) + "  ", plain}, seg{"git error", sRed})
-		default:
-			st := rs.st
-			segs = append(segs, seg{fit(st.Branch, brW) + "  ", sCyan})
-			if rs.busy != "" {
-				segs = append(segs, seg{rs.busy + "…", sYellow})
-			} else {
-				if needsAttention(st) == "" && rs.jobErr == "" {
-					segs = append(segs, seg{"✓", sGreen})
-				}
-				if n := len(st.Files); n > 0 {
-					segs = append(segs, seg{fmt.Sprintf("●%d ", n), sYellow})
-				}
-				if st.Ahead > 0 {
-					segs = append(segs, seg{fmt.Sprintf("↑%d ", st.Ahead), sGreen})
-				}
-				if st.Behind > 0 {
-					if rs.newUp > 0 {
-						segs = append(segs, seg{fmt.Sprintf("↓%d new ", st.Behind), sNew})
-					} else {
-						segs = append(segs, seg{fmt.Sprintf("↓%d ", st.Behind), sRed})
-					}
-				}
-				if st.Stashes > 0 {
-					segs = append(segs, seg{fmt.Sprintf("≡%d ", st.Stashes), sAccent})
-				}
-				if rs.jobErr != "" {
-					segs = append(segs, seg{"✗ " + rs.jobErr, sRed})
-				}
-			}
-		}
-		out = append(out, line(w, sel, segs...))
 	}
 	return out
 }

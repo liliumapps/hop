@@ -239,7 +239,10 @@ func (m *model) toggleFilesDiff() tea.Cmd {
 	return m.requestFilesDiff()
 }
 
-func (m *model) requestFilesDiff() tea.Cmd {
+func (m *model) requestFilesDiff() tea.Cmd { return m.readFilesDiff(false) }
+func (m *model) reloadFilesDiff() tea.Cmd  { return m.readFilesDiff(true) }
+
+func (m *model) readFilesDiff(again bool) tea.Cmd {
 	if !m.filesDiff {
 		return nil
 	}
@@ -250,26 +253,25 @@ func (m *model) requestFilesDiff() tea.Cmd {
 	}
 	width := m.diffWidth()
 	filter := m.diffFilter(width)
-	key := fmt.Sprintf("filesdiff\x00%s\x00%s\x00%v\x00%v", m.fs.root, f.Path, staged, m.fullCtx)
+	row := fmt.Sprintf("filesdiff\x00%s\x00%s", m.fs.root, f.Path)
+	key := row + fmt.Sprintf("\x00%v\x00%v", staged, m.fullCtx)
 	if filter != "" {
 		key += fmt.Sprintf("\x00%d", width)
 	}
-	if key == m.diffKey {
+	auto := key == m.diffKey
+	if auto && (!again || m.diffBusy) {
 		return nil
 	}
-	if !strings.HasPrefix(m.diffKey, fmt.Sprintf("filesdiff\x00%s\x00%s\x00", m.fs.root, f.Path)) {
-		m.dscroll, m.dcur, m.dx = 0, 0, 0
-	}
-	m.diffKey = key
 	repo := m.fs.root
 	opt := git.DiffOptions{Filter: filter, Width: width}
 	if m.fullCtx {
 		opt.Context = 1 << 20
 	}
-	return func() tea.Msg {
+	return m.startDiff(key, row, auto, func() diffMsg {
+		fp := git.Fingerprint(repo, f.Path)
 		res, err := git.Diff(context.Background(), repo, f, staged, opt)
-		return diffMsg{key: key, path: f.Path, res: res, err: err}
-	}
+		return diffMsg{path: f.Path, res: res, err: err, print: fp}
+	})
 }
 
 func (m *model) renderFilesDiffPane(w, h int) []string {
@@ -279,7 +281,7 @@ func (m *model) renderFilesDiffPane(w, h int) []string {
 	}
 	focused := m.fs.focusPreview
 	title := paneTitleStyle(focused)
-	left := " " + title.Render(rel) + "  " + sAccent.Render("[diff · p preview]")
+	left := " " + title.Render(rel) + "  " + sDim.Render("diff")
 	if lo, hi, ok := m.diffSelRange(); ok {
 		left += "  " + sYellow.Render(fmt.Sprintf("[VISUAL %dL]", hi-lo+1))
 	}
@@ -634,6 +636,10 @@ func (m *model) finishWorktreeAdd(msg worktreeAddedMsg) tea.Cmd {
 	}
 	end := m.endJob(msg.job, "worktree "+filepath.Base(msg.dest)+" ("+msg.branch+")", false)
 	m.indexWorktree(msg.dest)
+	if m.trees.open {
+		m.trees.keep, m.trees.cur = msg.dest, -1
+		return tea.Batch(end, m.loadTrees())
+	}
 	viewID := m.activeView.ID
 	if m.mode == modeList {
 		viewID = ""
@@ -662,11 +668,7 @@ func (m *model) removeWorktreePicker(repo string) tea.Cmd {
 			name: fmt.Sprintf("%s  (%s)  %s", filepath.Base(wt.Path), br, tildify(wt.Path)),
 			warn: true,
 			run: func(m *model) (tea.Model, tea.Cmd) {
-				m.confirm(fmt.Sprintf("Remove worktree %s (%s)?", filepath.Base(wt.Path), br), func(m *model) (tea.Model, tea.Cmd) {
-					return m, m.op(repo, "removed worktree "+filepath.Base(wt.Path), func(ctx context.Context) error {
-						return git.WorktreeRemove(ctx, repo, wt.Path)
-					})
-				})
+				m.confirmRemoveTree(repo, wt)
 				return m, nil
 			},
 		})

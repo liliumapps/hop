@@ -26,6 +26,10 @@ func init() {
 
 func worktreeActions() []action {
 	return []action{
+		{cat: "Worktree", key: "W", on: onRepo, when: hasRepo, name: named("Show this repo's worktrees"),
+			run: func(c *actx) tea.Cmd { return c.m.openTrees(c.repo) }},
+		{cat: "Worktree", key: "^t", on: onList, name: named("Show all worktrees"),
+			run: func(c *actx) tea.Cmd { return c.m.openTrees("") }},
 		{cat: "Worktree", on: onAny, when: hasRepo,
 			name: named("Switch worktree…"),
 			run:  func(c *actx) tea.Cmd { return c.m.worktreePicker(c.repo) }},
@@ -43,7 +47,7 @@ func commitActions() []action {
 		return c.st != nil && (c.st.Ahead > 0 || c.st.Upstream == "")
 	}
 	return []action{
-		{cat: "Commit", on: onChanges, suggest: func(*actx) bool { return true },
+		{cat: "Commit", key: "c", on: onChanges, suggest: func(*actx) bool { return true },
 			when: func(c *actx) bool { return len(c.m.stagedRepos()) > 1 },
 			name: func(c *actx) string { return fmt.Sprintf("Commit staged files in %d repos…", len(c.m.stagedRepos())) },
 			run: func(c *actx) tea.Cmd {
@@ -60,7 +64,7 @@ func commitActions() []action {
 				})
 				return nil
 			}},
-		{cat: "Commit", on: onRepo,
+		{cat: "Commit", key: "c", on: onRepo,
 			suggest: func(c *actx) bool { return c.screen == onChanges },
 			when:    func(c *actx) bool { s, _, _, _, _ := c.counts(); return hasRepo(c) && s > 0 },
 			name: func(c *actx) string {
@@ -68,8 +72,9 @@ func commitActions() []action {
 				return fmt.Sprintf("Commit %d staged file%s…", s, plural(s))
 			},
 			run: func(c *actx) tea.Cmd { return call(c.m, c.m.commitPrompt(c.repo, false)) }},
-		{cat: "Commit", on: onRepo, when: hasRepo, name: named("Commit all changes…"),
-			run: func(c *actx) tea.Cmd { return call(c.m, c.m.commitAllPrompt(c.repo)) }},
+		{cat: "Commit", key: "c", on: onRepo, name: named("Commit all changes…"),
+			when: func(c *actx) bool { return hasRepo(c) && c.st != nil && c.st.Dirty() },
+			run:  func(c *actx) tea.Cmd { return call(c.m, c.m.commitAllPrompt(c.repo)) }},
 		{cat: "Commit", on: onRepo, when: func(c *actx) bool { return hasRepo(c) && unpushedOrLocal(c) }, name: named("Amend last commit…"),
 			run: func(c *actx) tea.Cmd { return call(c.m, c.m.commitPrompt(c.repo, true)) }},
 		{cat: "Commit", on: onRepo, when: func(c *actx) bool { return hasRepo(c) && unpushedOrLocal(c) }, name: named("Undo last commit (keep its changes)"),
@@ -270,26 +275,33 @@ func stageActions() []action {
 			name: named("Unstage file"), run: func(c *actx) tea.Cmd { return c.m.toggleStage(false) }},
 		{cat: "Stage", key: "s", on: onChanges,
 			when: func(c *actx) bool { return unstagedFile(c) && hunkable(c) },
-			name: named("Stage hunk under cursor"), run: hunkAction("staged hunk", true, false)},
+			name: func(c *actx) string { return "Stage " + c.m.partName() }, run: hunkAction("staged", true, false)},
 		{cat: "Stage", key: "u", on: onChanges,
 			when: func(c *actx) bool { return c.file() && c.row.sec == secStaged && hunkable(c) },
-			name: named("Unstage hunk under cursor"), run: hunkAction("unstaged hunk", true, true)},
-		{cat: "Stage", on: onChanges,
-			when:    func(c *actx) bool { return unstagedFile(c) && !c.row.file.Untrack && c.m.dd != nil },
-			name:    named("Discard hunk under cursor…"),
-			confirm: func(c *actx) string { return "Discard this hunk of " + fileName(c) + "? It cannot be undone." },
-			run:     hunkAction("discarded hunk", false, true)},
-		{cat: "Stage", on: onChanges, when: unstagedFile, name: named("Discard changes in file…"),
+			name: func(c *actx) string { return "Unstage " + c.m.partName() }, run: hunkAction("unstaged", true, true)},
+		{cat: "Stage", key: "D", on: onChanges,
+			when:    func(c *actx) bool { return unstagedFile(c) && hunkable(c) },
+			name:    func(c *actx) string { return "Discard " + c.m.partName() + "…" },
+			confirm: func(c *actx) string { return "Discard the " + c.m.partName() + " in " + fileName(c) + "? z undoes it." },
+			run:     hunkAction("discarded", false, true)},
+		{cat: "Stage", key: "D", on: onChanges, when: unstagedFile, name: named("Discard changes in file…"),
 			confirm: func(c *actx) string {
 				if c.row.file.Untrack {
-					return "Delete untracked " + fileName(c) + "? It cannot be undone."
+					return "Delete untracked " + fileName(c) + "? z undoes it."
 				}
-				return "Discard changes in " + fileName(c) + "? It cannot be undone."
+				return "Discard changes in " + fileName(c) + "? z undoes it."
 			},
 			run: func(c *actx) tea.Cmd {
-				f := c.row.file
-				return gitOp("discarded "+fileName(c), func(ctx context.Context, r string) error { return git.Discard(ctx, r, f) })(c)
+				repo, f := c.repo, c.row.file
+				return c.m.discardOp(repo, "discarded "+fileName(c), func(ctx context.Context) error { return git.Discard(ctx, repo, f) })
 			}},
+		{cat: "Stage", key: "z", on: onChanges | onFiles,
+			when: func(c *actx) bool { _, ok := c.m.rev.LastUndo(c.repo); return hasRepo(c) && ok },
+			name: func(c *actx) string {
+				u, _ := c.m.rev.LastUndo(c.repo)
+				return "Undo: " + u.What
+			},
+			run: func(c *actx) tea.Cmd { return c.m.undoDiscard(c.repo) }},
 		{cat: "Stage", on: onFiles,
 			when: func(c *actx) bool {
 				if !hasRepo(c) {
@@ -327,33 +339,34 @@ func stageActions() []action {
 			confirm: func(c *actx) string {
 				f, _, _ := c.m.selectedGitFile()
 				if f.Untrack {
-					return "Delete untracked " + filepath.Base(f.Path) + "? It cannot be undone."
+					return "Delete untracked " + filepath.Base(f.Path) + "? z undoes it."
 				}
-				return "Discard changes in " + filepath.Base(f.Path) + "? It cannot be undone."
+				return "Discard changes in " + filepath.Base(f.Path) + "? z undoes it."
 			},
 			run: func(c *actx) tea.Cmd {
 				f, _, ok := c.m.selectedGitFile()
 				if !ok {
 					return nil
 				}
-				return gitOp("discarded "+filepath.Base(f.Path), func(ctx context.Context, r string) error { return git.Discard(ctx, r, f) })(c)
+				repo := c.repo
+				return c.m.discardOp(repo, "discarded "+filepath.Base(f.Path), func(ctx context.Context) error { return git.Discard(ctx, repo, f) })
 			}},
 		{cat: "Stage", on: onRepo, when: hasRepo, name: named("Stage all changes"), run: gitOp("staged all", git.StageAll)},
 		{cat: "Stage", on: onRepo, when: hasRepo, name: named("Unstage all"), run: gitOp("unstaged all", git.UnstageAll)},
 		{cat: "Stage", when: func(c *actx) bool { return c.st != nil && modified(c) > 0 },
 			name: named("Discard all unstaged changes…"),
 			confirm: func(c *actx) string {
-				return fmt.Sprintf("Discard unstaged changes in %d file%s of %s? Staged changes and untracked files stay. This cannot be undone.",
+				return fmt.Sprintf("Discard unstaged changes in %d file%s of %s? Staged changes and untracked files stay. z undoes it.",
 					modified(c), plural(modified(c)), filepath.Base(c.repo))
 			},
-			run: gitOp("discarded unstaged changes", func(ctx context.Context, r string) error { return git.DiscardUnstaged(ctx, r, false) })},
+			run: discardAll("discarded unstaged changes", false)},
 		{cat: "Stage", when: func(c *actx) bool { return c.st != nil && untracked(c) > 0 },
 			name: named("Discard all unstaged changes and untracked files…"),
 			confirm: func(c *actx) string {
-				return fmt.Sprintf("Discard unstaged changes in %d file%s and delete %d untracked file%s in %s? Staged changes stay. This cannot be undone.",
+				return fmt.Sprintf("Discard unstaged changes in %d file%s and delete %d untracked file%s in %s? Staged changes stay. z undoes it.",
 					modified(c), plural(modified(c)), untracked(c), plural(untracked(c)), filepath.Base(c.repo))
 			},
-			run: gitOp("discarded unstaged changes and untracked files", func(ctx context.Context, r string) error { return git.DiscardUnstaged(ctx, r, true) })},
+			run: discardAll("discarded unstaged changes and untracked files", true)},
 	}
 }
 
@@ -362,20 +375,35 @@ func hunkable(c *actx) bool {
 	return !c.m.changesPreview && c.m.focusDiff && c.file() && !c.row.file.Untrack && c.m.dd != nil && c.m.dv != nil
 }
 
-// hunkAction stages, unstages, or discards the hunk under the diff cursor.
-func hunkAction(done string, cached, reverse bool) func(*actx) tea.Cmd {
+func discardAll(done string, untracked bool) func(*actx) tea.Cmd {
+	return func(c *actx) tea.Cmd {
+		repo := c.repo
+		return c.m.discardOp(repo, done, func(ctx context.Context) error { return git.DiscardUnstaged(ctx, repo, untracked) })
+	}
+}
+
+// hunkAction stages, unstages, or discards the selected lines or the hunk
+// under the diff cursor. The patch is what is on screen, so nothing unseen
+// is ever staged.
+func hunkAction(verb string, cached, reverse bool) func(*actx) tea.Cmd {
 	return func(c *actx) tea.Cmd {
 		m := c.m
-		if m.dv == nil || m.dd == nil {
-			m.flash = "select a file's hunk first"
+		if m.dv == nil || m.dd == nil || (c.hasRow && m.shownRow != rowKey(c.row)) {
+			m.flash = "the diff is still loading"
 			return nil
 		}
-		patch, err := git.HunkPatch(m.raw, m.dv.HunkAt(m.dcur))
+		patch, err := m.partPatch(reverse)
 		if err != nil {
 			m.flash = err.Error()
 			return nil
 		}
-		return gitOp(done, func(ctx context.Context, r string) error { return git.ApplyHunk(ctx, r, patch, cached, reverse) })(c)
+		repo, done := c.repo, verb+" "+m.partName()
+		m.dsel = -1
+		apply := func(ctx context.Context) error { return git.ApplyHunk(ctx, repo, patch, cached, reverse) }
+		if !cached {
+			return m.discardOp(repo, done+" in "+filepath.Base(c.row.file.Path), apply)
+		}
+		return m.op(repo, done, apply)
 	}
 }
 

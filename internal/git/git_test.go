@@ -10,6 +10,7 @@ import (
 )
 
 func TestParseStatus(t *testing.T) {
+	t.Parallel()
 	raw := strings.Join([]string{
 		"# branch.oid 0123456789abcdef",
 		"# branch.head main",
@@ -43,6 +44,7 @@ func TestParseStatus(t *testing.T) {
 }
 
 func TestParseDetached(t *testing.T) {
+	t.Parallel()
 	st := ParseStatus([]byte("# branch.oid 0123456789abcdef\x00# branch.head (detached)\x00"))
 	if !st.Detached || st.Branch != "0123456" {
 		t.Errorf("detached = %+v", st)
@@ -50,6 +52,7 @@ func TestParseDetached(t *testing.T) {
 }
 
 func TestFirstChange(t *testing.T) {
+	t.Parallel()
 	raw := "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -10,6 +12,7 @@ func\n ctx\n ctx\n-old\n+new\n"
 	if got := firstChange([]byte(raw)); got != 14 {
 		t.Errorf("first change = %d, want 14", got)
@@ -60,6 +63,7 @@ func TestFirstChange(t *testing.T) {
 }
 
 func TestRealRepo(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -119,6 +123,7 @@ func TestRealRepo(t *testing.T) {
 }
 
 func TestPullRebase(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -182,6 +187,7 @@ func TestPullRebase(t *testing.T) {
 }
 
 func TestRepoName(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"git@github.com:liliumapps/hop.git":  "hop",
 		"https://github.com/liliumapps/hop":  "hop",
@@ -197,6 +203,7 @@ func TestRepoName(t *testing.T) {
 }
 
 func TestDiscardUnstaged(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -256,6 +263,7 @@ func TestDiscardUnstaged(t *testing.T) {
 }
 
 func TestGrepBackendsGlobAndCase(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -336,6 +344,7 @@ func TestGrepBackendsGlobAndCase(t *testing.T) {
 }
 
 func TestAllBranchesAndRemoteCheckout(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}

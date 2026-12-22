@@ -18,6 +18,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/liliumapps/hop/internal/theme"
 )
 
 // MaxTextBytes caps how much of a text file is read into the previewer.
@@ -154,7 +156,7 @@ func Render(ctx context.Context, absPath, relPath string, opts Options) (*Docume
 			AbsPath: absPath,
 			Kind:    "Empty",
 			Meta:    "0 bytes",
-			Lines:   []Line{{Rendered: "\x1b[38;5;244m(empty file)\x1b[0m", Plain: "(empty file)"}},
+			Lines:   []Line{{Rendered: theme.Fg(theme.P().Dim) + "(empty file)\x1b[0m", Plain: "(empty file)"}},
 			ModTime: fi.ModTime(),
 			Size:    fi.Size(),
 		}, nil
@@ -465,6 +467,7 @@ func (d *Document) RenderRow(i, width, xoff int, st RenderState) string {
 		inSel = i >= lo && i <= hi
 	}
 
+	p := theme.P()
 	var b strings.Builder
 	var contentW int
 
@@ -476,24 +479,24 @@ func (d *Document) RenderRow(i, width, xoff int, st RenderState) string {
 		}
 		switch {
 		case isCursor:
-			b.WriteString("\x1b[48;2;67;33;168m\x1b[38;2;245;240;255m" + numStr + " \x1b[0m ")
+			b.WriteString(theme.Bg(p.SelBg) + theme.Fg(p.SelFg) + numStr + " \x1b[0m ")
 		case inSel:
-			b.WriteString("\x1b[48;2;52;36;110m\x1b[38;2;210;195;255m" + numStr + " \x1b[0m ")
+			b.WriteString(theme.Bg(p.RangeGutterBg) + theme.Fg(p.RangeGutter) + numStr + " \x1b[0m ")
 		case st.SearchHit:
-			b.WriteString("\x1b[48;2;90;70;20m\x1b[38;2;255;225;120m" + numStr + " \x1b[0m ")
+			b.WriteString(theme.Bg(p.HitGutterBg) + theme.Fg(p.HitGutterFg) + numStr + " \x1b[0m ")
 		default:
-			b.WriteString("\x1b[38;2;98;90;120m" + numStr + " \x1b[0m ")
+			b.WriteString(theme.Fg(p.Gutter) + numStr + " \x1b[0m ")
 		}
 		contentW = max(1, width-gw)
 	} else {
 		// Rendered documents (Markdown, CSV, Images) use a subtle 2-col left bar.
 		switch {
 		case isCursor:
-			b.WriteString("\x1b[38;2;195;155;255m▌ \x1b[0m")
+			b.WriteString(theme.Fg(theme.P().Accent) + "▌ \x1b[0m")
 		case inSel:
-			b.WriteString("\x1b[38;2;124;77;255m▎ \x1b[0m")
+			b.WriteString(theme.Fg(p.AccentDeep) + "▎ \x1b[0m")
 		case st.SearchHit:
-			b.WriteString("\x1b[38;5;221m● \x1b[0m")
+			b.WriteString(theme.Fg(theme.P().Yellow) + "● \x1b[0m")
 		default:
 			b.WriteString("  ")
 		}
@@ -511,9 +514,9 @@ func (d *Document) RenderRow(i, width, xoff int, st RenderState) string {
 	switch {
 	case isCursor:
 		// Give cursor lines a clean subtle tinted background in both code and rendered docs.
-		b.WriteString("\x1b[48;2;44;38;62m" + replaceReset(cut, "\x1b[0m\x1b[48;2;44;38;62m") + strings.Repeat(" ", pad) + "\x1b[0m")
+		b.WriteString(theme.Bg(p.CursorLine) + replaceReset(cut, theme.Reset+theme.Bg(p.CursorLine)) + strings.Repeat(" ", pad) + "\x1b[0m")
 	case inSel:
-		b.WriteString("\x1b[48;2;42;32;74m" + replaceReset(cut, "\x1b[0m\x1b[48;2;42;32;74m") + strings.Repeat(" ", pad) + "\x1b[0m")
+		b.WriteString(theme.Bg(p.RangeLine) + replaceReset(cut, theme.Reset+theme.Bg(p.RangeLine)) + strings.Repeat(" ", pad) + "\x1b[0m")
 	default:
 		b.WriteString(cut + "\x1b[0m" + strings.Repeat(" ", pad))
 	}
@@ -548,7 +551,7 @@ func highlightMatch(plain, query string) string {
 		if end > len(plain) {
 			end = len(plain)
 		}
-		b.WriteString("\x1b[48;2;140;105;20m\x1b[38;2;255;250;220m\x1b[1m")
+		b.WriteString(theme.Bg(theme.P().HitBg) + theme.Fg(theme.P().HitFg) + "\x1b[1m")
 		b.WriteString(plain[i+idx : end])
 		b.WriteString("\x1b[0m")
 		i = end

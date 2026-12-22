@@ -89,7 +89,24 @@ func init() {
 		action{cat: "Review", key: "v", on: onDiff, when: inDiff, hidden: true, name: named("Next layout"), run: func(c *actx) tea.Cmd { c.m.cycleLayout(); return nil }},
 		setLayout(layoutAuto), setLayout(layoutInline), setLayout(layoutSplit),
 		action{cat: "Review", on: onDiff, name: named("Go to line…"), run: goToLine},
-		action{cat: "Review", key: "c", on: onDiff, when: inDiff,
+		action{cat: "Review", key: "x", on: onChanges, when: func(c *actx) bool { return c.file() },
+			suggest: func(c *actx) bool { return c.file() },
+			name: func(c *actx) string {
+				if c.m.fileReviewed(c.repo, c.row.file.Path) {
+					return "Mark as not reviewed"
+				}
+				if c.m.focusDiff && !c.m.changesPreview {
+					return "Mark hunk reviewed"
+				}
+				return "Mark file reviewed"
+			},
+			run: func(c *actx) tea.Cmd { return c.m.toggleReviewed() }},
+		action{cat: "Review", key: "L", on: onChanges, name: named("Show changes since your last look"),
+			run: func(c *actx) tea.Cmd { return c.m.jumpSince() }},
+		action{cat: "Review", key: "M", on: onChanges, name: named("Mark everything as seen"),
+			when: func(c *actx) bool { return len(c.m.repos) == 1 && c.m.env.SnapDir != "" },
+			run:  func(c *actx) tea.Cmd { return c.m.markAllSeen(c.repo) }},
+		action{cat: "Review", key: "w", on: onDiff, when: inDiff,
 			name: func(c *actx) string {
 				if c.m.fullCtx {
 					return "Show changes only"

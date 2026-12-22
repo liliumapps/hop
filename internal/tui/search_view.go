@@ -28,6 +28,7 @@ type searchRow struct {
 // searchState powers the persistent split-pane Search view (built-in "search"
 // and custom kind="grep" views like TODOs).
 type searchState struct {
+	recent     int // selected recent search, -1 for none
 	root       string
 	isGit      bool
 	viewID     string
@@ -67,8 +68,8 @@ func newSearchState() searchState {
 	ti := textinput.New()
 	ti.Prompt = "› "
 	ti.PromptStyle = sAccent
-	ti.Placeholder = "query  (-- *.go)"
-	return searchState{input: ti}
+	ti.Placeholder = "text, or text -- *.go"
+	return searchState{input: ti, recent: -1}
 }
 
 // parseSearchInput splits optional inline path globs after " -- " (e.g. "Update -- *.go,*.md").
@@ -92,7 +93,8 @@ func (m *model) setSearchEditing(on bool) {
 	if on {
 		m.sr.focusRight = false
 		m.sr.input.PromptStyle = sAccent
-		m.sr.input.Placeholder = "query  (-- *.go)"
+		m.sr.recent = -1
+		m.sr.input.Placeholder = "text, or text -- *.go"
 		m.sr.input.Focus()
 	} else {
 		m.sr.input.PromptStyle = sDim
@@ -101,6 +103,8 @@ func (m *model) setSearchEditing(on bool) {
 	}
 }
 
+// openSearchView shows search. The box has the focus until there is something
+// to look through.
 func (m *model) openSearchView(root string, isGit bool, v views.View, focusInput bool) tea.Cmd {
 	if root == "" {
 		return nil
@@ -146,7 +150,8 @@ func (m *model) openSearchView(root string, isGit bool, v views.View, focusInput
 		}
 	}
 
-	if focusInput {
+	q, _ := parseSearchInput(m.sr.input.Value())
+	if focusInput && q == "" {
 		m.setSearchEditing(true)
 	} else {
 		m.setSearchEditing(false)
@@ -344,8 +349,45 @@ func (m *model) previewSearchMatch() tea.Cmd {
 	return m.requestPreview(abs, hit.Path, false)
 }
 
+// recentSearches are the project's latest queries, newest first.
+func (m *model) recentSearches() []string {
+	if p := m.st.Project(m.sr.root); p != nil {
+		return p.Searches
+	}
+	return nil
+}
+
+func (m *model) keepSearch() {
+	if q := strings.TrimSpace(m.sr.input.Value()); q != "" && m.sr.root != "" {
+		m.st.EnsureProject(m.sr.root).TouchSearch(q)
+	}
+}
+
 func (m *model) updateSearch(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := k.String()
+	if q, _ := parseSearchInput(m.sr.input.Value()); m.sr.editing && q == "" {
+		rs := m.recentSearches()
+		switch key {
+		case "down", "ctrl+n", "ctrl+j":
+			m.sr.recent = min(len(rs)-1, m.sr.recent+1)
+			return m, nil
+		case "up":
+			m.sr.recent = max(-1, m.sr.recent-1)
+			return m, nil
+		case "enter":
+			if m.sr.recent < 0 || m.sr.recent >= len(rs) {
+				return m, nil
+			}
+			m.sr.input.SetValue(rs[m.sr.recent])
+			m.sr.input.CursorEnd()
+			m.keepSearch()
+			m.setSearchEditing(false)
+			return m, m.runSearchNow()
+		case "esc":
+			m.setSearchEditing(false)
+			return m.leaveRepoView()
+		}
+	}
 	if m.sr.editing {
 		switch key {
 		case "esc", "tab":
@@ -363,6 +405,7 @@ func (m *model) updateSearch(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setSearchEditing(false)
 			return m, m.openQuickOpen()
 		case "enter":
+			m.keepSearch()
 			m.setSearchEditing(false)
 			if m.sr.loading || len(m.sr.matches) == 0 {
 				return m, m.runSearchNow()
@@ -370,6 +413,7 @@ func (m *model) updateSearch(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.previewSearchMatch()
 		case "down", "ctrl+n", "ctrl+j":
 			if len(m.sr.matches) > 0 {
+				m.keepSearch()
 				m.setSearchEditing(false)
 				m.sr.cur = max(0, min(len(m.sr.matches)-1, m.sr.cur))
 				m.keepSearchInView()
@@ -649,10 +693,19 @@ func (m *model) searchSidebar(w, h int) []string {
 		return append(out, fit("  "+sErr.Render(m.sr.err.Error()), w))
 	}
 	if q, _ := parseSearchInput(m.sr.input.Value()); q == "" {
-		if m.sr.editing {
-			return append(out, fit("  "+sDim.Render("type to grep · -- *.go"), w))
+		rs := m.recentSearches()
+		if len(rs) == 0 {
+			return append(out, fit("  "+sDim.Render("Searches every file git tracks or"), w), fit("  "+sDim.Render("would add."), w))
 		}
-		return append(out, fit("  "+sDim.Render("press / or ^f to grep"), w))
+		out = append(out, fit("  "+sSection.Render("RECENT"), w))
+		for i, q := range rs {
+			if len(out) >= h {
+				break
+			}
+			sel := i == m.sr.recent && m.sr.editing
+			out = append(out, line(w, sel, rowCursor(sel, true), seg{q, plain}))
+		}
+		return out
 	}
 	if len(m.sr.matches) == 0 && !m.sr.loading {
 		if len(m.sr.repoErrs) > 0 {

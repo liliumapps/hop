@@ -53,6 +53,13 @@ type Config struct {
 	// Empty: never.
 	AutoFetch string `toml:"auto_fetch"`
 
+	// Theme is "auto" (default, asks the terminal), "dark", or "light".
+	Theme string `toml:"theme"`
+
+	// Agent takes review feedback: "claude", "codex", "gemini", or a command
+	// with {prompt}. Empty: every installed one is offered.
+	Agent string `toml:"agent"`
+
 	// Node is the node binary for JavaScript commands (default: node on PATH).
 	Node string `toml:"node"`
 
@@ -227,6 +234,9 @@ func Load() (Config, error) {
 	}
 	for _, k := range md.Undecoded() {
 		c.Unknown = append(c.Unknown, k.String())
+	}
+	if t := c.Theme; t != "" && t != "auto" && t != "dark" && t != "light" {
+		c.Unknown = append(c.Unknown, fmt.Sprintf("theme = %q (use auto, dark, or light)", t))
 	}
 	if c.LearnLevels <= 0 {
 		c.LearnLevels = DefaultLearnLevels
@@ -553,6 +563,13 @@ const Template = `# hop settings. Everything is optional; the values shown are t
 
 # Parallel git processes. Default: the number of CPUs.
 # workers = 8
+
+# Colours: auto asks the terminal for its background; or dark, light.
+# theme = "auto"
+
+# Coding agent that gets your review feedback (a): claude, codex, gemini, or a
+# command with {prompt}. Unset: hop offers the ones installed.
+# agent = "claude"
 
 # JavaScript commands: .mjs/.js files in ~/.config/hop/commands, run with your
 # Node ("hop init js" writes types and an example). Default: node on PATH.

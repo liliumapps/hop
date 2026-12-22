@@ -231,7 +231,7 @@ func (m *model) branchPopupInfoRows(repo string) [][2]string {
 			rows = append(rows, [2]string{"Status", strings.Join(parts, sDimmer.Render(" · "))})
 		}
 		if st.Stashes > 0 {
-			rows = append(rows, [2]string{"Stashes", sAccent.Render(fmt.Sprintf("≡%d stashed", st.Stashes))})
+			rows = append(rows, [2]string{"Stashes", sDim.Render(fmt.Sprintf("≡%d stashed", st.Stashes))})
 		}
 	} else {
 		rows = append(rows, [2]string{"Status", sDim.Render("loading…")})
@@ -301,7 +301,7 @@ func (m *model) branchPopupLines() []string {
 	boxW, _, _, _, _ := m.branchPopupLayout()
 	iw := boxW - 2
 
-	border := lipgloss.NewStyle().Foreground(cAccent2)
+	border := sBox
 	side := border.Render("│")
 	titleText := " Branch · " + filepath.Base(repo) + " "
 	top := border.Render("╭─" + titleText + strings.Repeat("─", max(0, iw-1-lipgloss.Width(titleText))) + "╮")

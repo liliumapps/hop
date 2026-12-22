@@ -230,7 +230,7 @@ func (m *model) withFinder(frame string) string {
 }
 
 func (m *model) finderBox(w, maxH int) []string {
-	border := lipgloss.NewStyle().Foreground(cAccent2)
+	border := sBox
 	inner := w - 2
 	side := border.Render("│")
 	sepLine := border.Render("├") + sDivider.Render(strings.Repeat("─", inner)) + border.Render("┤")

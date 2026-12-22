@@ -614,11 +614,11 @@ func DiscardUnstaged(ctx context.Context, dir string, untracked bool) error {
 	_, cleanErr := runIn(ctx, dir, "", "clean", "-fdq", "--", ":/")
 	switch {
 	case restoreErr != nil && cleanErr != nil:
-		return fmt.Errorf("restore: %v; clean: %v", restoreErr, cleanErr)
+		return fmt.Errorf("restore: %w; clean: %w", restoreErr, cleanErr)
 	case restoreErr != nil:
-		return fmt.Errorf("deleted untracked files, but restore failed: %v", restoreErr)
+		return fmt.Errorf("deleted untracked files, but restore failed: %w", restoreErr)
 	case cleanErr != nil:
-		return fmt.Errorf("restored tracked files, but clean failed: %v", cleanErr)
+		return fmt.Errorf("restored tracked files, but clean failed: %w", cleanErr)
 	default:
 		return nil
 	}
@@ -705,4 +705,32 @@ func WorktreeRemove(ctx context.Context, dir, dest string) error {
 	defer cancel()
 	_, err := runIn(ctx, dir, "", "worktree", "remove", dest)
 	return err
+}
+
+// HasWorktrees reports whether dir's repository has linked worktrees, or dir
+// is one, without starting git.
+func HasWorktrees(dir string) bool {
+	p := filepath.Join(dir, ".git")
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return false
+	}
+	if !fi.IsDir() {
+		b, _ := os.ReadFile(p)
+		return strings.Contains(filepath.ToSlash(string(b)), "/worktrees/")
+	}
+	es, _ := os.ReadDir(filepath.Join(p, "worktrees"))
+	return len(es) > 0
+}
+
+// Beyond counts the commits of dir's HEAD that ref does not have.
+func Beyond(ctx context.Context, dir, ref string) int {
+	ctx, cancel := quick(ctx)
+	defer cancel()
+	out, err := runIn(ctx, dir, "", "rev-list", "--count", ref+"..HEAD")
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(strings.TrimSpace(out))
+	return n
 }

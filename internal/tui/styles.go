@@ -1,52 +1,60 @@
 package tui
 
-import "github.com/charmbracelet/lipgloss"
+import (
+	"github.com/charmbracelet/lipgloss"
 
-// Harmonized Lilium violet truecolor palette (matching diffview & preview).
-var (
-	cAccent      = lipgloss.Color("#C39BFF") // primary violet accent
-	cAccent2     = lipgloss.Color("#7C4DFF") // deeper violet (modal borders)
-	cSelBg       = lipgloss.Color("#4321A8") // active focused selection highlight
-	cSelFg       = lipgloss.Color("#F5F0FF") // primary text on active selection
-	cSelSubFg    = lipgloss.Color("#D4C9F2") // secondary text on active selection
-	cSelMutedFg  = lipgloss.Color("#B4A6DE") // muted text on active selection
-	cUnfocusedBg = lipgloss.Color("#251F38") // quiet tint for unfocused pane selection
-	cTabActiveBg = lipgloss.Color("#2E2252") // active top-bar tab pill
-
-	cDim    = lipgloss.Color("#9A92B0") // secondary labels, paths, metadata
-	cDimmer = lipgloss.Color("#6B6482") // quiet hints, muted paths
-	cBorder = lipgloss.Color("#3D3652") // hairline rules & vertical pane divider
-
-	cGreen  = lipgloss.Color("#7CD992")
-	cYellow = lipgloss.Color("#F2C97D")
-	cRed    = lipgloss.Color("#F07685")
-	cCyan   = lipgloss.Color("#7CE0F3")
-	cOrange = lipgloss.Color("#F0A66E")
-
-	sTitle        = lipgloss.NewStyle().Foreground(cAccent).Bold(true)
-	sTitleDim     = lipgloss.NewStyle().Foreground(cDim).Bold(true)
-	sDim          = lipgloss.NewStyle().Foreground(cDim)
-	sDimmer       = lipgloss.NewStyle().Foreground(cDimmer)
-	sSel          = lipgloss.NewStyle().Foreground(cSelFg).Background(cSelBg)
-	sSelMuted     = lipgloss.NewStyle().Foreground(cSelMutedFg).Background(cSelBg)
-	sUnfocusedSel = lipgloss.NewStyle().Background(cUnfocusedBg)
-	sTabActive    = lipgloss.NewStyle().Foreground(cSelFg).Background(cTabActiveBg).Bold(true)
-	sGreen        = lipgloss.NewStyle().Foreground(cGreen)
-	sYellow       = lipgloss.NewStyle().Foreground(cYellow)
-	sRed          = lipgloss.NewStyle().Foreground(cRed)
-	sNew          = lipgloss.NewStyle().Foreground(cRed).Bold(true) // upstream commits fetched since the repo was opened
-	sCyan         = lipgloss.NewStyle().Foreground(cCyan)
-	sOrange       = lipgloss.NewStyle().Foreground(cOrange)
-	sAccent       = lipgloss.NewStyle().Foreground(cAccent)
-	sSection      = lipgloss.NewStyle().Foreground(cAccent).Bold(true)
-	sSectionDim   = lipgloss.NewStyle().Foreground(cDim).Bold(true)
-	sKey          = lipgloss.NewStyle().Foreground(cAccent).Bold(true)
-	sErr          = lipgloss.NewStyle().Foreground(cRed)
-	sDivider      = lipgloss.NewStyle().Foreground(cBorder)
-	sKindRepo     = lipgloss.NewStyle().Foreground(cGreen)
-	sKindUnit     = lipgloss.NewStyle().Foreground(cCyan)
-	sKindGrp      = lipgloss.NewStyle().Foreground(cOrange)
+	"github.com/liliumapps/hop/internal/diffview"
+	"github.com/liliumapps/hop/internal/theme"
 )
+
+// Colours and styles, set from the active theme. Violet marks only what has
+// the focus or is selected; everything else is neutral or a state colour.
+var (
+	cSelBg, cSelFg, cSelSubFg, cSelMutedFg, cUnfocusedBg lipgloss.Color
+	cDim, cDimmer                                        lipgloss.Color
+
+	sTitle, sTitleDim, sDim, sDimmer, sText    lipgloss.Style
+	sSel, sSelMuted, sUnfocusedSel, sTabActive lipgloss.Style
+	sGreen, sYellow, sRed, sCyan, sOrange      lipgloss.Style
+	sNew                                       lipgloss.Style // upstream commits fetched since the repo was opened
+	sAccent, sSection, sKey, sErr              lipgloss.Style
+	sDivider, sBox                             lipgloss.Style
+)
+
+func init() { applyTheme() }
+
+// UseTheme picks the dark or light palette for every part of the interface.
+func UseTheme(dark bool) {
+	theme.Set(dark)
+	diffview.UseTheme()
+	applyTheme()
+}
+
+func applyTheme() {
+	p := theme.P()
+	c := func(hex string) lipgloss.Color { return lipgloss.Color(hex) }
+	fg := func(hex string) lipgloss.Style { return lipgloss.NewStyle().Foreground(c(hex)) }
+
+	cSelBg, cSelFg, cSelSubFg, cSelMutedFg = c(p.SelBg), c(p.SelFg), c(p.SelSub), c(p.SelMuted)
+	cUnfocusedBg, cDim, cDimmer = c(p.QuietBg), c(p.Dim), c(p.Dimmer)
+
+	sTitle = fg(p.Accent).Bold(true)
+	sTitleDim = fg(p.Dim).Bold(true)
+	sText = fg(p.Text)
+	sDim, sDimmer = fg(p.Dim), fg(p.Dimmer)
+	sSel = lipgloss.NewStyle().Foreground(cSelFg).Background(cSelBg)
+	sSelMuted = lipgloss.NewStyle().Foreground(cSelMutedFg).Background(cSelBg)
+	sUnfocusedSel = lipgloss.NewStyle().Background(cUnfocusedBg)
+	sTabActive = fg(p.Text).Background(c(p.TabBg)).Bold(true)
+	sGreen, sYellow, sRed, sCyan, sOrange = fg(p.Green), fg(p.Yellow), fg(p.Red), fg(p.Cyan), fg(p.Orange)
+	sNew = fg(p.Red).Bold(true)
+	sAccent = fg(p.Accent)
+	sSection = fg(p.Dim).Bold(true)
+	sKey = fg(p.Text).Bold(true)
+	sErr = fg(p.Red)
+	sDivider = fg(p.Border)
+	sBox = fg(p.BoxBorder)
+}
 
 func paneTitleStyle(focused bool) lipgloss.Style {
 	if focused {
@@ -57,7 +65,7 @@ func paneTitleStyle(focused bool) lipgloss.Style {
 
 func sideHeaderStyle(focused bool) lipgloss.Style {
 	if focused {
-		return sSection
+		return sText.Bold(true)
 	}
-	return sSectionDim
+	return sTitleDim
 }

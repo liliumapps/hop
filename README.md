@@ -2,7 +2,9 @@
 
 Jump between git repos and workspace folders, browse files with rich terminal
 previews, and review, stage, and commit git changes — from one full-screen TUI
-built for terminal-first, agentic workflows.
+built for terminal-first, agentic workflows. Runs on macOS and Linux.
+
+![Reviewing changes in hop](docs/screenshots/changes.png)
 
 ```sh
 make install                                  # builds hop into ~/.local/bin
@@ -26,20 +28,30 @@ hop -  /  hop +  back / forward in this shell
 
 ## Places & workspaces
 
-Places are ordered by folder distance from where you are (siblings, parent,
-the folders a few levels up), then by history, then everything else. Each repo
-shows its branch, changes, ahead/behind, and stashes; the preview shows recent
-commits and a Glamour-rendered README excerpt.
+![The places list](docs/screenshots/places.png)
 
-- `→` on a folder opens it as a workspace dashboard with repo, branch, and state columns.
+Places are grouped: **Pinned**, then **Needs attention** (repos with changes or
+something to pull or push), then each folder with its repos, nearest first. Type
+to filter; `tab` shows only changed repos. The preview shows changes, recent
+commits, and a README excerpt.
+
+- `→` on a folder opens it as a workspace of its repos.
 - `→` on a repo opens **Changes** when dirty, or **Files** when clean (`1` / `2` switches instantly).
-- `^p` opens **Files** directly for any selected repo or folder; `^f` greps across it. In a
+- `^p` opens **Files** for the selected repo or folder; `^f` searches across it. In a
   folder of repos the search runs repo by repo, each with its own `.gitignore`.
 - `^s` **syncs a folder**: fetches every repo and fast-forwards the clean ones that are only
   behind, then reports what moved and what was left alone (diverged, local changes, no upstream).
 - After any fetch (manual, `auto_fetch`, or sync), repos whose upstream got new commits show
-  **`↓N new`** until you open them, so you see upstream changes without visiting each repo.
-- Pinned places (`^k` → Pin) stay at the top with a ★, and hop reopens where you left off.
+  **`↓N new`** until you open them.
+- `^k` → Pin keeps a place at the top. `^r` scans for new repos.
+
+### Worktrees
+
+![The worktree dashboard](docs/screenshots/worktrees.png)
+
+`^t` in Places shows every repo's worktrees, `W` in a repo shows its own: branch,
+commits ahead, changes, and last activity, so you can see what each agent is
+doing. `enter` reviews one, `g` goes there, `n` makes one, `d` removes one.
 
 ## Files & rich preview (`2`)
 
@@ -66,17 +78,37 @@ Agentic workflow ergonomics:
 - **Sidebar modes** — `/` fuzzy-filters files (showing recent files while empty; `enter` reveals and focuses the file in the tree), `t` cycles **Tree → Recent (MRU + dirty + newest) → Docs**, `d` filters to docs & Markdown only.
 - **Quick Open & Persistent Search** — `^p` shows recent files immediately and fuzzy-opens any file as you type; `^f` (or tab `4 Search`) opens a persistent split-pane ripgrep / `git grep` view with live file preview at the matching line.
 - **Customizable Top Bar & On-Demand Views (`1`–`9`, `^v`, clickable)** — Default bar is `1 Changes`, `2 Files`, `3 Log`, `4 Search` (with `0` / clicking the breadcrumb back to Places). Focused built-in views (`docs`, `recent`, `configs`, `data`, `tests`, `assets`) and custom `[[view]]`s stay on demand (`^v` / `^k`) unless pinned (`bar = true`, `views = [...]`, or live via `^k` → *"Configure top bar views"*). Custom views support project scoping via `repos`, `exclude_repos`, `detect`, or repo-local `.hop.toml`.
-- **Persisted state** — global viewing preferences (diff layout `v`, whole-file context `c`, soft wrap `w`, sidebar toggle `b`, global top bar) and per-project state (active view, project top bar, expanded folders, last file & scroll/raw position, MRU files, `.` ignored toggle, `p` preview toggle) persist across restarts in `~/.local/state/hop/state.json`. Reset anytime via `^k` → "Reset saved view state".
+- **Persisted state** — global viewing preferences (diff layout `v`, whole-file context `w`, soft wrap `w`, sidebar toggle `b`, global top bar) and per-project state (active view, project top bar, expanded folders, last file & scroll/raw position, MRU files, `.` ignored toggle, `p` preview toggle) persist across restarts in `~/.local/state/hop/state.json`. Reset anytime via `^k` → "Reset saved view state".
 
 ## Changes (`1`) & Log (`3`)
 
-**Changes (`1`)** focuses on the working tree (conflicts, unstaged/untracked changes,
-staged files, stashes); **Log (`3`)** holds branch commit history and **"Compare with base"**
-with an `↑N` badge for unpushed commits.
+**Changes (`1`)** holds the working tree (conflicts, changes, staged files, stashes) with
+lines added and removed per file; **Log (`3`)** holds the branch's commits and
+**"Compare with base"**, with an `↑N` badge for unpushed commits. Diffs refresh as files
+change on disk, and hop won't stage a diff that is out of date.
 
-- `p` toggles between **Diff** and **Rendered Preview** right inside Changes (great for reviewing Markdown plans/specs or structured data).
-- `s`/`u` stage or unstage the hunk under the cursor; `space` stages/unstages the whole file.
-- `/` searches inside the diff (`n`/`N` next/prev match or hunk); `V` + `y`/`Y`/`C` copies lines, `path:line` refs, or AI snippets; `e` opens your editor at the line.
+| Key | Does |
+| --- | --- |
+| `space` | stage or unstage the file |
+| `s` / `u` | stage or unstage the hunk, or just the lines selected with `V` |
+| `D`, then `z` | discard the hunk, selected lines, or file, then undo it |
+| `c` | commit what is staged, or everything when nothing is |
+| `x` | mark the file reviewed (✓); the mark clears if the file changes again |
+| `L` | show only what changed since your last look |
+| `M` | mark everything as seen |
+| `w` / `v` | whole file / next layout (inline, side by side) |
+| `n` `N` / `]` `[` | next and previous hunk or match / file |
+| `p` | diff or rendered preview |
+| `/` | search inside the diff |
+| `y` `Y` `C` | copy the lines, `path:line`, or a Markdown snippet |
+| `e` | open your editor at the line |
+
+### Feedback for an agent
+
+Press `A` on a hunk, or on lines selected with `V`, and say what should change. Notes
+are saved until you clear them. `a` starts your coding agent in the repo with all of them
+as its prompt; `^y` copies that prompt instead. Set `agent` to pick one (`claude`, `codex`,
+`gemini`, or your own command); otherwise hop offers those installed.
 
 ## Commands (`:` / `^k`)
 
@@ -88,9 +120,10 @@ Places list). Every action is listed as `Category  Command`, searchable by eithe
 | --- | --- | --- |
 | **Sync** | fetch, pull (fast-forward), pull with rebase, push / push and set upstream, force push with lease (when diverged) | `f` `U` `P` |
 | **Branch** | switch (local and remote branches; remote ones get a tracking branch), previous branch, new, rename, merge into current, rebase onto, delete, clean up merged and gone branches, compare with base, branch & sync details | `B` `-` |
-| **Commit** | commit staged / all (full message via `^e`), amend, undo last commit; in Log: revert a commit, reset the branch to a commit (keeps changes), new branch from a commit | |
+| **Commit** | commit staged / all (full message via `^e`), amend, undo last commit; in Log: revert a commit, reset the branch to a commit (keeps changes), new branch from a commit | `c` |
 | **Resolve** | abort or continue a merge, rebase, cherry-pick, or revert in progress | |
-| **Stage / Stash** | stage or discard files and hunks; stash, stash staged, pop, apply, drop | `space` `s` `u` `S` |
+| **Stage / Stash** | stage or discard files, hunks, and lines; undo a discard; stash, stash staged, pop, apply, drop | `space` `s` `u` `D` `z` `S` |
+| **Worktree** | show, new, remove | `W` |
 | **Workspace** | sync all, fetch all, pull all, switch all to a branch, search across all repos, changes across all repos | `^s` |
 
 Switching branches with local changes in the way offers to carry them over (stash, switch,
@@ -99,8 +132,12 @@ done; a conflicted merge stays for you to resolve, with **Resolve → Abort merg
 
 ## Settings
 
+![hop with the light theme](docs/screenshots/changes-light.png)
+
+hop follows your terminal's background; set `theme` to `dark` or `light` to choose.
+
 All optional, in `~/.config/hop/config.toml`. `^k` → "Edit hop settings" creates a
-documented config covering: extra scan roots, `learn_levels`, `root_markers`,
+documented config covering: `theme`, `agent`, extra scan roots, `learn_levels`, `root_markers`,
 `editor`, `opener`, `handoff`, `wide_at`, external `diff` renderer, `file_ignore`,
 `show_ignored`, `preview_wrap`, custom `[[preview]]` renderers, `auto_fetch` (fetch repos on
 screen, and every repo of an opened folder, in the background every interval; off by default),

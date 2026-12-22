@@ -20,6 +20,8 @@ import (
 	"github.com/liliumapps/hop/internal/plugins"
 )
 
+func init() { flashFor = time.Millisecond }
+
 func gitRepo(t *testing.T) string {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -54,7 +56,7 @@ func drive(m *model, cmd tea.Cmd) {
 			return
 		}
 		switch msg.(type) {
-		case spinTick, resultClear, blameTick, refreshTick:
+		case spinTick, resultClear, blameTick, refreshTick, flashClear:
 			return // timers: not needed to reach the next state
 		}
 		_, cmd = m.Update(msg)
@@ -79,8 +81,8 @@ func TestListAndChanges(t *testing.T) {
 	if !strings.Contains(lines[0], "›") {
 		t.Errorf("input should be the first line:\n%s", view)
 	}
-	// Visited place is the best match, on the first row under the input + top rule.
-	if !strings.Contains(lines[2], "demo") || !strings.Contains(lines[2], "main ●1") {
+	// A repo with changes leads, under its heading.
+	if !strings.Contains(lines[2], "NEEDS ATTENTION") || !strings.Contains(lines[3], "demo") || !strings.Contains(lines[3], "1 changed") {
 		t.Errorf("best match should be on top:\n%s", view)
 	}
 	if p, _ := m.selected(); p.Path != repo {
@@ -132,9 +134,12 @@ func TestCapAndContext(t *testing.T) {
 	for _, p := range m.items[:4] {
 		got = append(got, p.Path)
 	}
-	want := "/near/here /near /near/sib /far/r17"
+	want := "/near /near/here /near/sib /far/r17"
 	if strings.Join(got, " ") != want {
 		t.Errorf("order = %v, want %s", got, want)
+	}
+	if p, _ := m.selected(); p.Path != "/near/here" {
+		t.Errorf("the current place should be selected, got %s", p.Path)
 	}
 }
 
@@ -167,17 +172,17 @@ func TestFullScreenPreview(t *testing.T) {
 	if len(lines) != 30 {
 		t.Errorf("full screen should fill the terminal: %d lines", len(lines))
 	}
-	for _, want := range []string{"demo", "repo", "main", "Changes (2)", "M a.txt", "Recent commits", "init", "README", "A small demo repo"} {
+	for _, want := range []string{"demo", "repo", "main", "CHANGES  2", "M a.txt", "RECENT COMMITS", "init", "README", "A small demo repo"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("preview missing %q:\n%s", want, view)
 		}
 	}
-	// Click the second row (under input + top rule), then double-click it to go.
-	m.Update(tea.MouseMsg{X: 3, Y: 3, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	// Click the second row (under input, top rule, and heading), then double-click it to go.
+	m.Update(tea.MouseMsg{X: 3, Y: 4, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
 	if m.cur != 1 {
 		t.Fatalf("click should select row 2, cur = %d", m.cur)
 	}
-	_, cmd = m.Update(tea.MouseMsg{X: 3, Y: 3, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	_, cmd = m.Update(tea.MouseMsg{X: 3, Y: 4, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
 	if m.result != "/nowhere/other" || cmd == nil {
 		t.Errorf("double-click should choose, got %q", m.result)
 	}
@@ -487,9 +492,14 @@ func TestWorkspaceDashboard(t *testing.T) {
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRight})
 	drive(m, cmd)
 	drive(m, m.badgeCmds())
+	for i, p := range m.items {
+		if p.Name == "src" {
+			m.cur = i
+		}
+	}
 	drive(m, m.previewCmd())
 	view := ansi.Strip(m.View())
-	for _, want := range []string{"REPO", "BRANCH", "STATE", "src/Alpha", "mainline", "✓", "●1", "2 of 3 repos need attention", "NEEDS ATTENTION", "CLEAN", "mainline ×3", "RECENT ACTIVITY", "start Gamma"} {
+	for _, want := range []string{"src/", "Alpha", "mainline", "1 changed", "2 to look at", "2 of 3 repos need attention", "NEEDS ATTENTION", "CLEAN", "mainline ×3", "RECENT ACTIVITY", "start Gamma"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("dashboard missing %q:\n%s", want, view)
 		}
@@ -736,12 +746,12 @@ func TestPinsCloneRestoreHelp(t *testing.T) {
 	sc, _ := ix.Get(ws)
 	_ = sc
 
-	// Pin a far place: it leads the list, with a star.
+	// Pin a far place: it leads the list, with a heading.
 	m := newModel(Env{Index: ix, Usage: place.Usage{}, Cwd: ws, PinsPath: pins})
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 20})
 	away, _ := ix.Get("/far/away")
 	m.togglePin(away)
-	if m.items[0].Path != "/far/away" || !strings.Contains(ansi.Strip(m.View()), "★ away") {
+	if m.items[0].Path != "/far/away" || !strings.Contains(ansi.Strip(m.View()), "PINNED  1") {
 		t.Fatalf("pinned place should lead:\n%s", ansi.Strip(m.View()))
 	}
 	saved, _ := place.LoadPins(pins)
@@ -751,7 +761,7 @@ func TestPinsCloneRestoreHelp(t *testing.T) {
 
 	// ? shows the keys for this screen; any key closes it.
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
-	if v := ansi.Strip(m.View()); !strings.Contains(v, "Keys: list") || !strings.Contains(v, "open folder / repo") {
+	if v := ansi.Strip(m.View()); !strings.Contains(v, "Places") || !strings.Contains(v, "only repos with changes") {
 		t.Errorf("help not shown:\n%s", v)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyDown})
@@ -905,17 +915,17 @@ func TestCustomCommands(t *testing.T) {
 func TestKeysAndPaletteShareOnePipeline(t *testing.T) {
 	repo := gitRepo(t)
 	ix := place.NewIndex([]place.Place{{Path: repo, Name: "demo", Kind: place.Repo}}, 1, nil)
-	cmds := []config.Command{{Name: "Shout", Key: "^t", Run: "echo shouted"}}
+	cmds := []config.Command{{Name: "Shout", Key: "^x", Run: "echo shouted"}}
 	m := newModel(Env{Index: ix, Usage: place.Usage{}, Commands: cmds})
 	_, cmd := m.Update(tea.WindowSizeMsg{Width: 140, Height: 24})
 	drive(m, cmd)
 	drive(m, m.badgeCmds())
 
 	// A custom command's key runs it in the list, like the palette would.
-	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlX})
 	drive(m, cmd)
 	if m.resultText != "shouted" {
-		t.Errorf("^t result = %q", m.resultText)
+		t.Errorf("^x result = %q", m.resultText)
 	}
 	// Letters still type into the filter in the list.
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})

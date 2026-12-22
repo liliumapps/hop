@@ -120,7 +120,7 @@ func (m *model) activateView(root string, isGit bool, v views.View, selectRel st
 	case views.KindLog:
 		return m.openLogWithView(root, v)
 	case views.KindSearch:
-		return m.openSearchView(root, isGit, v, false)
+		return m.openSearchView(root, isGit, v, true)
 	default:
 		return m.openFilesWithView(root, isGit, v, selectRel, line, focusPreview)
 	}
@@ -393,7 +393,7 @@ func (m *model) topBar() string {
 		m.topTabs = append(m.topTabs, tabHit{x0: start, x1: col, id: id})
 	}
 
-	writeHit("__places__", sTitle.Render("  hop")+sDimmer.Render(" › ")+sAccent.Render(name))
+	writeHit("__places__", sDim.Render("  hop")+sDimmer.Render(" › ")+sText.Bold(true).Render(name))
 
 	if len(m.repos) <= 1 && len(m.barViews) > 0 {
 		write("   ")
@@ -418,15 +418,22 @@ func (m *model) topBar() string {
 			writeHit(m.activeView.ID, sTabActive.Render(" "+label+" "))
 		}
 	}
-	if len(m.tray) > 0 {
+	if len(m.rev.Notes()) > 0 {
 		write("  ")
-		writeHit("__tray__", sTabActive.Render(fmt.Sprintf(" ✦ %d ", len(m.tray))))
+		writeHit("__tray__", sOrange.Render(fmt.Sprintf(" ✦ %d ", len(m.rev.Notes()))))
 	}
 
 	left := b.String()
 	right := ""
 	if len(m.repos) > 1 && repo != "" {
-		right = sAccent.Render(filepath.Base(repo))
+		right = sText.Render(filepath.Base(repo))
+	}
+	if done, total := m.reviewProgress(); right == "" && m.mode == modeChanges && total > 0 {
+		st := sDim
+		if done == total {
+			st = sGreen
+		}
+		right = st.Render(fmt.Sprintf("%d/%d reviewed", done, total))
 	}
 	if right == "" {
 		return fit(left, m.width)

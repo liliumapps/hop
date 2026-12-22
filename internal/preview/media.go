@@ -22,6 +22,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/liliumapps/hop/internal/theme"
 )
 
 func isImageExt(ext string) bool {
@@ -80,7 +82,7 @@ func renderImage(absPath, relPath string, fi os.FileInfo, opts Options) (*Docume
 	var lines []Line
 	info := fmt.Sprintf("%s · %d×%d · %s", strings.ToUpper(format), srcW, srcH, FormatSize(fi.Size()))
 	lines = append(lines,
-		Line{Rendered: "\x1b[38;2;195;155;255m\x1b[1m" + info + "\x1b[0m", Plain: info},
+		Line{Rendered: theme.Fg(theme.P().Accent) + "\x1b[1m" + info + "\x1b[0m", Plain: info},
 		Line{},
 	)
 
@@ -109,7 +111,7 @@ func renderImage(absPath, relPath string, fi os.FileInfo, opts Options) (*Docume
 }
 
 // sampleRGB area-averages the source rectangle mapped to pixel (col, row),
-// compositing alpha cleanly over a dark terminal background (#181622).
+// compositing alpha cleanly over the theme's background.
 func sampleRGB(img image.Image, b image.Rectangle, col, row, dstW, dstH int) (red, green, blue uint8) {
 	x0 := b.Min.X + col*b.Dx()/dstW
 	x1 := max(x0+1, b.Min.X+(col+1)*b.Dx()/dstW)
@@ -126,7 +128,10 @@ func sampleRGB(img image.Image, b image.Rectangle, col, row, dstW, dstH int) (re
 	stepY := max(1, (y1-y0)/4)
 
 	var sr, sg, sb, count uint64
-	const bgR, bgG, bgB = 24, 22, 34
+	var bgR, bgG, bgB uint64 = 24, 22, 34
+	if !theme.P().Dark {
+		bgR, bgG, bgB = 255, 255, 255
+	}
 	for y := y0; y < y1; y += stepY {
 		for x := x0; x < x1; x += stepX {
 			r, g, bl, a := img.At(x, y).RGBA()
@@ -140,7 +145,7 @@ func sampleRGB(img image.Image, b image.Rectangle, col, row, dstW, dstH int) (re
 		}
 	}
 	if count == 0 {
-		return bgR, bgG, bgB
+		return uint8(bgR), uint8(bgG), uint8(bgB)
 	}
 	return uint8(min(255, sr/count)), uint8(min(255, sg/count)), uint8(min(255, sb/count))
 }
@@ -217,8 +222,8 @@ func renderArchive(absPath, relPath string, fi os.FileInfo) (*Document, error) {
 
 	meta := fmt.Sprintf("%d entries · %s uncompressed · %s on disk", len(entries), FormatSize(totalSize), FormatSize(fi.Size()))
 	lines := []Line{
-		{Rendered: "\x1b[38;2;195;155;255m\x1b[1m" + kind + " Archive\x1b[0m  \x1b[38;5;244m" + meta + "\x1b[0m", Plain: kind + " Archive  " + meta},
-		{Rendered: "\x1b[38;2;92;82;122m" + strings.Repeat("─", 56) + "\x1b[0m", Plain: strings.Repeat("─", 56)},
+		{Rendered: theme.Fg(theme.P().Accent) + "\x1b[1m" + kind + " Archive\x1b[0m  " + theme.Fg(theme.P().Dim) + meta + "\x1b[0m", Plain: kind + " Archive  " + meta},
+		{Rendered: theme.Fg(theme.P().Border) + strings.Repeat("─", 56) + "\x1b[0m", Plain: strings.Repeat("─", 56)},
 	}
 	for _, e := range entries {
 		sz := FormatSize(e.size)
@@ -228,9 +233,9 @@ func renderArchive(absPath, relPath string, fi os.FileInfo) (*Document, error) {
 		plain := fmt.Sprintf("%9s  %s", sz, e.name)
 		var styled string
 		if e.dir {
-			styled = fmt.Sprintf("\x1b[38;5;244m%9s\x1b[0m  \x1b[38;5;215m%s\x1b[0m", sz, e.name)
+			styled = fmt.Sprintf(theme.Fg(theme.P().Dim)+"%9s\x1b[0m  "+theme.Fg(theme.P().Orange)+"%s\x1b[0m", sz, e.name)
 		} else {
-			styled = fmt.Sprintf("\x1b[38;5;80m%9s\x1b[0m  %s", sz, e.name)
+			styled = fmt.Sprintf(theme.Fg(theme.P().Cyan)+"%9s\x1b[0m  %s", sz, e.name)
 		}
 		lines = append(lines, Line{Rendered: styled, Plain: plain})
 	}
@@ -267,7 +272,7 @@ func renderPDF(ctx context.Context, absPath, relPath string, fi os.FileInfo, _ O
 	for pi, page := range pages {
 		hdr := fmt.Sprintf("── Page %d ─────────────────────────────────────", pi+1)
 		outline = append(outline, OutlineItem{Title: fmt.Sprintf("Page %d", pi+1), Row: len(lines)})
-		lines = append(lines, Line{Rendered: "\x1b[38;2;195;155;255m\x1b[1m" + hdr + "\x1b[0m", Plain: hdr})
+		lines = append(lines, Line{Rendered: theme.Fg(theme.P().Accent) + "\x1b[1m" + hdr + "\x1b[0m", Plain: hdr})
 		for _, l := range strings.Split(strings.TrimRight(strings.ReplaceAll(page, "\r\n", "\n"), "\n"), "\n") {
 			lines = append(lines, Line{Rendered: l, Plain: l})
 		}
@@ -317,7 +322,7 @@ func renderSQLite(ctx context.Context, absPath, relPath string, fi os.FileInfo, 
 
 	meta := fmt.Sprintf("%d tables · %s", len(tables), FormatSize(fi.Size()))
 	lines := []Line{
-		{Rendered: "\x1b[38;2;195;155;255m\x1b[1mSQLite Database\x1b[0m  \x1b[38;5;244m" + meta + "\x1b[0m", Plain: "SQLite Database  " + meta},
+		{Rendered: theme.Fg(theme.P().Accent) + "\x1b[1mSQLite Database\x1b[0m  " + theme.Fg(theme.P().Dim) + meta + "\x1b[0m", Plain: "SQLite Database  " + meta},
 		{},
 	}
 	var outline []OutlineItem
@@ -326,19 +331,19 @@ func renderSQLite(ctx context.Context, absPath, relPath string, fi os.FileInfo, 
 		cnt, _ := runSQL("SELECT COUNT(*) FROM " + qTbl + ";")
 		hdr := fmt.Sprintf("▸ %s  (%s rows)", tbl, cnt)
 		outline = append(outline, OutlineItem{Title: tbl, Row: len(lines)})
-		lines = append(lines, Line{Rendered: "\x1b[1m\x1b[38;5;80m" + hdr + "\x1b[0m", Plain: hdr})
+		lines = append(lines, Line{Rendered: "\x1b[1m" + theme.Fg(theme.P().Cyan) + hdr + "\x1b[0m", Plain: hdr})
 		sample, err := runSQL("-box", "SELECT * FROM "+qTbl+" LIMIT 15;")
 		if err == nil && sample != "" {
 			for _, sl := range strings.Split(sample, "\n") {
 				lines = append(lines, Line{Rendered: sl, Plain: sl})
 			}
 		} else {
-			lines = append(lines, Line{Rendered: "\x1b[38;5;244m  (empty table)\x1b[0m", Plain: "  (empty table)"})
+			lines = append(lines, Line{Rendered: theme.Fg(theme.P().Dim) + "  (empty table)\x1b[0m", Plain: "  (empty table)"})
 		}
 		lines = append(lines, Line{})
 	}
 	if len(tables) == 0 {
-		lines = append(lines, Line{Rendered: "\x1b[38;5;244m(no tables)\x1b[0m", Plain: "(no tables)"})
+		lines = append(lines, Line{Rendered: theme.Fg(theme.P().Dim) + "(no tables)\x1b[0m", Plain: "(no tables)"})
 	}
 	return &Document{
 		Path:         relPath,
@@ -362,7 +367,7 @@ func renderBinary(absPath, relPath string, fi os.FileInfo, data []byte, fullHex 
 
 	meta := fmt.Sprintf("%s · %s", mime, FormatSize(fi.Size()))
 	lines := []Line{
-		{Rendered: "\x1b[38;2;195;155;255m\x1b[1mBinary File\x1b[0m", Plain: "Binary File"},
+		{Rendered: theme.Fg(theme.P().Accent) + "\x1b[1mBinary File\x1b[0m", Plain: "Binary File"},
 		{},
 		kvLine("MIME", mime),
 		kvLine("Size", fmt.Sprintf("%s (%d bytes)", FormatSize(fi.Size()), fi.Size())),
@@ -370,7 +375,7 @@ func renderBinary(absPath, relPath string, fi os.FileInfo, data []byte, fullHex 
 		kvLine("Modified", fi.ModTime().Format("2006-01-02 15:04:05")),
 		kvLine("SHA-256", sha+"… (prefix)"),
 		{},
-		{Rendered: "\x1b[38;2;195;155;255mHex preview\x1b[0m", Plain: "Hex preview"},
+		{Rendered: theme.Fg(theme.P().Accent) + "Hex preview\x1b[0m", Plain: "Hex preview"},
 	}
 
 	limit := 512
@@ -402,12 +407,12 @@ func renderBinary(absPath, relPath string, fi os.FileInfo, data []byte, fullHex 
 			}
 		}
 		plain := fmt.Sprintf("%08x  %s |%s|", off, hexPart.String(), asciiPart.String())
-		styled := fmt.Sprintf("\x1b[38;5;244m%08x\x1b[0m  \x1b[38;5;80m%s\x1b[0m \x1b[38;5;244m|\x1b[0m%s\x1b[38;5;244m|\x1b[0m", off, hexPart.String(), asciiPart.String())
+		styled := fmt.Sprintf(theme.Fg(theme.P().Dim)+"%08x\x1b[0m  "+theme.Fg(theme.P().Cyan)+"%s\x1b[0m "+theme.Fg(theme.P().Dim)+"|\x1b[0m%s"+theme.Fg(theme.P().Dim)+"|\x1b[0m", off, hexPart.String(), asciiPart.String())
 		lines = append(lines, Line{Rendered: styled, Plain: plain})
 	}
 	if len(data) > limit {
 		note := fmt.Sprintf("… showing first %d bytes (press m for more) …", limit)
-		lines = append(lines, Line{Rendered: "\x1b[38;5;244m" + note + "\x1b[0m", Plain: note})
+		lines = append(lines, Line{Rendered: theme.Fg(theme.P().Dim) + note + "\x1b[0m", Plain: note})
 	}
 
 	return &Document{
@@ -425,6 +430,6 @@ func renderBinary(absPath, relPath string, fi os.FileInfo, data []byte, fullHex 
 
 func kvLine(k, v string) Line {
 	plain := fmt.Sprintf("%-10s %s", k, v)
-	styled := fmt.Sprintf("\x1b[38;5;244m%-10s\x1b[0m %s", k, v)
+	styled := fmt.Sprintf(theme.Fg(theme.P().Dim)+"%-10s\x1b[0m %s", k, v)
 	return Line{Rendered: styled, Plain: plain}
 }

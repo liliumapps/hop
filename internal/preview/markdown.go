@@ -12,45 +12,50 @@ import (
 	gstyles "github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
+
+	"github.com/liliumapps/hop/internal/theme"
 )
 
 func strPtr(s string) *string { return &s }
 func boolPtr(b bool) *bool    { return &b }
 func uintPtr(u uint) *uint    { return &u }
 
-// liliumGlamourStyle builds a dark Glamour stylesheet harmonized with hop's
-// Lilium violet palette and Dracula syntax highlighting.
+// liliumGlamourStyle builds a Glamour stylesheet in the active theme's colours.
 func liliumGlamourStyle() gansi.StyleConfig {
 	st := gstyles.DraculaStyleConfig
+	if !theme.P().Dark {
+		st = gstyles.LightStyleConfig
+	}
+	st.Document.Color = nil // the terminal's own text colour
 	st.Document.Margin = uintPtr(1)
 	st.Document.BlockPrefix = ""
 	st.Document.BlockSuffix = ""
 
-	st.Heading.Color = strPtr("#C39BFF")
+	st.Heading.Color = strPtr(theme.P().Accent)
 	st.Heading.Bold = boolPtr(true)
 
 	st.H1 = gansi.StyleBlock{
 		StylePrimitive: gansi.StylePrimitive{
 			Prefix:    "# ",
-			Color:     strPtr("#F5F0FF"),
+			Color:     strPtr(theme.P().Text),
 			Bold:      boolPtr(true),
 			Underline: boolPtr(true),
 		},
 	}
 	st.H2.Prefix = "## "
-	st.H2.Color = strPtr("#C39BFF")
+	st.H2.Color = strPtr(theme.P().Accent)
 	st.H3.Prefix = "### "
-	st.H3.Color = strPtr("#8BE9FD")
+	st.H3.Color = strPtr(theme.P().Cyan)
 	st.H4.Prefix = "#### "
-	st.H4.Color = strPtr("#BD93F9")
+	st.H4.Color = strPtr(theme.P().Accent)
 
 	st.BlockQuote.Indent = uintPtr(1)
 	st.BlockQuote.IndentToken = strPtr("│ ")
-	st.BlockQuote.Color = strPtr("#B8B2CC")
+	st.BlockQuote.Color = strPtr(theme.P().Quote)
 
-	st.Link.Color = strPtr("#8BE9FD")
+	st.Link.Color = strPtr(theme.P().Cyan)
 	st.Link.Underline = boolPtr(true)
-	st.LinkText.Color = strPtr("#C39BFF")
+	st.LinkText.Color = strPtr(theme.P().Accent)
 	st.LinkText.Bold = boolPtr(true)
 
 	st.Task = gansi.StyleTask{
@@ -58,11 +63,11 @@ func liliumGlamourStyle() gansi.StyleConfig {
 		Unticked: "[ ] ",
 	}
 	st.HorizontalRule = gansi.StylePrimitive{
-		Color:  strPtr("#5A5078"),
+		Color:  strPtr(theme.P().Border),
 		Format: "\n────────────────────────────────────────\n",
 	}
-	st.Code.Color = strPtr("#FFB86C")
-	st.Code.BackgroundColor = strPtr("#2A243B")
+	st.Code.Color = strPtr(theme.P().CodeFg)
+	st.Code.BackgroundColor = strPtr(theme.P().CodeBg)
 	st.Code.Prefix = " "
 	st.Code.Suffix = " "
 	st.CodeBlock.Margin = uintPtr(1)
@@ -104,7 +109,7 @@ func renderMarkdown(absPath, relPath string, fi os.FileInfo, data []byte, trunca
 	}
 	if truncated {
 		lines = append(lines, Line{
-			Rendered: "\x1b[38;5;221m… file truncated at 2 MB …\x1b[0m",
+			Rendered: theme.Fg(theme.P().Yellow) + "… file truncated at 2 MB …\x1b[0m",
 			Plain:    "… file truncated at 2 MB …",
 		})
 	}
@@ -145,7 +150,7 @@ func RenderExcerpt(md string, width, maxLines int) []string {
 	st := liliumGlamourStyle()
 	st.Document.Margin = uintPtr(0)
 	st.H1.BackgroundColor = nil
-	st.H1.Color = strPtr("#C39BFF")
+	st.H1.Color = strPtr(theme.P().Accent)
 	st.H1.Prefix = ""
 	st.H1.Suffix = ""
 	r, err := glamour.NewTermRenderer(

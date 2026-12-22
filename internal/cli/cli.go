@@ -14,13 +14,16 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-isatty"
+	"github.com/muesli/termenv"
 
 	"github.com/liliumapps/hop/internal/config"
 	"github.com/liliumapps/hop/internal/discover"
 	"github.com/liliumapps/hop/internal/place"
 	"github.com/liliumapps/hop/internal/plugins"
 	"github.com/liliumapps/hop/internal/rank"
+	"github.com/liliumapps/hop/internal/review"
 	"github.com/liliumapps/hop/internal/session"
 	"github.com/liliumapps/hop/internal/shell"
 	uistate "github.com/liliumapps/hop/internal/state"
@@ -503,15 +506,27 @@ func runTUI(query, scope string, open openOpts) error {
 		env.SaveStart = true
 	}
 
+	rev, err := review.Open(filepath.Join(config.StateDir(), "review.json"))
+	if err != nil {
+		env.Warn = "could not read the saved review: " + err.Error()
+	}
+	env.Review = rev
+	env.SnapDir = filepath.Join(config.StateDir(), "objects")
+	env.Agent = s.cfg.Agent
+
 	var opts []tea.ProgramOption
+	var tty *os.File
 	if !isatty.IsTerminal(os.Stdout.Fd()) || !isatty.IsTerminal(os.Stdin.Fd()) {
-		tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+		tty, err = os.OpenFile("/dev/tty", os.O_RDWR, 0)
 		if err != nil {
 			return fmt.Errorf("no terminal: %w", err)
 		}
 		defer tty.Close()
 		opts = append(opts, tea.WithInput(tty), tea.WithOutput(tty))
+		// Styles made at start keep the default renderer, so change that one.
+		lipgloss.SetColorProfile(termenv.NewOutput(tty).EnvColorProfile())
 	}
+	tui.UseTheme(darkTheme(s.cfg.Theme, tty))
 	dir, updated, err := tui.Run(env, opts...)
 	if err != nil {
 		return err
@@ -523,6 +538,22 @@ func runTUI(query, scope string, open openOpts) error {
 		return nil
 	}
 	return emit(dir)
+}
+
+// darkTheme decides between the dark and light colours: the theme setting, or
+// the terminal's own background. tty is set when stdout is not the terminal
+// (the shell function captures it).
+func darkTheme(setting string, tty *os.File) bool {
+	switch setting {
+	case "dark":
+		return true
+	case "light":
+		return false
+	}
+	if tty != nil {
+		return termenv.NewOutput(tty).HasDarkBackground()
+	}
+	return lipgloss.HasDarkBackground()
 }
 
 func move(delta int) error {

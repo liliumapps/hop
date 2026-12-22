@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/mattn/go-runewidth"
+
+	"github.com/liliumapps/hop/internal/theme"
 )
 
 // Mode is the diff layout.
@@ -61,6 +63,8 @@ type View struct {
 	// SelStart and SelEnd define an inclusive visual selection range (-1 = none).
 	SelStart int
 	SelEnd   int
+	// Done marks reviewed hunks of a single-file view, by hunk index.
+	Done []bool
 }
 
 // TextAt returns the text of row i (the new side when a split row has both)
@@ -81,6 +85,18 @@ func (v *View) TextAt(i int) (text string, line int) {
 		return l.Text, l.Old
 	}
 	return l.Text, l.New
+}
+
+// CodeAt is the text of row i as it is in the file, tabs included; ok is
+// false on a header.
+func (v *View) CodeAt(i int) (text string, ok bool) {
+	if i < 0 || i >= len(v.rows) || v.rows[i].kind != rowLine {
+		return "", false
+	}
+	if r := v.rows[i]; r.right != nil {
+		return r.right.raw, true
+	}
+	return v.rows[i].left.raw, true
 }
 
 // Mode is the layout actually used (File for whole new or deleted files).
@@ -171,11 +187,13 @@ func LayoutFiles(files []FileDiff, mode Mode, header []string) *View {
 		v.rows = append(v.rows, row{kind: rowFile, file: fi,
 			text: fmt.Sprintf("%s  +%d −%d", f.Path, f.Diff.Added, f.Diff.Removed)})
 		sub := f.Diff.layout(mode, false)
+		first := len(v.hunks)
 		for _, h := range sub.hunks {
 			v.hunks = append(v.hunks, h+len(v.rows))
 		}
 		for _, r := range sub.rows {
 			r.file = fi
+			r.hunk += first
 			v.rows = append(v.rows, r)
 		}
 	}
@@ -239,7 +257,7 @@ func (d *Diff) layout(mode Mode, allowFile bool) *View {
 	for hi := range d.Hunks {
 		h := &d.Hunks[hi]
 		v.hunks = append(v.hunks, len(v.rows))
-		v.rows = append(v.rows, row{kind: rowHunk, hunk: hi, text: h.Header})
+		v.rows = append(v.rows, row{kind: rowHunk, hunk: hi, text: h.Title()})
 		if mode == Inline {
 			for i := range h.Lines {
 				v.rows = append(v.rows, row{kind: rowLine, left: &h.Lines[i], hunk: hi})
@@ -310,33 +328,45 @@ func (v *View) LineAt(i int) int {
 
 // ---- colours ----
 
+// rgb is "no colour" (the terminal's own) when ok is false.
+var cDefault = rgb{}
+
 var (
-	cDefault  = rgb{}
-	cGutter   = rgb{98, 90, 120, true}
-	cAddBg    = rgb{20, 46, 30, true}
-	cDelBg    = rgb{58, 22, 28, true}
-	cAddEmph  = rgb{36, 96, 58, true}
-	cDelEmph  = rgb{118, 36, 46, true}
-	cAddMark  = rgb{110, 200, 130, true}
-	cDelMark  = rgb{235, 110, 120, true}
-	cHunkFg   = rgb{170, 150, 225, true}
-	cHunkBg   = rgb{36, 30, 54, true}
-	cEmptyBg  = rgb{26, 26, 32, true}
-	cMetaFg   = rgb{150, 150, 160, true}
-	cSplitBar = rgb{70, 64, 90, true}
-	cFileBg   = rgb{48, 40, 72, true}
-	cFileFg   = rgb{205, 185, 255, true}
-	cCursor   = rgb{67, 33, 168, true} // brand violet: the cursor's gutter
-	cCursorFg = rgb{245, 240, 255, true}
-	cCursorLn = rgb{44, 38, 62, true} // a context line under the cursor
+	cGutter, cAddBg, cDelBg, cAddEmph, cDelEmph, cAddMark, cDelMark rgb
+	cHunkFg, cHunkBg, cEmptyBg, cMetaFg, cSplitBar, cFileBg         rgb
+	cFileFg, cCursor, cCursorFg, cCursorLn, cTitle, cDone           rgb
 )
 
-// lift brightens a line background for the cursor row.
+func init() { UseTheme() }
+
+// UseTheme takes the diff colours from the active theme.
+func UseTheme() {
+	hex := func(h string) rgb {
+		r, g, b := theme.RGB(h)
+		return rgb{r, g, b, true}
+	}
+	p := theme.P()
+	cGutter, cAddBg, cDelBg = hex(p.Gutter), hex(p.AddBg), hex(p.DelBg)
+	cAddEmph, cDelEmph = hex(p.AddEmph), hex(p.DelEmph)
+	cAddMark, cDelMark = hex(p.Green), hex(p.Red)
+	cHunkFg, cHunkBg = hex(p.HunkFg), hex(p.HunkBg)
+	cEmptyBg, cMetaFg, cSplitBar = hex(p.Empty), hex(p.Meta), hex(p.Border)
+	cFileBg, cFileFg = hex(p.FileBg), hex(p.FileFg)
+	cCursor, cCursorFg, cCursorLn = hex(p.SelBg), hex(p.SelFg), hex(p.CursorLine)
+	cTitle, cDone = hex(p.Text), hex(p.Green)
+}
+
+// lift sets a line background apart for the cursor row: brighter on dark
+// themes, deeper on light ones.
 func lift(c rgb) rgb {
 	if !c.ok {
 		return cCursorLn
 	}
-	up := func(v uint8) uint8 { return uint8(min(255, int(v)+22)) }
+	d := 22
+	if !theme.P().Dark {
+		d = -18
+	}
+	up := func(v uint8) uint8 { return uint8(max(0, min(255, int(v)+d))) }
 	return rgb{up(c.r), up(c.g), up(c.b), true}
 }
 
@@ -372,11 +402,11 @@ func (v *View) Render(i, width, xoff int) string {
 	}
 	switch r.kind {
 	case rowTitle:
-		b := cDefault
+		b, f := cDefault, cTitle
 		if sel {
-			b = cCursor
+			b, f = cCursor, cCursorFg
 		}
-		return bg(b) + "\x1b[1m" + fg(cCursorFg) + cell(" "+r.text, width) + reset
+		return bg(b) + "\x1b[1m" + fg(f) + cell(" "+r.text, width) + reset
 	case rowFile:
 		b, f := cFileBg, cFileFg
 		if sel {
@@ -390,6 +420,17 @@ func (v *View) Render(i, width, xoff int) string {
 		}
 		if sel {
 			b, f = cCursor, cCursorFg
+		}
+		if r.kind == rowHunk && r.hunk < len(v.Done) && v.Done[r.hunk] {
+			const mark = " ✓ reviewed "
+			w := runewidth.StringWidth(mark)
+			if width > w+8 {
+				df := cDone
+				if sel {
+					df = cCursorFg
+				}
+				return bg(b) + fg(f) + cell(" "+r.text, width-w) + fg(df) + mark + reset
+			}
 		}
 		return bg(b) + fg(f) + cell(" "+r.text, width) + reset
 	}
@@ -566,4 +607,118 @@ func (v *View) KindAt(i int) Kind {
 		return r.right.Kind
 	}
 	return r.left.Kind
+}
+
+// Snippet returns the code in rows lo..hi, without headers, and the lines it
+// spans in the new file (in the old one when it only removes). When the rows
+// hold changes, patch is true and each line starts with "+", "-" or a space;
+// a whole new file is returned as plain code.
+func (v *View) Snippet(lo, hi int) (text string, first, last int, patch bool) {
+	var lines []*Line
+	var adds []*Line // the right side of a run of changes, written after its left side
+	flush := func() {
+		lines = append(lines, adds...)
+		adds = nil
+	}
+	for i := max(0, lo); i <= hi && i < len(v.rows); i++ {
+		r := v.rows[i]
+		if r.kind != rowLine {
+			flush()
+			continue
+		}
+		l := r.left
+		if l == nil {
+			l = r.right
+		}
+		switch l.Kind {
+		case Context:
+			flush()
+			lines = append(lines, l)
+		case Add:
+			adds = append(adds, l)
+		default:
+			lines = append(lines, l)
+			if r.right != nil && r.right != l {
+				adds = append(adds, r.right)
+			}
+		}
+	}
+	flush()
+
+	oldFirst, oldLast := 0, 0
+	for _, l := range lines {
+		if l.Kind == Del || (l.Kind == Add && v.mode != File) {
+			patch = true
+		}
+		if l.New > 0 {
+			if first == 0 {
+				first = l.New
+			}
+			last = l.New
+		}
+		if l.Old > 0 {
+			if oldFirst == 0 {
+				oldFirst = l.Old
+			}
+			oldLast = l.Old
+		}
+	}
+	if first == 0 {
+		first, last = oldFirst, oldLast
+	}
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		out[i] = l.raw
+		if patch {
+			out[i] = map[Kind]string{Context: " ", Add: "+", Del: "-"}[l.Kind] + l.raw
+		}
+	}
+	return strings.Join(out, "\n"), first, last, patch
+}
+
+// Selection returns the lines shown in rows lo..hi of a single-file view as
+// hunk index -> line indexes, for staging just those lines.
+func (v *View) Selection(lo, hi int) map[int]map[int]bool {
+	out := map[int]map[int]bool{}
+	if v.diff == nil {
+		return out
+	}
+	for i := max(0, lo); i <= hi && i < len(v.rows); i++ {
+		r := v.rows[i]
+		if r.kind != rowLine || r.hunk >= len(v.diff.Hunks) {
+			continue
+		}
+		ls := v.diff.Hunks[r.hunk].Lines
+		for k := range ls {
+			if ls[k].Kind != Context && (&ls[k] == r.left || &ls[k] == r.right) {
+				if out[r.hunk] == nil {
+					out[r.hunk] = map[int]bool{}
+				}
+				out[r.hunk][k] = true
+			}
+		}
+	}
+	return out
+}
+
+// Find returns the row nearest to near showing the given line text and kind,
+// or -1. It puts the cursor back after a diff is reloaded.
+func (v *View) Find(text string, k Kind, near int) int {
+	best := -1
+	for i := range v.rows {
+		if t, _ := v.TextAt(i); t != text || v.KindAt(i) != k {
+			continue
+		}
+		if best < 0 || abs(i-near) < abs(best-near) {
+			best = i
+		}
+	}
+	return best
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
 }

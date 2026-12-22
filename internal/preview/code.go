@@ -10,13 +10,12 @@ import (
 
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
-	"github.com/alecthomas/chroma/v2/styles"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/liliumapps/hop/internal/theme"
 )
 
 const maxHighlightLines = 10000
-
-var chromaStyle = styles.Get("dracula")
 
 func renderCode(absPath, relPath string, fi os.FileInfo, data []byte, truncated bool, opts Options) *Document {
 	src := strings.ReplaceAll(string(data), "\r\n", "\n")
@@ -87,7 +86,7 @@ func renderCode(absPath, relPath string, fi os.FileInfo, data []byte, truncated 
 
 	if truncated {
 		lines = append(lines, Line{
-			Rendered: "\x1b[38;5;221m… file truncated at 2 MB …\x1b[0m",
+			Rendered: theme.Fg(theme.P().Yellow) + "… file truncated at 2 MB …\x1b[0m",
 			Plain:    "… file truncated at 2 MB …",
 		})
 	}
@@ -133,7 +132,7 @@ func highlightLines(lexer chroma.Lexer, rawLines []string) []string {
 	builders := make([]strings.Builder, len(rawLines))
 	li := 0
 	for tok := it(); tok != chroma.EOF; tok = it() {
-		e := chromaStyle.Get(tok.Type)
+		e := theme.Token(tok.Type)
 		prefix := tokenANSI(e)
 		parts := strings.Split(tok.Value, "\n")
 		for pi, part := range parts {

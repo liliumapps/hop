@@ -302,7 +302,7 @@ func (m *model) wsPreviewBody(p place.Place, w, h int) []string {
 			r1 = append(r1, sNew.Render(fmt.Sprintf("%d new", newRepos)))
 		}
 		if stashCount > 0 {
-			r1 = append(r1, sAccent.Render(fmt.Sprintf("≡%d stash", stashCount)))
+			r1 = append(r1, sDim.Render(fmt.Sprintf("≡%d stash", stashCount)))
 		}
 		if ws != nil && len(ws.fetched) > 0 {
 			var newest time.Time
@@ -626,7 +626,7 @@ func formatRepoStatusChips(st git.Status, newUp, maxW int) string {
 		}
 	}
 	if st.Stashes > 0 {
-		parts = append(parts, sAccent.Render(fmt.Sprintf("≡%d", st.Stashes)))
+		parts = append(parts, sDim.Render(fmt.Sprintf("≡%d", st.Stashes)))
 	}
 	base := strings.Join(parts, "  ")
 	if st.Branch != "" && st.Branch != "main" && st.Branch != "master" {

@@ -321,7 +321,7 @@ func (m *model) renderPreviewPane(w, h int, focused, inChanges bool) []string {
 	if rel == "" {
 		if m.mode == modeSearch {
 			if strings.TrimSpace(m.sr.input.Value()) == "" {
-				return []string{fit(" "+sDim.Render("Press / or ^f to search across files"), w)}
+				return []string{fit(" "+sDim.Render("Matches open here"), w)}
 			}
 			if !m.sr.loading {
 				return []string{fit(" "+sDim.Render("No matching lines"), w)}
@@ -335,10 +335,10 @@ func (m *model) renderPreviewPane(w, h int, focused, inChanges bool) []string {
 			if m.pv.raw {
 				left += "  " + sOrange.Render("[raw · m rendered]")
 			} else if inChanges {
-				left += "  " + sAccent.Render("[preview · p diff]")
+				left += "  " + sDim.Render("preview")
 			}
 		} else if inChanges {
-			left += "  " + sAccent.Render("[preview · p diff]")
+			left += "  " + sDim.Render("preview")
 		}
 	} else if m.pv.loading {
 		left += "  " + sDim.Render("loading…")
@@ -377,7 +377,7 @@ func (m *model) renderPreviewPane(w, h int, focused, inChanges bool) []string {
 				pct = (m.pv.cur * 100) / (m.pv.doc.Len() - 1)
 			}
 			if ln := m.pv.doc.LineAt(m.pv.cur); m.pv.doc.NumWidth > 0 && ln > 0 {
-				rightParts = append(rightParts, sAccent.Render(fmt.Sprintf("Ln %d", ln))+sDim.Render(fmt.Sprintf(" · %d%%", pct)))
+				rightParts = append(rightParts, sDim.Render(fmt.Sprintf("Ln %d", ln))+sDim.Render(fmt.Sprintf(" · %d%%", pct)))
 			} else {
 				rightParts = append(rightParts, sDim.Render(fmt.Sprintf("%d%%", pct)))
 			}

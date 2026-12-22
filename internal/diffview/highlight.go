@@ -5,7 +5,8 @@ import (
 
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
-	"github.com/alecthomas/chroma/v2/styles"
+
+	"github.com/liliumapps/hop/internal/theme"
 )
 
 // maxHighlight caps highlighted lines per diff so huge diffs stay fast.
@@ -22,8 +23,6 @@ type span struct {
 	fg   rgb
 	bold bool
 }
-
-var style = styles.Get("dracula")
 
 // Highlight colours the diff's lines by the language of filename and marks
 // word-level changes. Unknown languages stay plain.
@@ -74,7 +73,7 @@ func tokenize(lexer chroma.Lexer, lines []string) [][]span {
 	}
 	li := 0
 	for tok := it(); tok != chroma.EOF; tok = it() {
-		e := style.Get(tok.Type)
+		e := theme.Token(tok.Type)
 		sp := span{bold: e.Bold == chroma.Yes}
 		if e.Colour.IsSet() {
 			sp.fg = rgb{e.Colour.Red(), e.Colour.Green(), e.Colour.Blue(), true}

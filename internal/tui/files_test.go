@@ -152,7 +152,7 @@ func TestChangesRenderedPreviewToggleAndTabSwitch(t *testing.T) {
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
 	drive(m, cmd)
 	view := ansi.Strip(m.View())
-	if !m.changesPreview || !strings.Contains(view, "Updated Title") || !strings.Contains(view, "[preview · p diff]") {
+	if !m.changesPreview || !strings.Contains(view, "Updated Title") || !strings.Contains(view, "README.md  preview") {
 		t.Errorf("p should show rendered preview inside Changes:\n%s", view)
 	}
 
@@ -366,7 +366,7 @@ func TestPersistGlobalAndProjectStateAcrossRestarts(t *testing.T) {
 	drive(m1, m1.openChanges(repoB))
 	m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("v")}) // auto -> inline
 	m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("v")}) // inline -> split
-	_, cmd = m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
+	_, cmd = m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("w")})
 	drive(m1, cmd)
 	_, cmd = m1.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
 	drive(m1, cmd)
@@ -444,12 +444,13 @@ func TestSearchEscFocusOutAndViewSwitching(t *testing.T) {
 	_, sizeCmd := m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
 	drive(m, tea.Batch(sizeCmd, m.Init()))
 
-	// Press 4 to enter Search -> defaults to sidebar focus (not trapped in editing), so 2 switches immediately.
+	// 4 opens Search ready to type; tab leaves the box, then 2 switches views.
 	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
 	drive(m, cmd)
-	if m.mode != modeSearch || m.sr.editing || m.sr.focusRight {
-		t.Fatalf("4 should open Search with sidebar focused: mode=%v editing=%v focusRight=%v", m.mode, m.sr.editing, m.sr.focusRight)
+	if m.mode != modeSearch || !m.sr.editing {
+		t.Fatalf("4 should open Search with the box focused: mode=%v editing=%v", m.mode, m.sr.editing)
 	}
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
 	drive(m, cmd)
 	if m.mode != modeFiles {
@@ -459,8 +460,9 @@ func TestSearchEscFocusOutAndViewSwitching(t *testing.T) {
 	// Return to Search via 4, focus input with /, and verify Esc unfocuses without leaving Search.
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
 	drive(m, cmd)
-	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
-	drive(m, cmd)
+	typeText(m, "Unique")
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
 	if !m.sr.editing {
 		t.Fatal("/ in Search should focus search input")
 	}
@@ -473,7 +475,7 @@ func TestSearchEscFocusOutAndViewSwitching(t *testing.T) {
 	// Typing a query with multiple matches and pressing Down lands on match 0 (first match).
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
 	drive(m, cmd)
-	typeText(m, "a")
+	m.sr.input.SetValue("a")
 	drive(m, m.runSearchNow())
 	if len(m.sr.matches) < 2 {
 		t.Fatalf("expected >=2 matches for 'a', got %d", len(m.sr.matches))
@@ -701,7 +703,7 @@ func TestNewFeaturesTrayHistoryLogFilterDiffPeekSearchWorktreesResizeAndFileOps(
 	// 2) Files Quick Diff Peek (p toggle)
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
 	drive(m, cmd)
-	if !m.filesDiff || !strings.Contains(ansi.Strip(m.View()), "[diff · p preview]") || !strings.Contains(ansi.Strip(m.View()), "UniqueTokenChanged") {
+	if !m.filesDiff || !strings.Contains(ansi.Strip(m.View()), "src/app.go  diff") || !strings.Contains(ansi.Strip(m.View()), "UniqueTokenChanged") {
 		t.Fatalf("p in Files should peek git diff: filesDiff=%v\n%s", m.filesDiff, ansi.Strip(m.View()))
 	}
 	// Toggle back to rich file preview.
@@ -720,8 +722,8 @@ func TestNewFeaturesTrayHistoryLogFilterDiffPeekSearchWorktreesResizeAndFileOps(
 	typeText(m, "check return value")
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	drive(m, cmd)
-	if len(m.tray) != 1 || m.tray[0].note != "check return value" {
-		t.Fatalf("tray after 1st add = %+v", m.tray)
+	if len(m.rev.Notes()) != 1 || m.rev.Notes()[0].Note != "check return value" {
+		t.Fatalf("tray after 1st add = %+v", m.rev.Notes())
 	}
 	// Switch to Changes (1) and add hunk with blank note.
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
@@ -730,13 +732,13 @@ func TestNewFeaturesTrayHistoryLogFilterDiffPeekSearchWorktreesResizeAndFileOps(
 	drive(m, cmd)
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter}) // blank note allowed!
 	drive(m, cmd)
-	if len(m.tray) != 2 {
-		t.Fatalf("expected 2 tray items, got %d", len(m.tray))
+	if len(m.rev.Notes()) != 2 {
+		t.Fatalf("expected 2 tray items, got %d", len(m.rev.Notes()))
 	}
 	if !strings.Contains(ansi.Strip(m.View()), "✦ 2") {
 		t.Errorf("top bar missing AI tray badge ✦ 2:\n%s", ansi.Strip(m.View()))
 	}
-	md := m.formatTrayMarkdown()
+	md := formatNotes(m.rev.Notes())
 	if !strings.Contains(md, "### 1. `src/app.go") || !strings.Contains(md, "> check return value") || !strings.Contains(md, "### 2. `src/app.go") {
 		t.Errorf("unexpected AI tray Markdown:\n%s", md)
 	}
@@ -790,8 +792,6 @@ func TestNewFeaturesTrayHistoryLogFilterDiffPeekSearchWorktreesResizeAndFileOps(
 
 	// 5) Grouped Search + inline path glob (-- *.go) + case-sensitive toggle (I)
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
-	drive(m, cmd)
-	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
 	drive(m, cmd)
 	typeText(m, "UniqueToken -- *.go")
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -987,8 +987,6 @@ func TestRepoWideGitActionsAndBottomBranchPopup(t *testing.T) {
 
 	// Open Search view and verify repo-wide git commands & File history are available there too.
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("4")})
-	drive(m, cmd)
-	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
 	drive(m, cmd)
 	typeText(m, "EditedToken")
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})

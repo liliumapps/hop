@@ -17,7 +17,7 @@ const (
 	TierPrefix          // folder name starts with the last word
 	TierContains        // folder name contains the last word
 	TierPath            // words match the path, in order
-	TierFuzzy           // query is a subsequence of name or path (interactive only)
+	TierFuzzy           // query skips letters of the name (interactive only)
 )
 
 // Candidate is a ranked place.
@@ -205,11 +205,41 @@ func match(p place.Place, words []string, fuzzy bool) (int, bool) {
 		}
 		return TierPath, true
 	}
-	if fuzzy && subsequence(strings.ToLower(p.Name)+" "+hay, strings.Join(words, "")) {
+	if fuzzy && fuzzyName(p, strings.Join(words, "")) {
 		return TierFuzzy, true
 	}
 	return 0, false
 }
+
+// fuzzyName allows for skipped letters in a place's own name ("lmnfm" finds
+// LumenFileManager), not in the folders above it: letters scattered over a
+// long path match almost everything. Matches that sprawl are dropped too.
+func fuzzyName(p place.Place, needle string) bool {
+	name := strings.ToLower(p.Name)
+	if len(needle) < 2 {
+		return false
+	}
+	best := -1
+	for i := 0; i < len(name); i++ {
+		if name[i] != needle[0] || (i > 0 && isWord(name[i-1]) && !upperAt(p.Name, i)) {
+			continue // start at the start of a word
+		}
+		j, k := i, 0
+		for ; j < len(name) && k < len(needle); j++ {
+			if name[j] == needle[k] {
+				k++
+			}
+		}
+		if k == len(needle) && (best < 0 || j-i < best) {
+			best = j - i
+		}
+	}
+	return best >= 0 && best <= 4*len(needle)
+}
+
+func isWord(c byte) bool { return c >= 'a' && c <= 'z' || c >= '0' && c <= '9' }
+
+func upperAt(s string, i int) bool { return i < len(s) && s[i] >= 'A' && s[i] <= 'Z' }
 
 func inOrder(hay string, words []string) bool {
 	i := 0
@@ -221,16 +251,6 @@ func inOrder(hay string, words []string) bool {
 		i += j + len(w)
 	}
 	return true
-}
-
-func subsequence(hay, needle string) bool {
-	i := 0
-	for j := 0; j < len(hay) && i < len(needle); j++ {
-		if hay[j] == needle[i] {
-			i++
-		}
-	}
-	return i == len(needle)
 }
 
 // Recent keeps the visited candidates and orders them by last visit, newest

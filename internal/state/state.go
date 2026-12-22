@@ -20,6 +20,7 @@ const (
 	maxStarts    = 200
 	maxRecent    = 50
 	maxPositions = 60
+	maxSearches  = 15
 )
 
 // Store is the top-level persisted state file (~/.local/state/hop/state.json).
@@ -60,6 +61,7 @@ type Project struct {
 	ChangesSel     string              `json:"changesSel,omitempty"`     // last selected sidebar row key in Changes
 	ChangesPreview bool                `json:"changesPreview,omitempty"` // rendered preview toggle in Changes
 	RecentFiles    []string            `json:"recentFiles,omitempty"`    // MRU viewed files (newest first)
+	Searches       []string            `json:"searches,omitempty"`       // recent search queries (newest first)
 	Positions      map[string]*FilePos `json:"positions,omitempty"`      // per-file cursor/scroll/raw
 	At             int64               `json:"at"`
 }
@@ -174,19 +176,28 @@ func (p *Project) TouchRecent(relPath string) {
 	if p == nil || relPath == "" {
 		return
 	}
-	out := make([]string, 0, min(len(p.RecentFiles)+1, maxRecent))
-	out = append(out, relPath)
-	for _, existing := range p.RecentFiles {
-		if existing == relPath || existing == "" {
-			continue
-		}
-		out = append(out, existing)
-		if len(out) >= maxRecent {
-			break
+	p.RecentFiles = toFront(p.RecentFiles, relPath, maxRecent)
+	p.At = time.Now().Unix()
+}
+
+// TouchSearch moves query to the front of p.Searches.
+func (p *Project) TouchSearch(query string) {
+	if p == nil || query == "" {
+		return
+	}
+	p.Searches = toFront(p.Searches, query, maxSearches)
+	p.At = time.Now().Unix()
+}
+
+func toFront(list []string, s string, limit int) []string {
+	out := make([]string, 0, min(len(list)+1, limit))
+	out = append(out, s)
+	for _, x := range list {
+		if x != s && x != "" && len(out) < limit {
+			out = append(out, x)
 		}
 	}
-	p.RecentFiles = out
-	p.At = time.Now().Unix()
+	return out
 }
 
 // SetExpanded saves expanded folder paths in sorted order.

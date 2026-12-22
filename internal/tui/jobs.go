@@ -186,7 +186,7 @@ func (m *model) clearRepoJobErr(repo string) {
 func (m *model) jobLine() string {
 	if len(m.jobs) > 0 {
 		j := m.jobs[len(m.jobs)-1]
-		s := sAccent.Render(spinFrames[m.spinFrame%len(spinFrames)]) + " " + sYellow.Render(j.label)
+		s := sYellow.Render(spinFrames[m.spinFrame%len(spinFrames)]) + " " + sYellow.Render(j.label)
 		if sum := j.summaryStyled(); sum != "" {
 			s += " " + sum
 		}

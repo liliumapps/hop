@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
@@ -39,6 +40,8 @@ type palette struct {
 	shown []command
 	cur   int
 	off   int
+
+	grouped bool // ordered by category while nothing is typed
 
 	onCancel func(m *model) (tea.Model, tea.Cmd) // esc, when set (pickers)
 }
@@ -251,7 +254,11 @@ func (m *model) isPaletteKey(key string) bool {
 	return false
 }
 
-func (m *model) openPalette() { m.openPicker("Commands", m.commands()) }
+func (m *model) openPalette() {
+	m.openPicker("Commands", m.commands())
+	m.pal.grouped = true
+	m.filterPalette()
+}
 
 // openPicker shows the palette with a given list (also used for branches).
 func (m *model) openPicker(title string, cs []command) {
@@ -324,8 +331,32 @@ func (m *model) filterPalette() {
 			}
 		}
 	}
+	if len(words) == 0 && m.pal.grouped {
+		sort.SliceStable(m.pal.shown, func(i, j int) bool {
+			a, b := m.pal.shown[i], m.pal.shown[j]
+			if a.suggest != b.suggest {
+				return a.suggest
+			}
+			return catRank(a.cat) < catRank(b.cat)
+		})
+	}
 	m.pal.cur = max(0, min(m.pal.cur, len(m.pal.shown)-1))
 	m.keepPaletteInView()
+}
+
+// catOrder is the palette's order: what you do most first, hop itself last.
+var catOrder = []string{"Go", "Review", "Stage", "Commit", "Agent", "Resolve", "Sync", "Branch", "History", "Stash", "Worktree", "Workspace", "Files", "Search", "Preview", "Copy", "Open", "View", "Top bar"}
+
+func catRank(cat string) int {
+	for i, c := range catOrder {
+		if c == cat {
+			return i
+		}
+	}
+	if cat == "hop" {
+		return len(catOrder) + 1
+	}
+	return len(catOrder) // custom commands
 }
 
 func (m *model) paletteMaxRows() int {
@@ -442,7 +473,7 @@ const catW = 10
 
 // paletteBox draws the palette as a bordered box w columns wide.
 func (m *model) paletteBox(w, maxH int) []string {
-	border := lipgloss.NewStyle().Foreground(cAccent2)
+	border := sBox
 	inner := w - 2
 	side := border.Render("│")
 	sepLine := border.Render("├") + sDivider.Render(strings.Repeat("─", inner)) + border.Render("┤")
@@ -467,7 +498,11 @@ func (m *model) paletteBox(w, maxH int) []string {
 		}
 		nameW := inner - 2 - catW - lipgloss.Width(hint) - 3
 		sel := i == m.pal.cur
-		segs := []seg{rowCursor(sel, true), {fit(c.cat, catW), sDim}, {fit(c.name, max(4, nameW)), plain}, {" " + hint + "  ", hintStyle}}
+		cat := c.cat
+		if i > off && m.pal.shown[i-1].cat == cat && m.pal.grouped {
+			cat = "" // named on the row above
+		}
+		segs := []seg{rowCursor(sel, true), {fit(cat, catW), sDim}, {fit(c.name, max(4, nameW)), plain}, {" " + hint + "  ", hintStyle}}
 		out = append(out, side+line(inner, sel, segs...)+side)
 	}
 	out = append(out, sepLine)

@@ -135,32 +135,28 @@ func init() {
 			name: named("Next file in jump history"),
 			run:  func(c *actx) tea.Cmd { return c.m.navForward() }},
 
-		// AI Review / Context Tray
-		action{cat: "Tray", key: "A", on: onRepo,
+		// Feedback for a coding agent
+		action{cat: "Agent", key: "A", on: onRepo,
 			when: func(c *actx) bool { return c.m.canAddToTray() },
-			name: named("Add selection / hunk to AI review tray…"),
+			name: named("Add to prompt…"),
 			run:  func(c *actx) tea.Cmd { return c.m.addToTrayPrompt() }},
-		action{cat: "Tray", key: "^y", on: onRepo,
-			when:    func(c *actx) bool { return len(c.m.tray) > 0 },
-			suggest: func(c *actx) bool { return len(c.m.tray) > 0 },
+		action{cat: "Agent", key: "^y", on: onRepo,
+			when:    func(c *actx) bool { return len(c.m.rev.Notes()) > 0 },
+			suggest: func(c *actx) bool { return len(c.m.rev.Notes()) > 0 },
 			name: func(c *actx) string {
-				return fmt.Sprintf("Copy AI review tray (%d item%s)", len(c.m.tray), plural(len(c.m.tray)))
+				return fmt.Sprintf("Copy feedback for AI (%d note%s)", len(c.m.rev.Notes()), plural(len(c.m.rev.Notes())))
 			},
 			run: func(c *actx) tea.Cmd { return c.m.copyTray() }},
-		action{cat: "Tray", on: onRepo,
-			when: func(c *actx) bool { return len(c.m.tray) > 0 },
+		action{cat: "Agent", on: onRepo,
+			when: func(c *actx) bool { return len(c.m.rev.Notes()) > 0 },
 			name: func(c *actx) string {
-				return fmt.Sprintf("Inspect / edit AI review tray (%d)…", len(c.m.tray))
+				return fmt.Sprintf("Edit feedback for AI (%d)…", len(c.m.rev.Notes()))
 			},
 			run: func(c *actx) tea.Cmd { c.m.openTrayPicker(); return nil }},
-		action{cat: "Tray", on: onRepo,
-			when: func(c *actx) bool { return len(c.m.tray) > 0 },
-			name: named("Clear AI review tray"),
-			run: func(c *actx) tea.Cmd {
-				c.m.tray = nil
-				c.m.flash = "cleared AI tray"
-				return nil
-			}},
+		action{cat: "Agent", key: "a", on: onRepo, name: named("Send feedback to an agent…"),
+			when:    func(c *actx) bool { return len(c.m.rev.Notes()) > 0 },
+			suggest: func(c *actx) bool { return true },
+			run:     func(c *actx) tea.Cmd { return c.m.sendToAgent() }},
 
 		// Basic file operations in Files view (palette-first)
 		action{cat: "Files", on: onFiles,

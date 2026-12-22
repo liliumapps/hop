@@ -38,6 +38,9 @@ func (m *model) refreshLater() tea.Cmd {
 // refreshNow re-reads git state for what is on screen. all also refreshes
 // history and stashes in the changes view.
 func (m *model) refreshNow(all bool) tea.Cmd {
+	if m.trees.open {
+		return m.loadTrees()
+	}
 	var cmds []tea.Cmd
 	switch m.mode {
 	case modeChanges, modeLog:
@@ -67,8 +70,8 @@ func (m *model) refreshNow(all bool) tea.Cmd {
 		cmds = append(cmds, m.checkPreviewReload())
 		return tea.Batch(cmds...)
 	}
-	for i := m.loff; i < min(len(m.items), m.loff+m.visibleListRows()); i++ {
-		cmds = append(cmds, m.requestStatus(place.RepoOf(m.items[i]), true))
+	for _, p := range m.visiblePlaces() {
+		cmds = append(cmds, m.requestStatus(place.RepoOf(p), true))
 	}
 	return tea.Batch(cmds...)
 }
