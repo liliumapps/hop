@@ -138,48 +138,6 @@ func renderMarkdown(absPath, relPath string, fi os.FileInfo, data []byte, trunca
 	}, nil
 }
 
-// RenderExcerpt renders a compact Glamour excerpt for the Places list README preview.
-func RenderExcerpt(md string, width, maxLines int) []string {
-	if strings.TrimSpace(md) == "" || width < 20 || maxLines <= 0 {
-		return nil
-	}
-	// Cap input so huge READMEs render in a few milliseconds.
-	if len(md) > 4096 {
-		md = md[:4096]
-	}
-	st := liliumGlamourStyle()
-	st.Document.Margin = uintPtr(0)
-	st.H1.BackgroundColor = nil
-	st.H1.Color = strPtr(theme.P().Accent)
-	st.H1.Prefix = ""
-	st.H1.Suffix = ""
-	r, err := glamour.NewTermRenderer(
-		glamour.WithStyles(st),
-		glamour.WithWordWrap(max(20, width-2)),
-		glamour.WithEmoji(),
-		glamour.WithTableWrap(true),
-		glamour.WithColorProfile(termenv.TrueColor),
-	)
-	if err != nil {
-		return nil
-	}
-	out, err := r.Render(strings.ReplaceAll(md, "\r\n", "\n"))
-	if err != nil {
-		return nil
-	}
-	var res []string
-	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
-		if len(res) == 0 && strings.TrimSpace(ansi.Strip(l)) == "" {
-			continue
-		}
-		res = append(res, l)
-		if len(res) >= maxLines {
-			break
-		}
-	}
-	return res
-}
-
 type rawHeading struct {
 	title  string
 	depth  int

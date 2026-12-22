@@ -30,10 +30,14 @@ hop -  /  hop +  back / forward in this shell
 
 ![The places list](docs/screenshots/places.png)
 
-Places are grouped: **Pinned**, then **Needs attention** (repos with changes or
-something to pull or push), then each folder with its repos, nearest first. Type
-to filter; `tab` shows only changed repos. The preview shows changes, recent
-commits, and a README excerpt.
+Places are grouped: **Pinned**, then **Needs attention**, then each folder with its
+repos, nearest first. Needs attention lists up to eight repos: conflicts first, then
+new upstream commits, then changes from the last two weeks. Type to filter; `tab` shows
+only changed repos. The preview shows changes, commits, and the README's opening.
+
+A dot and a number mark changed files, `↑` commits to push, `↓` commits to pull, and `≡`
+stashes. Clean repos are dimmed, a branch shows only when it is not the usual one (`main`,
+`mainline`, …), and the time is the last commit or edit.
 
 - `→` on a folder opens it as a workspace of its repos.
 - `→` on a repo opens **Changes** when dirty, or **Files** when clean (`1` / `2` switches instantly).
@@ -134,10 +138,11 @@ done; a conflicted merge stays for you to resolve, with **Resolve → Abort merg
 
 ![hop with the light theme](docs/screenshots/changes-light.png)
 
-hop follows your terminal's background; set `theme` to `dark` or `light` to choose.
+hop follows your terminal's background; set `theme` to `dark` or `light` to choose. Large windows get
+some space around and between the panes; `compact = true` uses it for content instead.
 
 All optional, in `~/.config/hop/config.toml`. `^k` → "Edit hop settings" creates a
-documented config covering: `theme`, `agent`, extra scan roots, `learn_levels`, `root_markers`,
+documented config covering: `theme`, `compact`, `agent`, extra scan roots, `learn_levels`, `root_markers`,
 `editor`, `opener`, `handoff`, `wide_at`, external `diff` renderer, `file_ignore`,
 `show_ignored`, `preview_wrap`, custom `[[preview]]` renderers, `auto_fetch` (fetch repos on
 screen, and every repo of an opened folder, in the background every interval; off by default),

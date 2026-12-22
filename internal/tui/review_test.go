@@ -310,7 +310,7 @@ func TestWorktreeDashboard(t *testing.T) {
 	write(t, dest, "more.txt", "still working\n")
 	press(m, "esc", "ctrl+t")
 	v := screenText(m)
-	for _, want := range []string{"Worktrees", "agent/one", "+1 commit", "1 changed", "2 worktrees", "more.txt", "agent commit"} {
+	for _, want := range []string{"Worktrees", "agent/one", "+1 commit", "+1 commit  1 ", "2 worktrees", "more.txt", "agent commit"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("missing %q:\n%s", want, v)
 		}
@@ -345,13 +345,13 @@ func TestPlacesGroupsAndFlash(t *testing.T) {
 	m := newModel(Env{Index: place.NewIndex(ps, 1, nil), Usage: place.Usage{}})
 	m.Update(tea.WindowSizeMsg{Width: 90, Height: 20})
 	m.Update(statusMsg{dir: "/w/app/api", st: git.Status{Branch: "main"}})
-	m.Update(statusMsg{dir: "/w/app/web", st: git.Status{Branch: "feat", Files: []git.File{{Path: "x", X: '.', Y: 'M'}}}})
+	m.Update(statusMsg{dir: "/w/app/web", st: git.Status{Branch: "feat", Touched: time.Now(), Files: []git.File{{Path: "x", X: '.', Y: 'M'}}}})
 	v := screenText(m)
 	if strings.Contains(v, "pkg") {
 		t.Errorf("packages stay hidden until searched:\n%s", v)
 	}
-	att, web, app, api := strings.Index(v, "NEEDS ATTENTION"), strings.Index(v, "● web"), strings.Index(v, "app/"), strings.Index(v, "● api")
-	if att < 0 || !(att < web && web < app && app < api) || !strings.Contains(v, "1 to look at  2 repos") {
+	att, web, app, api := strings.Index(v, "NEEDS ATTENTION"), strings.Index(v, "● web"), strings.Index(v, "app/"), strings.Index(v, "    api")
+	if att < 0 || !(att < web && web < app && app < api) || !strings.Contains(v, "1 changed  ·  2 repos") {
 		t.Errorf("order: %d %d %d %d\n%s", att, web, app, api, v)
 	}
 	typeText(m, "pkg")
@@ -447,5 +447,115 @@ func TestPromptShowsTheHunkAsADiff(t *testing.T) {
 	}
 	if !strings.HasPrefix(it.Body, " line Ab\n") || !strings.Contains(it.Body, "-line Ae\n+first edit\n") {
 		t.Errorf("body:\n%s", it.Body)
+	}
+}
+
+func TestPlacesUrgencyAndMergedFolders(t *testing.T) {
+	ps := []place.Place{
+		{Path: "/w", Name: "w", Kind: place.Group},
+		{Path: "/w/ws", Name: "ws", Kind: place.Group, Parent: "/w"},
+		{Path: "/w/ws/src", Name: "src", Kind: place.Group, Parent: "/w/ws"},
+		{Path: "/w/lib", Name: "lib", Kind: place.Repo, Parent: "/w"},
+	}
+	for _, n := range []string{"fresh", "stale", "pulled", "broken", "clean"} {
+		ps = append(ps, place.Place{Path: "/w/ws/src/" + n, Name: n, Kind: place.Repo, Parent: "/w/ws/src"})
+	}
+	m := newModel(Env{Index: place.NewIndex(ps, 1, nil), Usage: place.Usage{}})
+	m.Update(tea.WindowSizeMsg{Width: 180, Height: 30})
+	day := 24 * time.Hour
+	edited := func(ago time.Duration, conflict bool) git.Status {
+		return git.Status{Branch: "mainline", Touched: time.Now().Add(-ago), Files: []git.File{{Path: "x", X: '.', Y: 'M', Conflict: conflict}}}
+	}
+	m.state("/w/ws/src/pulled").newUp = 2
+	for dir, st := range map[string]git.Status{
+		"/w/lib":           {Branch: "main"},
+		"/w/ws/src/fresh":  edited(day, false),
+		"/w/ws/src/stale":  edited(30*day, false),
+		"/w/ws/src/pulled": {Branch: "topic", Behind: 2, Touched: time.Now().Add(-60 * day)},
+		"/w/ws/src/broken": edited(3*day, true),
+		"/w/ws/src/clean":  {Branch: "mainline"},
+	} {
+		m.Update(statusMsg{dir: dir, st: st})
+	}
+	v := strings.Join(m.listBody(90, 28), "\n")
+	v = ansi.Strip(v)
+	at := -1
+	for _, want := range []string{"NEEDS ATTENTION  3", "broken", "pulled", "fresh", "ws/src/", "clean", "stale"} {
+		i := strings.Index(v[at+1:], want)
+		if i < 0 {
+			t.Fatalf("%q missing or out of order:\n%s", want, v)
+		}
+		at += 1 + i
+	}
+	if strings.Count(v, "5 repos") != 1 {
+		t.Errorf("ws/ and ws/src/ hold the same repos and should be one row:\n%s", v)
+	}
+	if strings.Contains(v, "mainline") || !strings.Contains(v, "topic") {
+		t.Errorf("only unusual branches show:\n%s", v)
+	}
+}
+
+func TestSpaceAroundThingsAndClicks(t *testing.T) {
+	m, _ := reviewModel(t)
+	click := func(x, y int) {
+		_, cmd := m.Update(tea.MouseMsg{X: x, Y: y, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+		drive(m, cmd)
+	}
+	// find is where text is on the terminal.
+	find := func(text string) (x, y int) {
+		t.Helper()
+		for y, l := range strings.Split(screenText(m), "\n") {
+			if i := strings.Index(l, text); i >= 0 {
+				return ansi.StringWidth(l[:i]), y
+			}
+		}
+		t.Fatalf("%q is not on screen:\n%s", text, screenText(m))
+		return 0, 0
+	}
+	for _, sz := range [][2]int{{100, 30}, {150, 30}, {100, 40}, {150, 40}} {
+		m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+		press(m, "g", "g")
+		for _, name := range []string{"a.txt", "big.txt"} {
+			x, y := find("M " + name)
+			click(x+2, y)
+			if r, _ := m.currentRow(); r.file.Path != name {
+				t.Errorf("%v: clicking %s selected %q", sz, name, r.file.Path)
+			}
+		}
+		x, y := find("first edit")
+		click(x, y)
+		if text, _ := m.cursorText(); !m.focusDiff || text != "first edit" {
+			t.Errorf("%v: clicking a diff line put the cursor on %q", sz, text)
+		}
+		m.focusDiff = false
+	}
+	second := func() string { return strings.TrimSpace(strings.Split(screenText(m), "\n")[2]) }
+	if l := second(); l != "│" {
+		t.Errorf("a large window has space under the top rule, not %q", l)
+	}
+	m.env.Compact = true
+	m.Update(tea.WindowSizeMsg{Width: 150, Height: 40})
+	if l := second(); !strings.Contains(l, "CHANGES") {
+		t.Errorf("compact starts right under the top rule, not with %q", l)
+	}
+}
+
+func TestChangeLines(t *testing.T) {
+	var files []git.File
+	for _, p := range []string{"docs/a.png", "docs/b.png", "go.sum", "src/main.go", "z.go"} {
+		files = append(files, git.File{Path: p, X: '.', Y: 'M'})
+	}
+	stats := git.Stats{Unstaged: map[string]git.LineStat{"src/main.go": {Added: 3, Removed: 1}}}
+	got := ansi.Strip(strings.Join(changeLines(files, stats, 60, 10), "\n"))
+	at := -1
+	for _, want := range []string{"M src/main.go", "+3 −1", "M z.go", "M docs/", "2 images", "M go.sum"} {
+		i := strings.Index(got, want)
+		if i <= at {
+			t.Fatalf("%q missing or out of order:\n%s", want, got)
+		}
+		at = i
+	}
+	if got := ansi.Strip(strings.Join(changeLines(files, stats, 60, 2), "\n")); !strings.Contains(got, "… 4 more") {
+		t.Errorf("the files left out are counted:\n%s", got)
 	}
 }

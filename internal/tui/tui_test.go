@@ -69,7 +69,7 @@ func TestListAndChanges(t *testing.T) {
 		{Path: repo, Name: "demo", Kind: place.Repo},
 		{Path: "/nowhere/other", Name: "other", Kind: place.Repo},
 	}, 1, nil)
-	m := newModel(Env{Index: ix, Usage: place.Usage{repo: {Count: 1, Last: 1}}})
+	m := newModel(Env{Compact: true, Index: ix, Usage: place.Usage{repo: {Count: 1, Last: 1}}})
 	_, cmd := m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
 	drive(m, cmd)
 
@@ -82,7 +82,7 @@ func TestListAndChanges(t *testing.T) {
 		t.Errorf("input should be the first line:\n%s", view)
 	}
 	// A repo with changes leads, under its heading.
-	if !strings.Contains(lines[2], "NEEDS ATTENTION") || !strings.Contains(lines[3], "demo") || !strings.Contains(lines[3], "1 changed") {
+	if !strings.Contains(lines[2], "NEEDS ATTENTION") || !strings.Contains(lines[3], "demo") || !strings.Contains(lines[3], "demo           1 ") {
 		t.Errorf("best match should be on top:\n%s", view)
 	}
 	if p, _ := m.selected(); p.Path != repo {
@@ -198,7 +198,7 @@ func TestPalette(t *testing.T) {
 	repo := gitRepo(t)
 	ix := place.NewIndex([]place.Place{{Path: repo, Name: "demo", Kind: place.Repo}}, 1, nil)
 	m := newModel(Env{Index: ix, Usage: place.Usage{}})
-	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 44})
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
 	if !m.pal.open {
 		t.Fatal("/ should open the palette with an empty filter")
@@ -356,7 +356,7 @@ func TestGitSidebarAndCommands(t *testing.T) {
 	if m.branchHit.id == "" {
 		t.Fatal("expected clickable bottom branch chip hit bounds")
 	}
-	_, cmd = m.Update(tea.MouseMsg{X: m.branchHit.x0 + 1, Y: m.height - 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	_, cmd = m.Update(tea.MouseMsg{X: m.branchHit.x0 + 1 + m.sp.x, Y: m.height - 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
 	drive(m, cmd)
 	if !m.bp.open {
 		t.Fatal("clicking bottom branch chip should open branch popup")
@@ -481,7 +481,7 @@ func TestWorkspaceDashboard(t *testing.T) {
 		{Path: b, Name: "Beta", Kind: place.Repo, Parent: filepath.Join(ws, "src")},
 		{Path: c, Name: "Gamma", Kind: place.Repo, Parent: filepath.Join(ws, "src")},
 	}, 1, nil)
-	m := newModel(Env{Index: ix, Usage: place.Usage{}})
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, Current: &place.Place{Path: ws, Name: "WS", Kind: place.Group}})
 	_, cmd := m.Update(tea.WindowSizeMsg{Width: 150, Height: 24})
 	drive(m, cmd)
 	for i, p := range m.items {
@@ -499,7 +499,7 @@ func TestWorkspaceDashboard(t *testing.T) {
 	}
 	drive(m, m.previewCmd())
 	view := ansi.Strip(m.View())
-	for _, want := range []string{"src/", "Alpha", "mainline", "1 changed", "2 to look at", "2 of 3 repos need attention", "NEEDS ATTENTION", "CLEAN", "mainline ×3", "RECENT ACTIVITY", "start Gamma"} {
+	for _, want := range []string{"src/", "Alpha", "mainline", "●1", "2 changed  ·  3 repos", "2 of 3 repos need attention", "NEEDS ATTENTION", "CLEAN", "mainline ×3", "RECENT ACTIVITY", "start Gamma"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("dashboard missing %q:\n%s", want, view)
 		}

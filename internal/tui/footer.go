@@ -20,10 +20,10 @@ type hints = [][2]string
 func (m *model) footer() string {
 	m.branchHit = tabHit{}
 	if jl := m.jobLine(); jl != "" {
-		return fit(" "+jl, m.width)
+		return fit("  "+jl, m.width)
 	}
 	if m.flash != "" {
-		return fit(" "+sYellow.Render(m.flash), m.width)
+		return fit("  "+sYellow.Render(m.flash), m.width)
 	}
 	prefix := m.branchChip()
 	left := m.hints()
@@ -58,7 +58,7 @@ func (m *model) branchChip() string {
 		return ""
 	}
 	chip := sCyan.Render("⎇ " + ansi.Truncate(rs.st.Branch, 22, "…"))
-	m.branchHit = tabHit{x0: 0, x1: 2 + lipgloss.Width(chip), id: repo}
+	m.branchHit = tabHit{x0: 0, x1: 3 + lipgloss.Width(chip), id: repo}
 	return chip
 }
 
@@ -258,7 +258,7 @@ func renderFooter(prefix string, left hints, right string, w int) string {
 	if w <= 0 {
 		return ""
 	}
-	inner := max(0, w-2)
+	inner := max(0, w-3)
 	first := 0
 	if len(left) > 0 {
 		first = lipgloss.Width(renderHint(left[0]))
@@ -285,5 +285,5 @@ func renderFooter(prefix string, left hints, right string, w int) string {
 		l += add
 	}
 	gap := max(1, inner-lipgloss.Width(l)-lipgloss.Width(right))
-	return fit(" "+l+strings.Repeat(" ", gap)+right+" ", w)
+	return fit("  "+l+strings.Repeat(" ", gap)+right+" ", w)
 }

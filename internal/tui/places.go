@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -20,7 +21,9 @@ import (
 
 const (
 	attentionCap = 8   // repos listed under NEEDS ATTENTION
-	loadAllMax   = 150 // up to this many repos, every status is loaded
+	loadAllMax   = 400 // up to this many repos, every status is loaded
+
+	recent = 14 * 24 * time.Hour // local work older than this no longer needs attention
 )
 
 // listRow is a display row: a place (index into m.items), a heading, or a gap.
@@ -28,8 +31,10 @@ type listRow struct {
 	item  int // -1 for headings and gaps
 	title string
 	count int
-	group bool // a folder heading its repos
-	path  bool // show the folder the place is in
+	group bool   // a folder heading its repos
+	path  bool   // show the folder the place is in
+	bare  bool   // folder row with nothing below it
+	base  string // folder row: name it from here, as it stands for the folders above it too
 }
 
 func (m *model) filtering() bool { return strings.TrimSpace(m.input.Value()) != "" }
@@ -132,12 +137,11 @@ func (m *model) groupPlaces(places []place.Place, root string) {
 		switch {
 		case m.pinned(p.Path):
 			pins = append(pins, p)
-		case p.Kind == place.Repo && m.attention(p.Path) && len(att) < attentionCap:
-			att = append(att, p)
 		default:
 			rest = append(rest, p)
 		}
 	}
+	att, rest = m.takeAttention(rest)
 	if len(pins) > 0 {
 		m.heading("PINNED", len(pins))
 		for _, p := range pins {
@@ -190,15 +194,53 @@ func (m *model) groupPlaces(places []place.Place, root string) {
 			m.addRow(p, false)
 		}
 	}
+	// A folder whose only content is another folder is shown as one row, "ws/src/".
+	base := map[string]string{}
+	repos := map[string]int{}
+	for _, dir := range order {
+		if folders[dir].self != nil {
+			repos[dir] = len(m.wsRepos(dir))
+		}
+	}
+	merged := map[string]bool{}
+	for _, dir := range order {
+		if folders[dir].self == nil || len(folders[dir].members) > 0 || dir == root {
+			continue
+		}
+		if c := m.env.Current; c != nil && c.Path == dir {
+			continue
+		}
+		into := ""
+		for _, sub := range order {
+			if sub != dir && len(sub) > len(into) && repos[sub] > 0 && repos[sub] == repos[dir] && place.Within(sub, dir) {
+				into = sub
+			}
+		}
+		if into == "" {
+			continue
+		}
+		merged[dir] = true
+		if up := filepath.Dir(dir); base[into] == "" || len(up) < len(base[into]) {
+			base[into] = up
+		}
+	}
+	addFolder := func(dir string) {
+		m.items = append(m.items, *folders[dir].self)
+		m.lrows = append(m.lrows, listRow{item: len(m.items) - 1, group: true, base: base[dir]})
+	}
+	var bare []string // folders with nothing left to list below them
 	for _, dir := range order {
 		f := folders[dir]
-		if dir == root {
+		if dir == root || merged[dir] {
+			continue
+		}
+		if f.self != nil && len(f.members) == 0 {
+			bare = append(bare, dir)
 			continue
 		}
 		gap()
 		if f.self != nil {
-			m.items = append(m.items, *f.self)
-			m.lrows = append(m.lrows, listRow{item: len(m.items) - 1, group: true})
+			addFolder(dir)
 		} else {
 			m.lrows = append(m.lrows, listRow{item: -1, title: tildify(dir), group: true})
 		}
@@ -206,16 +248,65 @@ func (m *model) groupPlaces(places []place.Place, root string) {
 			m.addRow(p, false)
 		}
 	}
+	if len(bare) > 0 {
+		m.heading("MORE FOLDERS", len(bare))
+		for _, dir := range bare {
+			addFolder(dir)
+			m.lrows[len(m.lrows)-1].bare = true
+		}
+	}
 	if len(m.lrows) > 0 && m.lrows[0].item < 0 && m.lrows[0].title == "" {
 		m.lrows = m.lrows[1:]
 	}
 }
 
-// attention reports whether a repo has something to do: changes, commits to
-// push or pull, conflicts, or a failed job.
-func (m *model) attention(repo string) bool {
+// takeAttention moves the repos that need attention out of places, most
+// urgent first and at most attentionCap of them.
+func (m *model) takeAttention(places []place.Place) (att, rest []place.Place) {
+	now := time.Now()
+	for _, p := range places {
+		if p.Kind == place.Repo && m.urgency(p.Path, now) > 0 {
+			att = append(att, p)
+		}
+	}
+	sort.SliceStable(att, func(i, j int) bool {
+		a, b := att[i].Path, att[j].Path
+		if ua, ub := m.urgency(a, now), m.urgency(b, now); ua != ub {
+			return ua > ub
+		}
+		return m.states[a].st.Touched.After(m.states[b].st.Touched)
+	})
+	att = att[:min(len(att), attentionCap)]
+	taken := map[string]bool{}
+	for _, p := range att {
+		taken[p.Path] = true
+	}
+	for _, p := range places {
+		if !taken[p.Path] {
+			rest = append(rest, p)
+		}
+	}
+	return att, rest
+}
+
+// urgency ranks why a repo needs attention: conflicts and failed jobs, then new
+// upstream commits, then recent local work. 0 is nothing to do now.
+func (m *model) urgency(repo string, now time.Time) int {
 	rs := m.states[repo]
-	return rs != nil && rs.loaded && (rs.st.Err != nil || rs.jobErr != "" || needsAttention(rs.st) != "")
+	if rs == nil || !rs.loaded {
+		return 0
+	}
+	switch {
+	case rs.jobErr != "" || (rs.st.Conflicted() && now.Sub(rs.st.Touched) < recent):
+		return 3
+	case rs.newUp > 0:
+		return 2
+	case rs.st.Err != nil: // often just a folder that is gone: after the rest
+		return 1
+	case (rs.st.Dirty() || rs.st.Ahead > 0) && now.Sub(rs.st.Touched) < recent:
+		return 1
+	}
+	return 0
 }
 
 // regroup lays the list out again once statuses are in. The selected row
@@ -274,7 +365,7 @@ func (m *model) rowOf(i int) int {
 // keepListInView scrolls the list so the cursor, and the heading right above
 // it, are visible.
 func (m *model) keepListInView() {
-	h := m.listRows()
+	h := m.bodyHeight()
 	row := m.rowOf(m.cur)
 	top := row
 	for top > 0 && m.lrows[top-1].item < 0 {
@@ -292,7 +383,7 @@ func (m *model) keepListInView() {
 // visiblePlaces are the places on screen.
 func (m *model) visiblePlaces() []place.Place {
 	var out []place.Place
-	for i := m.loff; i < min(len(m.lrows), m.loff+m.listRows()); i++ {
+	for i := m.loff; i < min(len(m.lrows), m.loff+m.bodyHeight()); i++ {
 		if it := m.lrows[i].item; it >= 0 {
 			out = append(out, m.items[it])
 		}
@@ -333,7 +424,7 @@ func defaultBranch(b string) bool {
 	return false
 }
 
-// stateDot is the dot before a place: dim when clean, yellow with changes,
+// stateDot is the dot before a place: none when clean, yellow with changes,
 // red with conflicts or errors.
 func (m *model) stateDot(p place.Place) seg {
 	if p.Kind == place.Unit {
@@ -348,11 +439,11 @@ func (m *model) stateDot(p place.Place) seg {
 	case rs.st.Dirty():
 		return seg{"●", sYellow}
 	}
-	return seg{"●", sDimmer}
+	return seg{" ", plain}
 }
 
-// stateSegs says what a repo needs: "3 changed  ↑2  ↓4 new", or "●3 ↑2 ↓4"
-// when there is no room for words.
+// stateSegs says what a repo needs: "3 changed ↑2 ↓4 new", or "3 ↑2 ↓4 new"
+// without words.
 func (m *model) stateSegs(rs *repoState, words bool) []seg {
 	if rs == nil || (!rs.loaded && rs.busy == "" && rs.jobErr == "") {
 		return nil
@@ -384,7 +475,7 @@ func (m *model) stateSegs(rs *repoState, words bool) []seg {
 	case n > 0 && words:
 		add(fmt.Sprintf("%d changed", n), sYellow)
 	case n > 0:
-		add(fmt.Sprintf("●%d", n), sYellow)
+		add(fmt.Sprintf("%d", n), sYellow)
 	}
 	if st.Ahead > 0 {
 		add(fmt.Sprintf("↑%d", st.Ahead), sGreen)
@@ -427,12 +518,18 @@ func padSegs(ss []seg, w int) []seg {
 	return append(out, seg{strings.Repeat(" ", left), plain})
 }
 
+// colGap is the space between the columns.
+const colGap = 3
+
+// stateMax fits "12 ↑1 ↓3 ≡2"; a rare longer state should not widen every row.
+const stateMax = 12
+
 // listCols are the widths of the list's columns, the same on every row so
 // scrolling does not shift them.
-type listCols struct{ name, branch, state, age int }
+type listCols struct{ name, state, more, age int }
 
 func (m *model) columns(w int) listCols {
-	c := listCols{name: 12, branch: 6, age: 4}
+	c := listCols{name: 12, state: 6, age: 4}
 	for _, lr := range m.lrows {
 		if lr.item < 0 || lr.group {
 			continue
@@ -440,16 +537,40 @@ func (m *model) columns(w int) listCols {
 		p := m.items[lr.item]
 		c.name = max(c.name, lipgloss.Width(m.placeLabel(p)))
 		if rs := m.states[place.RepoOf(p)]; rs != nil && rs.loaded {
-			c.branch = max(c.branch, lipgloss.Width(branchLabel(rs.st)))
+			if rs.busy == "" && rs.jobErr == "" {
+				c.state = max(c.state, segsWidth(m.stateSegs(rs, rs.st.Conflicted())))
+			}
 		}
 	}
-	c.name = min(c.name, max(14, w*36/100))
-	c.branch = min(c.branch, 22, max(8, w*24/100))
+	c.name = min(c.name, max(14, w*42/100))
 	if w < 56 {
 		c.age = 0
 	}
-	c.state = max(8, w-4-c.name-2-c.branch-2-c.age-1)
+	room := w - 4 - c.name - colGap - c.age - 2
+	c.state = max(1, min(c.state, stateMax, room-colGap))
+	c.more = max(0, room-c.state-colGap)
 	return c
+}
+
+// oddBranch is the branch when it is worth noticing: not the usual one.
+func oddBranch(st git.Status) string {
+	if st.Err != nil || (!st.Detached && defaultBranch(st.Branch)) {
+		return ""
+	}
+	return branchLabel(st)
+}
+
+// whereLabel is the folder a place is in. "src" says little, so the folder
+// above it stands in.
+func whereLabel(path string, full bool) string {
+	dir := filepath.Dir(path)
+	if full {
+		return tildify(dir)
+	}
+	if b := filepath.Base(dir); b != "src" {
+		return b
+	}
+	return filepath.Base(filepath.Dir(dir))
 }
 
 func branchLabel(st git.Status) string {
@@ -491,7 +612,7 @@ func (m *model) listBody(w, h int) []string {
 		case lr.item < 0 && lr.title == "":
 			out = append(out, "")
 		case lr.item < 0 && lr.group:
-			out = append(out, fit("  "+sDimmer.Render(tail(lr.title, w-3)), w))
+			out = append(out, fit("  "+sSection.Render(tail(lr.title, w-3)), w))
 		case lr.item < 0:
 			out = append(out, fit("  "+sSection.Render(lr.title)+sDimmer.Render(fmt.Sprintf("  %d", lr.count)), w))
 		case lr.group || m.items[lr.item].Kind == place.Group:
@@ -507,41 +628,48 @@ func (m *model) placeRow(lr listRow, c listCols, w int) string {
 	p := m.items[lr.item]
 	sel := lr.item == m.cur
 	rs := m.states[place.RepoOf(p)]
+	name := sText
+	if rs != nil && rs.loaded && rs.st.Err == nil && needsAttention(rs.st) == "" {
+		name = sDim // nothing going on: step back
+	}
+	gap := seg{strings.Repeat(" ", colGap), plain}
 	segs := []seg{rowCursor(sel, true), m.stateDot(p), {" ", plain}}
-	segs = append(segs, padSegs([]seg{{m.placeLabel(p), plain}}, c.name)...)
-	segs = append(segs, seg{"  ", plain})
-	branch := seg{"", sDimmer}
-	if rs != nil && rs.loaded && rs.st.Err == nil {
-		branch = seg{branchLabel(rs.st), sCyan}
-		if defaultBranch(rs.st.Branch) {
-			branch.style = sDimmer
+	segs = append(segs, padSegs([]seg{{m.placeLabel(p), name}}, c.name)...)
+	segs = append(segs, gap)
+	state := m.stateSegs(rs, rs != nil && rs.st.Conflicted())
+	// A long state (many counts, a job's error) pushes what follows aside.
+	all := c.state + colGap + c.more
+	stateW := min(all, max(c.state, segsWidth(state)))
+	segs = append(segs, padSegs(state, stateW)...)
+	if room := all - stateW - colGap; room > 0 {
+		// An unusual branch, then the folder when it is not in the heading.
+		var more []seg
+		left := room
+		if rs != nil && rs.loaded {
+			if b := oddBranch(rs.st); b != "" {
+				b = fit(b, min(lipgloss.Width(b), left))
+				more = append(more, seg{b, sCyan}, seg{"  ", plain})
+				left -= lipgloss.Width(b) + 2
+			}
 		}
-	}
-	segs = append(segs, padSegs([]seg{branch}, c.branch)...)
-	segs = append(segs, seg{"  ", plain})
-	state := m.stateSegs(rs, true)
-	if segsWidth(state) > c.state {
-		state = m.stateSegs(rs, false)
-	}
-	if room := c.state - segsWidth(state) - 2; lr.path && room >= 8 {
-		dir := filepath.Dir(p.Path)
-		if m.dirtyOnly || !m.filtering() {
-			dir = filepath.Base(dir)
-		} else {
-			dir = tildify(dir)
+		if lr.path && left >= 8 {
+			where := whereLabel(p.Path, m.filtering())
+			if m.filtering() {
+				where = tail(where, left) // a path: its end says most
+			}
+			more = append(more, seg{fit(where, left), sDimmer})
 		}
-		if len(state) > 0 {
-			state = append(state, seg{"  ", plain})
-		}
-		state = append(state, seg{tail(dir, room), sDimmer})
+		segs = append(segs, gap)
+		segs = append(segs, padSegs(more, room)...)
+	} else {
+		segs = append(segs, seg{strings.Repeat(" ", all-stateW), plain})
 	}
-	segs = append(segs, padSegs(state, c.state)...)
 	if c.age > 0 {
 		age := ""
-		if rs != nil && rs.loaded && !rs.st.LastCommit.IsZero() {
-			age = shortAge(rs.st.LastCommit)
+		if rs != nil && rs.loaded && !rs.st.Touched.IsZero() {
+			age = shortAge(rs.st.Touched)
 		}
-		segs = append(segs, seg{fmt.Sprintf(" %*s", c.age-1, age), sDimmer})
+		segs = append(segs, seg{fmt.Sprintf(" %*s ", c.age, age), sDimmer})
 	}
 	return line(w, sel, segs...)
 }
@@ -550,23 +678,45 @@ func (m *model) placeRow(lr listRow, c listCols, w int) string {
 func (m *model) folderRow(lr listRow, w int) string {
 	p := m.items[lr.item]
 	sel := lr.item == m.cur
-	name := p.Name
+	name, up := p.Name, filepath.Dir(p.Path)
+	if lr.base != "" {
+		up = lr.base
+		if rel, err := filepath.Rel(up, p.Path); err == nil {
+			name = filepath.ToSlash(rel)
+		}
+	}
 	if sc, ok := m.scope(); ok {
 		if rel, err := filepath.Rel(sc.Path, p.Path); err == nil {
 			name = filepath.ToSlash(rel)
 		}
 	}
-	att, _, total := m.wsSummary(p.Path)
+	changed, total := 0, 0
+	for _, r := range m.wsRepos(p.Path) {
+		total++
+		if rs := m.states[r]; rs != nil && rs.loaded && rs.st.Dirty() {
+			changed++
+		}
+	}
 	right := []seg{{fmt.Sprintf("%d repo%s", total, plural(total)), sDimmer}}
 	if total == 0 {
 		right[0].text = "no repos"
 	}
-	if att > 0 {
-		right = append([]seg{{fmt.Sprintf("%d to look at", att), sYellow}, {"  ", plain}}, right...)
+	if changed > 0 {
+		right = append([]seg{{fmt.Sprintf("%d changed", changed), sDimmer}, {"  ·  ", sDimmer}}, right...)
 	}
-	left := []seg{rowCursor(sel, true), {name + "/", sText.Bold(true)}}
+	head := sSection
+	if lr.bare {
+		head = sText
+	}
+	if sel {
+		head = plain.Bold(true)
+	}
+	left := []seg{rowCursor(sel, true), {name + "/", head}}
+	if lr.bare {
+		left[1].text = "  " + left[1].text // in line with the repos
+	}
 	room := w - segsWidth(left) - segsWidth(right) - 3
-	if dir := tildify(filepath.Dir(p.Path)); room >= 8 {
+	if dir := tildify(up); room >= 8 {
 		left = append(left, seg{"  " + tail(dir, room-2), sDimmer})
 	}
 	left = padSegs(left, max(1, w-segsWidth(right)-1))

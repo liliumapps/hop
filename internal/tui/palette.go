@@ -266,7 +266,7 @@ func (m *model) openPicker(title string, cs []command) {
 }
 
 func (m *model) openPickerAt(title string, cs []command, cur int) {
-	ti := textinput.New()
+	ti := newInput()
 	ti.Prompt = "/ "
 	ti.PromptStyle = sAccent
 	ti.Placeholder = "filter…"
@@ -479,7 +479,7 @@ func (m *model) paletteBox(w, maxH int) []string {
 	sepLine := border.Render("├") + sDivider.Render(strings.Repeat("─", inner)) + border.Render("┤")
 	var out []string
 	title := " " + m.pal.title + " "
-	out = append(out, border.Render("╭─"+title+strings.Repeat("─", max(0, inner-1-lipgloss.Width(title)))+"╮"))
+	out = append(out, border.Render("╭─")+sTitle.Render(title)+border.Render(strings.Repeat("─", max(0, inner-1-lipgloss.Width(title)))+"╮"))
 	out = append(out, side+fit("  "+m.pal.input.View(), inner)+side)
 	out = append(out, sepLine)
 	n := len(m.pal.shown)
@@ -494,7 +494,7 @@ func (m *model) paletteBox(w, maxH int) []string {
 		hint := c.key
 		hintStyle := sDimmer
 		if c.warn {
-			hint, hintStyle = "⚠ confirm", sYellow
+			hint, hintStyle = "⚠", sYellow
 		}
 		nameW := inner - 2 - catW - lipgloss.Width(hint) - 3
 		sel := i == m.pal.cur

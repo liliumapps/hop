@@ -191,7 +191,7 @@ func (m *model) View() string {
 	if m.quitting || m.width == 0 {
 		return ""
 	}
-	return m.withHelp(m.withBranchPopup(m.withFinder(m.withPalette(m.withPrompt(m.frame())))))
+	return m.withMargins(m.withHelp(m.withBranchPopup(m.withFinder(m.withPalette(m.withPrompt(m.frame()))))))
 }
 
 // withPrompt draws an open prompt (a question or a text box) over the last

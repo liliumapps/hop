@@ -77,6 +77,7 @@ type Env struct {
 	Review  *review.Store // reviewed marks and feedback; nil keeps them in memory
 	SnapDir string        // where snapshots go; "" turns them (and undo) off
 	Agent   string        // agent that gets feedback (launch.Agents setting)
+	Compact bool          // no extra space around and between things
 
 	OpenDir    string // start directly in a repo or folder view
 	OpenView   string // explicit view ID to open ("changes", "files", "log", "search", custom...)
@@ -139,6 +140,7 @@ type model struct {
 	st       *state.Store
 	ix       *place.Index
 	width    int
+	sp       spacing // the empty space around and between things
 	height   int
 	flash    string
 	flashSeq int
@@ -279,7 +281,7 @@ func newModel(env Env) *model {
 	if env.Workers < 1 {
 		env.Workers = 4
 	}
-	ti := textinput.New()
+	ti := newInput()
 	ti.Prompt = "› "
 	ti.PromptStyle = sAccent
 	ti.Placeholder = "type to filter"
@@ -291,7 +293,7 @@ func newModel(env Env) *model {
 	if st == nil {
 		st = state.New()
 	}
-	lf := textinput.New()
+	lf := newInput()
 	lf.Prompt = "/ "
 	lf.PromptStyle = sAccent
 	lf.Placeholder = "filter commits"
@@ -300,6 +302,7 @@ func newModel(env Env) *model {
 		rev, _ = review.Open("")
 	}
 	m := &model{
+		sp:          spacing{gutter: 1},
 		env:         env,
 		rev:         rev,
 		snapMu:      map[string]*sync.Mutex{},
@@ -369,9 +372,6 @@ func (m *model) Init() tea.Cmd {
 }
 
 // ---- list ----
-
-// bodyHeight is a repo view's body: all but the top bar, top/bottom rules, and footer.
-func (m *model) bodyHeight() int { return max(1, m.height-4) }
 
 // inChanges reports whether the changes view shows repo.
 func (m *model) inChanges(repo string) bool {
@@ -587,7 +587,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width, m.height = msg.Width, msg.Height
+		m.resize(msg.Width, msg.Height)
 		switch m.mode {
 		case modeChanges, modeLog:
 			m.relayout()
@@ -671,11 +671,18 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		pv := msg.pv
 		m.previews[msg.path] = &pv
 		if p, ok := m.ix.Get(msg.path); ok {
-			return m, m.maybeAutoFetch(place.RepoOf(p), pv.fetched)
+			return m, tea.Batch(m.maybeAutoFetch(place.RepoOf(p), pv.fetched), m.previewStats(p))
+		}
+		return m, nil
+
+	case previewStatsMsg:
+		if pv := m.previews[msg.path]; pv != nil && pv.statsFor == msg.print {
+			pv.stats = msg.stats
 		}
 		return m, nil
 
 	case tea.MouseMsg:
+		msg = m.inFrame(msg)
 		// Modals and prompts capture mouse input so clicks/scroll never leak underneath.
 		if m.prompt.active {
 			return m, nil
@@ -696,7 +703,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.finderMouse(msg)
 		}
 		if m.trees.open {
-			return m.treesMouse(msg)
+			return m.treesMouse(m.inBody(msg, false))
 		}
 		if m.mode != modeList && msg.Y == 0 && msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress {
 			if cmd, ok := m.handleTopBarClick(msg.X); ok {
@@ -713,6 +720,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, cmd
 			}
 		}
+		msg = m.inBody(msg, m.mode != modeList)
 		switch m.mode {
 		case modeFiles:
 			return m.filesMouse(msg)
@@ -1060,9 +1068,9 @@ func (m *model) updateList(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "down", "ctrl+n", "ctrl+j":
 		m.cur = min(len(m.items)-1, m.cur+1)
 	case "pgup":
-		m.cur = max(0, m.cur-max(1, m.listRows()-2))
+		m.cur = max(0, m.cur-max(1, m.bodyHeight()-2))
 	case "pgdown":
-		m.cur = max(0, min(len(m.items)-1, m.cur+max(1, m.listRows()-2)))
+		m.cur = max(0, min(len(m.items)-1, m.cur+max(1, m.bodyHeight()-2)))
 	case "right":
 		if p, ok := m.selected(); ok && m.input.Position() == len(m.input.Value()) {
 			if p.Kind == place.Group {

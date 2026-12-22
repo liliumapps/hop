@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -22,7 +21,6 @@ import (
 
 const (
 	treeCommits   = 8
-	treeMaxStats  = 300 // changed files checked for the last edit
 	treesMaxRepos = 200
 )
 
@@ -138,24 +136,11 @@ func (m *model) loadTrees() tea.Cmd {
 
 func readTree(ctx context.Context, t *treeRow) {
 	t.st = git.GetStatus(ctx, t.wt.Path)
-	t.touched = t.st.LastCommit
+	t.touched = t.st.Touched
 	if t.st.Err != nil {
 		return
 	}
 	t.stats = git.ReadStats(ctx, t.wt.Path, t.st.Files)
-	for i, f := range t.st.Files {
-		if i == treeMaxStats {
-			break
-		}
-		p := filepath.Join(t.wt.Path, filepath.FromSlash(f.Path))
-		fi, err := os.Lstat(p)
-		if err != nil {
-			fi, err = os.Stat(filepath.Dir(p)) // deleted: when its folder changed
-		}
-		if err == nil && fi.ModTime().After(t.touched) {
-			t.touched = fi.ModTime()
-		}
-	}
 	if t.base != "" && t.base != t.wt.Branch {
 		t.beyond = git.Beyond(ctx, t.wt.Path, t.base)
 	}
@@ -212,7 +197,7 @@ func (m *model) moveTree(d int) {
 		return
 	}
 	m.trees.cur = idx[max(0, min(len(idx)-1, at+d))]
-	h := m.listRows()
+	h := m.bodyHeight()
 	top := m.trees.cur
 	if m.trees.rows[top-1].heading {
 		top--
@@ -245,9 +230,9 @@ func (m *model) updateTrees(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "down", "j", "ctrl+n", "ctrl+j":
 		m.moveTree(1)
 	case "pgup", "ctrl+u":
-		m.moveTree(-m.listRows() / 2)
+		m.moveTree(-m.bodyHeight() / 2)
 	case "pgdown", "ctrl+d":
-		m.moveTree(m.listRows() / 2)
+		m.moveTree(m.bodyHeight() / 2)
 	case "home":
 		m.moveTree(-len(m.trees.rows))
 	case "end", "G":
@@ -317,7 +302,7 @@ func (m *model) treesMouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 		m.moveTree(1)
 	case tea.MouseButtonLeft:
 		i := m.trees.off + e.Y - 2
-		if e.Action != tea.MouseActionPress || e.Y < 2 || e.Y >= 2+m.listRows() || e.X >= m.listWidth() ||
+		if e.Action != tea.MouseActionPress || e.Y < 2 || e.Y >= 2+m.bodyHeight() || e.X >= m.listWidth() ||
 			i >= len(m.trees.rows) || m.trees.rows[i].heading {
 			break
 		}
@@ -347,7 +332,7 @@ func (m *model) viewTrees() string {
 	} else if sc, ok := m.scope(); ok {
 		where = sc.Name
 	}
-	top := " " + sTitle.Render("hop") + sDimmer.Render(" › ") + sText.Bold(true).Render("Worktrees")
+	top := "  " + sTitle.Render("hop") + sDimmer.Render(" › ") + sText.Bold(true).Render("Worktrees")
 	if where != "" {
 		top += sDim.Render("  " + where)
 	}
@@ -358,34 +343,12 @@ func (m *model) viewTrees() string {
 			right += sDimmer.Render("  ·  ") + sYellow.Render(fmt.Sprintf("%d with changes", busy))
 		}
 	}
-	h, lw := m.listRows(), m.listWidth()
-	left := m.treeList(lw, h)
+	h, lw := m.bodyHeight(), m.listWidth()
 	var side []string
-	splitAt := -1
 	if m.showPreview() {
-		side = m.treeDetail(m.width-lw-3, h)
-		splitAt = lw + 1
+		side = m.treeDetail(m.width-lw-m.betweenPanes(), h)
 	}
-	lines := []string{joinEnds(top, right, m.width), hRule(m.width, splitAt, "┬")}
-	for i := 0; i < h; i++ {
-		l, r := "", ""
-		if i < len(left) {
-			l = left[i]
-		}
-		if i < len(side) {
-			r = side[i]
-		}
-		if splitAt < 0 {
-			lines = append(lines, fit(l, m.width))
-			continue
-		}
-		lines = append(lines, fit(l, lw)+sDivider.Render(" │ ")+r)
-	}
-	bottom := [2]string{hRule(m.width, splitAt, "┴"), m.footer()}
-	if m.prompt.active {
-		bottom = m.promptLines()
-	}
-	return strings.Join(append(lines, bottom[0], bottom[1]), "\n")
+	return m.screen(joinEnds(top, right, m.width), m.treeList(lw, h), side, lw)
 }
 
 func (m *model) treeList(w, h int) []string {
@@ -407,12 +370,12 @@ func (m *model) treeList(w, h int) []string {
 	}
 	nameW = min(nameW, max(14, w*36/100))
 	brW = min(brW, max(8, w*26/100))
-	stW := max(8, w-4-nameW-2-brW-2-5)
+	stW := max(8, w-4-nameW-2-brW-2-6)
 	var out []string
 	for i := m.trees.off; i < len(m.trees.rows) && len(out) < h; i++ {
 		r := m.trees.rows[i]
 		if r.heading {
-			out = append(out, fit("  "+sText.Bold(true).Render(filepath.Base(r.repo))+sDimmer.Render("  "+tildify(filepath.Dir(r.repo))), w))
+			out = append(out, fit("  "+sSection.Render(filepath.Base(r.repo))+sDimmer.Render("  "+tildify(filepath.Dir(r.repo))), w))
 			continue
 		}
 		dot := seg{"●", sDimmer}
@@ -421,12 +384,14 @@ func (m *model) treeList(w, h int) []string {
 			dot.style = sRed
 		case r.st.Dirty():
 			dot.style = sYellow
+		default:
+			dot.text = " "
 		}
 		br := seg{treeBranch(r.wt), sCyan}
 		if defaultBranch(r.wt.Branch) {
 			br.style = sDimmer
 		}
-		state := m.stateSegs(&repoState{st: r.st, loaded: true, busy: m.state(r.wt.Path).busy}, stW >= 22)
+		state := m.stateSegs(&repoState{st: r.st, loaded: true, busy: m.state(r.wt.Path).busy}, r.st.Conflicted())
 		if r.beyond > 0 {
 			state = append([]seg{{fmt.Sprintf("+%d commit%s  ", r.beyond, plural(r.beyond)), sGreen}}, state...)
 		}
@@ -440,7 +405,7 @@ func (m *model) treeList(w, h int) []string {
 		segs = append(segs, padSegs([]seg{br}, brW)...)
 		segs = append(segs, seg{"  ", plain})
 		segs = append(segs, padSegs(state, stW)...)
-		segs = append(segs, seg{fmt.Sprintf(" %4s", age), sDim})
+		segs = append(segs, seg{fmt.Sprintf(" %4s ", age), sDimmer})
 		out = append(out, line(w, i == m.trees.cur, segs...))
 	}
 	return out
@@ -474,42 +439,18 @@ func (m *model) treeDetail(w, h int) []string {
 	if len(r.st.Files) == 0 {
 		add(sGreen.Render("✓") + sDim.Render(" nothing uncommitted"))
 	} else {
-		add(sSection.Render("CHANGES") + sDimmer.Render(fmt.Sprintf("  %d", len(r.st.Files))))
-		room := max(3, h-len(out)-min(len(r.commits), 5)-3)
-		for i, f := range r.st.Files {
-			if i == room && len(r.st.Files) > room {
-				add(sDimmer.Render(fmt.Sprintf("  … %d more", len(r.st.Files)-i)))
-				break
-			}
-			code := f.Y
-			switch {
-			case f.Conflict:
-				code = 'U'
-			case f.Untrack:
-				code = '?'
-			case f.Y == '.':
-				code = f.X
-			}
-			a, b := r.stats.Unstaged[f.Path], r.stats.Staged[f.Path]
-			st := statText(git.LineStat{Added: a.Added + b.Added, Removed: a.Removed + b.Removed})
-			left := "  " + statusStyle(code).Render(string(code)) + " " + tail(f.Path, max(4, w-7-segsWidth(st)))
-			out = append(out, joinEnds(" "+left, renderSegs(st), w))
+		var sum git.LineStat
+		for _, f := range r.st.Files {
+			s := fileTotal(r.stats, f.Path)
+			sum.Added, sum.Removed = sum.Added+s.Added, sum.Removed+s.Removed
 		}
+		out = append(out, joinEnds(" "+sSection.Render("CHANGES")+sDimmer.Render(fmt.Sprintf("  %d", len(r.st.Files))), renderSegs(statText(sum)), w))
+		out = append(out, changeLines(r.st.Files, r.stats, w, max(3, h-len(out)-min(len(r.commits), 5)-2))...)
 	}
 	if len(r.commits) > 0 && h-len(out) > 2 {
 		add("")
 		add(sSection.Render("RECENT COMMITS"))
-		for i, c := range r.commits {
-			if len(out) >= h {
-				break
-			}
-			mark := "  "
-			if i < r.beyond {
-				mark = sGreen.Render("+ ")
-			}
-			when := shortWhen(c.When)
-			add(mark + fit(c.Subject, max(4, w-6-visibleWidth(when))) + "  " + sDim.Render(when))
-		}
+		out = append(out, commitLines(r.commits, r.beyond, "", w, h-len(out))...)
 	}
 	return out[:min(len(out), h)]
 }

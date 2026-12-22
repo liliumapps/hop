@@ -65,7 +65,7 @@ type (
 )
 
 func newSearchState() searchState {
-	ti := textinput.New()
+	ti := newInput()
 	ti.Prompt = "› "
 	ti.PromptStyle = sAccent
 	ti.Placeholder = "text, or text -- *.go"
@@ -617,48 +617,9 @@ func (m *model) searchMouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) viewSearchFrame() string {
-	h := m.bodyHeight()
-	body := m.viewSearchBody(h)
-	for len(body) < h {
-		body = append(body, "")
-	}
-	splitAt := -1
-	if sw := m.sideWidth(); sw > 0 {
-		splitAt = sw + 1
-	}
-	bottom := [2]string{hRule(m.width, splitAt, "┴"), m.footer()}
-	if m.prompt.active {
-		bottom = m.promptLines()
-	}
-	lines := make([]string, 0, h+4)
-	lines = append(lines, m.topBar(), hRule(m.width, splitAt, "┬"))
-	lines = append(lines, body[:h]...)
-	lines = append(lines, bottom[0], bottom[1])
-	return strings.Join(lines, "\n")
-}
-
-func (m *model) viewSearchBody(h int) []string {
-	sw, dw := m.sideWidth(), m.diffWidth()
-	left := m.searchSidebar(sw, h)
-	right := m.renderPreviewPane(dw, h, m.sr.focusRight, false)
-	out := make([]string, h)
-	div := sDivider.Render(" │ ")
-	for i := 0; i < h; i++ {
-		r := ""
-		if i < len(right) {
-			r = right[i]
-		}
-		if sw == 0 {
-			out[i] = r
-			continue
-		}
-		l := strings.Repeat(" ", sw)
-		if i < len(left) {
-			l = left[i]
-		}
-		out[i] = l + div + r
-	}
-	return out
+	h, sw := m.bodyHeight(), m.sideWidth()
+	right := m.renderPreviewPane(m.diffWidth(), h-m.sp.gap, m.sr.focusRight, false)
+	return m.screen(m.topBar(), m.searchSidebar(sw, h), m.underTitle(right), sw)
 }
 
 func (m *model) searchSidebar(w, h int) []string {

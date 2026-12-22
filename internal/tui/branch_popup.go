@@ -304,7 +304,7 @@ func (m *model) branchPopupLines() []string {
 	border := sBox
 	side := border.Render("│")
 	titleText := " Branch · " + filepath.Base(repo) + " "
-	top := border.Render("╭─" + titleText + strings.Repeat("─", max(0, iw-1-lipgloss.Width(titleText))) + "╮")
+	top := border.Render("╭─") + sTitle.Render(titleText) + border.Render(strings.Repeat("─", max(0, iw-1-lipgloss.Width(titleText)))+"╮")
 	mid := border.Render("├") + sDivider.Render(strings.Repeat("─", iw)) + border.Render("┤")
 	bot := border.Render("╰" + strings.Repeat("─", iw) + "╯")
 	wrap := func(s string) string { return side + fit(s, iw) + side }

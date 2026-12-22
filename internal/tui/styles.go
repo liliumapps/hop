@@ -1,14 +1,15 @@
 package tui
 
 import (
+	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/liliumapps/hop/internal/diffview"
 	"github.com/liliumapps/hop/internal/theme"
 )
 
-// Colours and styles, set from the active theme. Violet marks only what has
-// the focus or is selected; everything else is neutral or a state colour.
+// Colours and styles, set from the active theme. Violet marks what has
+// the focus or is selected, and the headings that group a list; everything else is neutral or a state colour.
 var (
 	cSelBg, cSelFg, cSelSubFg, cSelMutedFg, cUnfocusedBg lipgloss.Color
 	cDim, cDimmer                                        lipgloss.Color
@@ -49,11 +50,18 @@ func applyTheme() {
 	sGreen, sYellow, sRed, sCyan, sOrange = fg(p.Green), fg(p.Yellow), fg(p.Red), fg(p.Cyan), fg(p.Orange)
 	sNew = fg(p.Red).Bold(true)
 	sAccent = fg(p.Accent)
-	sSection = fg(p.Dim).Bold(true)
+	sSection = fg(p.Accent).Bold(true)
 	sKey = fg(p.Text).Bold(true)
 	sErr = fg(p.Red)
 	sDivider = fg(p.Border)
 	sBox = fg(p.BoxBorder)
+}
+
+// newInput is a text input whose placeholder is readable on any background.
+func newInput() textinput.Model {
+	ti := textinput.New()
+	ti.PlaceholderStyle = sDimmer
+	return ti
 }
 
 func paneTitleStyle(focused bool) lipgloss.Style {
@@ -65,7 +73,7 @@ func paneTitleStyle(focused bool) lipgloss.Style {
 
 func sideHeaderStyle(focused bool) lipgloss.Style {
 	if focused {
-		return sText.Bold(true)
+		return sSection
 	}
 	return sTitleDim
 }

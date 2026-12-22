@@ -79,7 +79,7 @@ func (m *model) openQuickOpen() tea.Cmd {
 		return nil
 	}
 	m.saveProjectState()
-	ti := textinput.New()
+	ti := newInput()
 	ti.Prompt = "› "
 	ti.PromptStyle = sAccent
 	ti.Placeholder = "recent files · type to search"
@@ -239,7 +239,7 @@ func (m *model) finderBox(w, maxH int) []string {
 		title = " Recent Files · " + filepath.Base(m.find.root) + " "
 	}
 	out := []string{
-		border.Render("╭─" + title + strings.Repeat("─", max(0, inner-1-lipgloss.Width(title))) + "╮"),
+		border.Render("╭─") + sTitle.Render(title) + border.Render(strings.Repeat("─", max(0, inner-1-lipgloss.Width(title)))+"╮"),
 		side + fit("  "+m.find.input.View(), inner) + side,
 		sepLine,
 	}

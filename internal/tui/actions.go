@@ -86,7 +86,7 @@ type action struct {
 	when    func(c *actx) bool   // nil: always on its screens
 	suggest func(c *actx) bool   // listed first when the palette opens
 	confirm func(c *actx) string // a question asked first; "" or nil runs right away
-	warn    bool                 // marked "⚠ confirm" (set automatically with confirm)
+	warn    bool                 // marked "⚠" (set automatically with confirm)
 	run     func(c *actx) tea.Cmd
 }
 

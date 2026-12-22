@@ -17,7 +17,6 @@ import (
 
 	"github.com/liliumapps/hop/internal/git"
 	"github.com/liliumapps/hop/internal/place"
-	"github.com/liliumapps/hop/internal/preview"
 )
 
 // A folder of repos (a workspace) gets a dashboard: aligned columns in the
@@ -191,7 +190,7 @@ func formatCompactSize(n int64) string {
 
 // wsPreviewBody renders the redesigned Home folder preview: a tight 2-line split
 // header with health rollup, color-coded repo status chips, compact clean-repo
-// summary, tight Recent Activity columns, Branches, non-git Contents, and README.
+// summary, tight Recent Activity columns, Branches, and non-git Contents.
 func (m *model) wsPreviewBody(p place.Place, w, h int) []string {
 	iw := max(1, w-1)
 	var out []string
@@ -275,7 +274,7 @@ func (m *model) wsPreviewBody(p place.Place, w, h int) []string {
 		}
 	}
 
-	// Row 0 & Row 1: compact left/right-split folder header + hairline rule.
+	// Row 0 & Row 1: compact left/right-split folder header + the README's opening.
 	left0 := " " + sTitle.Render(p.Name) + sDimmer.Render("  folder")
 	left1 := " " + sDim.Render(tildify(p.Path))
 	var right0, right1 string
@@ -285,7 +284,7 @@ func (m *model) wsPreviewBody(p place.Place, w, h int) []string {
 		case loaded < len(repos):
 			r0 = append(r0, sDimmer.Render(fmt.Sprintf("%d/%d loaded", loaded, len(repos))))
 		case dirtyRepos > 0:
-			r0 = append(r0, sYellow.Render(fmt.Sprintf("%d dirty", dirtyRepos)))
+			r0 = append(r0, sYellow.Render(fmt.Sprintf("%d changed", dirtyRepos)))
 		default:
 			r0 = append(r0, sGreen.Render("all clean"))
 		}
@@ -296,7 +295,7 @@ func (m *model) wsPreviewBody(p place.Place, w, h int) []string {
 			r1 = append(r1, sGreen.Render(fmt.Sprintf("↑%d push", pushRepos)))
 		}
 		if pullRepos > 0 {
-			r1 = append(r1, sRed.Render(fmt.Sprintf("↓%d pull", pullRepos)))
+			r1 = append(r1, sCyan.Render(fmt.Sprintf("↓%d pull", pullRepos)))
 		}
 		if newRepos > 0 {
 			r1 = append(r1, sNew.Render(fmt.Sprintf("%d new", newRepos)))
@@ -335,10 +334,16 @@ func (m *model) wsPreviewBody(p place.Place, w, h int) []string {
 	} else {
 		out = append(out, fit(left1, w))
 	}
-	add(sDivider.Render(strings.Repeat("─", max(0, iw-1))))
+	if pv != nil && pv.lead != "" {
+		add("")
+		for _, l := range wrap(pv.lead, min(iw-2, leadWidth), leadLines) {
+			add(sDim.Render(l))
+		}
+	}
+	add("")
 
 	if len(repos) == 0 {
-		m.wsNonGitBody(ws, pv, iw, h, &out, add, section)
+		m.wsNonGitBody(ws, iw, h, &out, add)
 		if len(out) > h {
 			out = out[:h]
 		}
@@ -461,12 +466,8 @@ func (m *model) wsPreviewBody(p place.Place, w, h int) []string {
 			for i := 0; i < maxRecent && rem() > 0; i++ {
 				x := list[i]
 				when := shortWhen(x.c.When)
-				hash := x.c.Hash
-				if len(hash) > 7 {
-					hash = hash[:7]
-				}
-				subjW := max(4, iw-2-rcW-2-8-lipgloss.Width(when)-3)
-				add("  " + fit(x.name, rcW) + "  " + sOrange.Render(fit(hash, 7)) + " " + fit(x.c.Subject, subjW) + "  " + sDim.Render(when))
+				subjW := max(4, iw-2-rcW-2-lipgloss.Width(when)-3)
+				add("  " + fit(x.name, rcW) + "  " + fit(x.c.Subject, subjW) + "  " + sDim.Render(when))
 			}
 		}
 	}
@@ -510,28 +511,13 @@ func (m *model) wsPreviewBody(p place.Place, w, h int) []string {
 		}
 	}
 
-	// 5) README excerpt if remaining space permits
-	if pv != nil && pv.readme != "" && rem() >= 4 {
-		section("README", "")
-		bodyRem := rem()
-		if pv.readmeIsMD {
-			for _, l := range preview.RenderExcerpt(pv.readme, iw-2, min(bodyRem, 10)) {
-				add("  " + l)
-			}
-		} else {
-			for _, l := range wrap(pv.readme, iw-2, min(bodyRem, 6)) {
-				add("  " + sDim.Render(l))
-			}
-		}
-	}
-
 	if len(out) > h {
 		out = out[:h]
 	}
 	return out
 }
 
-func (m *model) wsNonGitBody(ws *wsInfo, pv *previewCache, iw, h int, out *[]string, add func(string), section func(string, string)) {
+func (m *model) wsNonGitBody(ws *wsInfo, iw, h int, out *[]string, add func(string)) {
 	rem := func() int { return h - len(*out) }
 	if ws == nil || ws.loading {
 		add(sDim.Render("loading folder…"))
@@ -541,11 +527,7 @@ func (m *model) wsNonGitBody(ws *wsInfo, pv *previewCache, iw, h int, out *[]str
 		add(sDimmer.Render("(empty folder)"))
 	} else {
 		add(sSection.Render("CONTENTS"))
-		reserveReadme := 0
-		if pv != nil && pv.readme != "" && rem() >= 8 {
-			reserveReadme = min(7, rem()/2)
-		}
-		availRows := max(1, rem()-reserveReadme)
+		availRows := max(1, rem())
 		twoCol := iw >= 46 && len(ws.entries) > 1
 		shown := 0
 		if twoCol {
@@ -582,19 +564,6 @@ func (m *model) wsNonGitBody(ws *wsInfo, pv *previewCache, iw, h int, out *[]str
 			add(sDimmer.Render(fmt.Sprintf("  … %d more   ^p browse files", totalItems-shown)))
 		}
 	}
-	if pv != nil && pv.readme != "" && rem() >= 4 {
-		section("README", "")
-		bodyRem := rem()
-		if pv.readmeIsMD {
-			for _, l := range preview.RenderExcerpt(pv.readme, iw-2, min(bodyRem, 12)) {
-				add("  " + l)
-			}
-		} else {
-			for _, l := range wrap(pv.readme, iw-2, min(bodyRem, 6)) {
-				add("  " + sDim.Render(l))
-			}
-		}
-	}
 }
 
 func formatFolderCell(e folderEntry, w int) string {
@@ -622,7 +591,7 @@ func formatRepoStatusChips(st git.Status, newUp, maxW int) string {
 		if newUp > 0 {
 			parts = append(parts, sNew.Render(fmt.Sprintf("↓%d new", st.Behind)))
 		} else {
-			parts = append(parts, sRed.Render(fmt.Sprintf("↓%d", st.Behind)))
+			parts = append(parts, sCyan.Render(fmt.Sprintf("↓%d", st.Behind)))
 		}
 	}
 	if st.Stashes > 0 {

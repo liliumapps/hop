@@ -58,7 +58,7 @@ type filesMsg struct {
 }
 
 func newFilesState(showIgnored bool) filesState {
-	ti := textinput.New()
+	ti := newInput()
 	ti.Prompt = "/ "
 	ti.PromptStyle = sAccent
 	ti.Placeholder = "filter files"
@@ -946,53 +946,14 @@ func (m *model) filesMouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) viewFilesFrame() string {
-	h := m.bodyHeight()
-	body := m.viewFilesBody(h)
-	for len(body) < h {
-		body = append(body, "")
-	}
-	splitAt := -1
-	if sw := m.sideWidth(); sw > 0 {
-		splitAt = sw + 1
-	}
-	bottom := [2]string{hRule(m.width, splitAt, "┴"), m.footer()}
-	if m.prompt.active {
-		bottom = m.promptLines()
-	}
-	lines := make([]string, 0, h+4)
-	lines = append(lines, m.topBar(), hRule(m.width, splitAt, "┬"))
-	lines = append(lines, body[:h]...)
-	lines = append(lines, bottom[0], bottom[1])
-	return strings.Join(lines, "\n")
-}
-
-func (m *model) viewFilesBody(h int) []string {
-	sw, dw := m.sideWidth(), m.diffWidth()
-	left := m.filesSidebar(sw, h)
+	h, sw, dw := m.bodyHeight(), m.sideWidth(), m.diffWidth()
 	var right []string
 	if m.filesDiff {
-		right = m.renderFilesDiffPane(dw, h)
+		right = m.renderFilesDiffPane(dw, h-m.sp.gap)
 	} else {
-		right = m.renderPreviewPane(dw, h, m.fs.focusPreview, false)
+		right = m.renderPreviewPane(dw, h-m.sp.gap, m.fs.focusPreview, false)
 	}
-	out := make([]string, h)
-	div := sDivider.Render(" │ ")
-	for i := 0; i < h; i++ {
-		r := ""
-		if i < len(right) {
-			r = right[i]
-		}
-		if sw == 0 {
-			out[i] = r
-			continue
-		}
-		l := strings.Repeat(" ", sw)
-		if i < len(left) {
-			l = left[i]
-		}
-		out[i] = l + div + r
-	}
-	return out
+	return m.screen(m.topBar(), m.filesSidebar(sw, h), m.underTitle(right), sw)
 }
 
 func (m *model) filesSidebar(w, h int) []string {

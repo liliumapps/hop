@@ -170,13 +170,13 @@ func (m *model) handleDividerDrag(e tea.MouseMsg) (tea.Cmd, bool) {
 	sw := m.sideWidth()
 	switch e.Action {
 	case tea.MouseActionPress:
-		if e.Button == tea.MouseButtonLeft && e.Y >= 2 && e.Y < 2+m.bodyHeight() && e.X >= sw && e.X <= sw+2 {
+		if e.Button == tea.MouseButtonLeft && e.Y >= 2 && e.Y < m.height-2 && e.X >= sw && e.X < sw+m.betweenPanes() {
 			m.draggingSide = true
 			return nil, true
 		}
 	case tea.MouseActionMotion:
 		if m.draggingSide {
-			m.sideW = m.clampSideWidth(e.X - 1)
+			m.sideW = m.clampSideWidth(e.X - m.sp.gutter)
 			if m.mode == modeChanges || m.mode == modeLog || (m.mode == modeFiles && m.filesDiff) {
 				m.relayout()
 			}

@@ -626,6 +626,14 @@ func DiscardUnstaged(ctx context.Context, dir string, untracked bool) error {
 
 // ---- worktrees ----
 
+// UserName is who commits in dir are by, "" when not set.
+func UserName(ctx context.Context, dir string) string {
+	ctx, cancel := quick(ctx)
+	defer cancel()
+	out, _ := runIn(ctx, dir, "", "config", "user.name")
+	return strings.TrimSpace(out)
+}
+
 // Worktree describes one git worktree attached to a repository.
 type Worktree struct {
 	Path     string

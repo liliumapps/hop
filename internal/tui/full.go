@@ -1,8 +1,6 @@
 package tui
 
 import (
-	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,9 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/liliumapps/hop/internal/git"
 	"github.com/liliumapps/hop/internal/place"
-	"github.com/liliumapps/hop/internal/preview"
 )
 
 // The list screen: the list on the left, a preview of the selected place on
@@ -21,12 +17,10 @@ import (
 // fit.
 
 const (
-	fullCap        = 300 // places kept in the full-screen list
-	previewMinW    = 100 // terminal width below which the preview is hidden
-	previewCommits = 5
-	previewFiles   = 6
-	previewRepos   = 12
-	doubleClick    = 400 * time.Millisecond
+	fullCap      = 300 // places kept in the full-screen list
+	previewMinW  = 100 // terminal width below which the preview is hidden
+	previewRepos = 12
+	doubleClick  = 400 * time.Millisecond
 )
 
 // scope is a folder opened with →: the list shows only what is inside it.
@@ -82,27 +76,8 @@ func (m *model) breadcrumb() string {
 	return sText.Bold(true).Render(strings.Join(parts, " › ")) + " "
 }
 
-type previewCache struct {
-	commits    []git.Commit
-	fetched    time.Time
-	readme     string
-	readmeIsMD bool
-	loading    bool
-	err        error
-}
-
-type previewMsg struct {
-	path string
-	pv   previewCache
-}
-
 // limit is how many places the list keeps.
 func (m *model) limit() int { return fullCap }
-
-// listRows is the height of the list body between the top and bottom hairline rules.
-func (m *model) listRows() int {
-	return max(1, m.height-4) // input line, top rule, bottom rule, footer
-}
 
 func (m *model) showPreview() bool { return m.width >= previewMinW }
 
@@ -131,25 +106,14 @@ func (m *model) previewCmd() tea.Cmd {
 	if pv := m.previews[p.Path]; pv == nil {
 		m.previews[p.Path] = &previewCache{loading: true}
 		path, repo, unit := p.Path, place.RepoOf(p), p.Kind == place.Unit
-		cmds = append(cmds, func() tea.Msg {
-			var pv previewCache
-			if repo != "" {
-				scope := ""
-				if unit {
-					scope = path
-				}
-				pv.commits, pv.err = git.Log(context.Background(), repo, previewCommits, scope)
-				pv.fetched = git.LastFetch(context.Background(), repo)
-			}
-			pv.readme, pv.readmeIsMD = readReadme(path)
-			return previewMsg{path, pv}
-		})
+		cmds = append(cmds, func() tea.Msg { return previewMsg{path, readPreview(path, repo, unit)} })
 	}
+	cmds = append(cmds, m.previewStats(p))
 	return tea.Batch(cmds...)
 }
 
-// readReadme returns up to 4 KiB of the README in dir and whether it is Markdown.
-func readReadme(dir string) (string, bool) {
+// readReadme returns up to 4 KiB of the README in dir.
+func readReadme(dir string) string {
 	for _, n := range []string{"README.md", "readme.md", "README.markdown", "README", "README.txt", "README.rst"} {
 		f, err := os.Open(filepath.Join(dir, n))
 		if err != nil {
@@ -158,10 +122,9 @@ func readReadme(dir string) (string, bool) {
 		buf := make([]byte, 4096)
 		k, _ := f.Read(buf)
 		f.Close()
-		isMD := strings.HasSuffix(strings.ToLower(n), ".md") || strings.HasSuffix(strings.ToLower(n), ".markdown")
-		return strings.TrimSpace(string(buf[:k])), isMD
+		return strings.TrimSpace(string(buf[:k]))
 	}
-	return "", false
+	return ""
 }
 
 // listMouse handles the mouse in the list: wheel moves, click selects,
@@ -179,7 +142,7 @@ func (m *model) listMouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 		if e.Action != tea.MouseActionPress || e.X >= m.listWidth() {
 			return m, nil
 		}
-		if e.Y < 2 || e.Y >= 2+m.listRows() {
+		if e.Y < 2 || e.Y >= 2+m.bodyHeight() {
 			return m, nil
 		}
 		row := m.loff + e.Y - 2 // input line + top rule
@@ -202,7 +165,7 @@ func (m *model) listMouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 // ---- view ----
 
 func (m *model) viewFull() string {
-	top := " " + sTitle.Render("hop") + "  " + m.breadcrumb() + m.input.View() + sDimmer.Render("  "+m.listCount())
+	top := "  " + sTitle.Render("hop") + "  " + m.breadcrumb() + m.input.View() + sDimmer.Render("  "+m.listCount())
 	rightTop := ""
 	if len(m.scopes) > 0 {
 		rightTop = m.wsHeaderSummary()
@@ -210,42 +173,19 @@ func (m *model) viewFull() string {
 		rightTop = sDim.Render(tildify(m.env.Cwd))
 	}
 	if rightTop != "" {
-		if gap := m.width - lipgloss.Width(top) - lipgloss.Width(rightTop) - 2; gap > 1 {
+		if gap := m.width - lipgloss.Width(top) - lipgloss.Width(rightTop) - 1; gap > 1 {
 			top += strings.Repeat(" ", gap) + rightTop
 		}
 	}
-	h := m.listRows()
-	lw := m.listWidth()
-	left := m.listBody(lw, h)
+	h, lw := m.bodyHeight(), m.listWidth()
 	var right []string
-	splitAt := -1
 	if m.showPreview() {
-		right = m.previewBody(m.width-lw-3, h)
-		splitAt = lw + 1
+		right = m.previewBody(m.width-lw-m.betweenPanes(), h)
 	}
-	lines := []string{fit(top, m.width), hRule(m.width, splitAt, "┬")}
-	div := sDivider.Render(" │ ")
-	for i := 0; i < h; i++ {
-		l := ""
-		if i < len(left) {
-			l = left[i]
-		}
-		if !m.showPreview() {
-			lines = append(lines, fit(l, m.width))
-			continue
-		}
-		r := ""
-		if i < len(right) {
-			r = right[i]
-		}
-		lines = append(lines, fit(l, lw)+div+r)
-	}
-	lines = append(lines, hRule(m.width, splitAt, "┴"), m.footer())
-	return strings.Join(lines, "\n")
+	return m.screen(top, m.listBody(lw, h), right, lw)
 }
 
-// previewBody describes the selected place: where it is, its git state, what
-// changed, recent commits, packages or repos inside, and the README's opening.
+// previewBody describes the selected place.
 func (m *model) previewBody(w, h int) []string {
 	p, ok := m.selected()
 	if !ok || w < 20 {
@@ -254,141 +194,7 @@ func (m *model) previewBody(w, h int) []string {
 	if p.Kind == place.Group {
 		return m.wsPreviewBody(p, w, h)
 	}
-	iw := max(1, w-1)
-	var out []string
-	add := func(s string) {
-		if s == "" {
-			out = append(out, fit("", w))
-			return
-		}
-		out = append(out, fit(" "+s, w))
-	}
-	section := func(t string) {
-		if len(out) > 0 {
-			add("")
-		}
-		add(sSection.Render(t))
-	}
-
-	kind := map[place.Kind]string{place.Repo: "repo", place.Unit: "package", place.Group: "folder"}[p.Kind]
-	add(sTitle.Render(p.Name) + sDimmer.Render("  "+kind))
-	add(sDim.Render(tildify(p.Path)))
-
-	repo := place.RepoOf(p)
-	if repo != "" {
-		rs := m.states[repo]
-		switch {
-		case rs == nil || !rs.loaded:
-			add(sDim.Render("…"))
-		case rs.st.Err != nil:
-			add(sErr.Render(rs.st.Err.Error()))
-		default:
-			st := rs.st
-			b := sCyan.Render(st.Branch)
-			if st.Upstream != "" {
-				b += sDim.Render(" → " + st.Upstream)
-			} else {
-				b += sDimmer.Render("  no upstream")
-			}
-			if st.Ahead > 0 {
-				b += sGreen.Render(fmt.Sprintf("  ↑%d", st.Ahead))
-			}
-			if st.Behind > 0 {
-				b += sRed.Render(fmt.Sprintf("  ↓%d", st.Behind))
-			}
-			if st.Stashes > 0 {
-				b += sDim.Render(fmt.Sprintf("  ≡%d stashed", st.Stashes))
-			}
-			if rs.busy != "" {
-				b += "  " + sYellow.Render(rs.busy+"…")
-			}
-			add(b)
-
-			files := st.Files
-			if p.Kind == place.Unit {
-				rel, _ := filepath.Rel(repo, p.Path)
-				files = nil
-				for _, f := range st.Files {
-					if place.Within(filepath.Join(repo, f.Path), filepath.Join(repo, rel)) {
-						files = append(files, f)
-					}
-				}
-			}
-			if len(files) == 0 {
-				add(sGreen.Render("clean"))
-			} else {
-				section(fmt.Sprintf("CHANGES  %d", len(files)))
-				for i, f := range files {
-					if i == previewFiles {
-						add(sDim.Render(fmt.Sprintf("  … %d more   → to see them", len(files)-i)))
-						break
-					}
-					code := f.Y
-					switch {
-					case f.Conflict:
-						code = 'U'
-					case f.Untrack:
-						code = '?'
-					case f.Y == '.':
-						code = f.X
-					}
-					add("  " + statusStyle(code).Render(string(code)) + " " + tail(f.Path, iw-5))
-				}
-			}
-		}
-		if rs != nil && rs.jobErr != "" {
-			section("LAST ERROR")
-			for _, l := range wrap(rs.jobErr, iw-2, 4) {
-				add("  " + sRed.Render(l))
-			}
-		}
-	}
-
-	pv := m.previews[p.Path]
-	if pv != nil && len(pv.commits) > 0 {
-		section("RECENT COMMITS")
-		for _, c := range pv.commits {
-			when := shortWhen(c.When)
-			subj := c.Subject
-			hash := c.Hash
-			if len(hash) > 7 {
-				hash = hash[:7]
-			}
-			room := iw - 2 - 8 - lipgloss.Width(when) - 2
-			add("  " + sOrange.Render(fit(hash, 7)) + " " + fit(subj, max(4, room)) + "  " + sDim.Render(when))
-		}
-	}
-
-	if p.Kind == place.Repo {
-		if units := m.ix.Units(p.Path); len(units) > 0 {
-			section(fmt.Sprintf("PACKAGES  %d", len(units)))
-			var names []string
-			for _, u := range units {
-				names = append(names, strings.TrimPrefix(u.Name, p.Name+"/"))
-			}
-			add("  " + sCyan.Render(wrapJoin(names, iw-2)))
-		}
-	}
-
-	if pv != nil && pv.readme != "" {
-		rem := h - len(out) - 2
-		if rem > 1 {
-			section("README")
-			if pv.readmeIsMD {
-				for _, l := range preview.RenderExcerpt(pv.readme, iw-2, min(rem, 14)) {
-					add("  " + l)
-				}
-			} else {
-				for _, l := range wrap(pv.readme, iw-2, min(rem, 6)) {
-					add("  " + sDim.Render(l))
-				}
-			}
-		}
-	}
-	if len(out) > h {
-		out = out[:h]
-	}
-	return out
+	return m.repoPreviewBody(p, w, h)
 }
 
 // shortWhen turns "2 hours ago" into "2h".
@@ -405,8 +211,6 @@ func shortWhen(s string) string {
 	return s
 }
 
-func wrapJoin(items []string, _ int) string { return strings.Join(items, "  ") }
-
 // wrap breaks text into at most n lines of width w.
 func wrap(s string, w, n int) []string {
 	var out []string
@@ -416,7 +220,7 @@ func wrap(s string, w, n int) []string {
 			out = append(out, cur)
 			cur = ""
 			if len(out) == n {
-				out[n-1] += "…"
+				out[n-1] = strings.TrimRight(out[n-1], ".,;:") + "…"
 				return out
 			}
 		}

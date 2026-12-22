@@ -23,7 +23,7 @@ type prompt struct {
 
 // ask opens a text prompt (requires non-empty input).
 func (m *model) ask(title, hint, initial string, submit func(m *model, value string) (tea.Model, tea.Cmd)) {
-	ti := textinput.New()
+	ti := newInput()
 	ti.Prompt = "› "
 	ti.PromptStyle = sAccent
 	ti.SetValue(initial)

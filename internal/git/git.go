@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,6 +39,7 @@ type Status struct {
 	Err      error
 
 	LastCommit time.Time // zero without commits
+	Touched    time.Time // last commit, or the last edit to a changed file
 }
 
 // Counts summarises Files.
@@ -103,6 +105,9 @@ func firstLine(s string) string {
 	return s
 }
 
+// touchedMax is how many changed files are checked for the last edit.
+const touchedMax = 200
+
 // GetStatus reads branch, changes, stash count, and the last commit time.
 func GetStatus(ctx context.Context, dir string) Status {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -116,6 +121,17 @@ func GetStatus(ctx context.Context, dir string) Status {
 		sec, _ := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
 		if sec > 0 {
 			st.LastCommit = time.Unix(sec, 0)
+		}
+	}
+	st.Touched = st.LastCommit
+	for _, f := range st.Files[:min(len(st.Files), touchedMax)] {
+		p := filepath.Join(dir, filepath.FromSlash(f.Path))
+		fi, err := os.Lstat(p)
+		if err != nil {
+			fi, err = os.Stat(filepath.Dir(p)) // deleted: when its folder changed
+		}
+		if err == nil && fi.ModTime().After(st.Touched) {
+			st.Touched = fi.ModTime()
 		}
 	}
 	return st

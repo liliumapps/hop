@@ -56,6 +56,9 @@ type Config struct {
 	// Theme is "auto" (default, asks the terminal), "dark", or "light".
 	Theme string `toml:"theme"`
 
+	// Compact leaves out the space around and between the panes.
+	Compact bool `toml:"compact"`
+
 	// Agent takes review feedback: "claude", "codex", "gemini", or a command
 	// with {prompt}. Empty: every installed one is offered.
 	Agent string `toml:"agent"`
@@ -566,6 +569,10 @@ const Template = `# hop settings. Everything is optional; the values shown are t
 
 # Colours: auto asks the terminal for its background; or dark, light.
 # theme = "auto"
+
+# Fit more on screen by leaving out the space around and between the panes.
+# Small terminals always do.
+# compact = false
 
 # Coding agent that gets your review feedback (a): claude, codex, gemini, or a
 # command with {prompt}. Unset: hop offers the ones installed.

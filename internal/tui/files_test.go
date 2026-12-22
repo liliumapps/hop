@@ -312,7 +312,7 @@ func TestFilterEnterFocusesFileInTreeAndCustomViews(t *testing.T) {
 	if logTabX == 0 {
 		t.Fatalf("log tab hitbox not found: %+v", m.topTabs)
 	}
-	_, cmd = m.Update(tea.MouseMsg{X: logTabX, Y: 0, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	_, cmd = m.Update(tea.MouseMsg{X: logTabX + m.sp.x, Y: 0, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
 	drive(m, cmd)
 	if m.mode != modeLog {
 		t.Fatalf("clicking Log tab did not switch to modeLog: mode=%v", m.mode)
@@ -1023,7 +1023,7 @@ func TestRepoWideGitActionsAndBottomBranchPopup(t *testing.T) {
 
 	// Click the bottom branch chip, verify popup contents, and close by clicking outside.
 	_ = m.View()
-	_, cmd = m.Update(tea.MouseMsg{X: m.branchHit.x0 + 1, Y: m.height - 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	_, cmd = m.Update(tea.MouseMsg{X: m.branchHit.x0 + 1 + m.sp.x, Y: m.height - 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
 	drive(m, cmd)
 	if !m.bp.open {
 		t.Fatal("clicking bottom branch chip should open branch popup")
@@ -1044,7 +1044,7 @@ func TestRepoWideGitActionsAndBottomBranchPopup(t *testing.T) {
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
 	drive(m, cmd)
 	_ = m.View()
-	_, cmd = m.Update(tea.MouseMsg{X: m.branchHit.x0 + 1, Y: m.height - 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	_, cmd = m.Update(tea.MouseMsg{X: m.branchHit.x0 + 1 + m.sp.x, Y: m.height - 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
 	drive(m, cmd)
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
 	drive(m, cmd)
@@ -1133,7 +1133,7 @@ func TestHomeFolderPreviewWorkspaceAndNonGit(t *testing.T) {
 	wsView := ansi.Strip(m.View())
 	for _, want := range []string{
 		"ws  folder",
-		"3 repos · 1 dirty",
+		"3 repos · 1 changed",
 		"NEEDS ATTENTION  1",
 		"●1",
 		"⎇ feat/new-ui",
@@ -1160,8 +1160,7 @@ func TestHomeFolderPreviewWorkspaceAndNonGit(t *testing.T) {
 		"▸ specs/",
 		"README.md",
 		"roadmap.md",
-		"README",
-		"Engineering Notes",
+		"System architecture overview",
 	} {
 		if !strings.Contains(notesView, want) {
 			t.Errorf("non-git folder preview missing %q:\n%s", want, notesView)

@@ -513,6 +513,7 @@ func runTUI(query, scope string, open openOpts) error {
 	env.Review = rev
 	env.SnapDir = filepath.Join(config.StateDir(), "objects")
 	env.Agent = s.cfg.Agent
+	env.Compact = s.cfg.Compact
 
 	var opts []tea.ProgramOption
 	var tty *os.File

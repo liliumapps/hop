@@ -41,13 +41,13 @@ func (m *model) sideWidth() int {
 // diffWidth is the width of the diff pane.
 func (m *model) diffWidth() int {
 	if sw := m.sideWidth(); sw > 0 {
-		return max(10, m.width-sw-3)
+		return max(10, m.width-sw-m.betweenPanes())
 	}
 	return max(10, m.width)
 }
 
 // diffRows is how many diff rows fit under the diff pane's header line.
-func (m *model) diffRows() int { return max(1, m.bodyHeight()-1) }
+func (m *model) diffRows() int { return max(1, m.bodyHeight()-1-m.sp.gap) }
 
 func (m *model) diffMode() diffview.Mode {
 	switch m.layout {
@@ -948,57 +948,18 @@ func (m *model) jumpDiffFile(dir int) tea.Cmd {
 
 // ---- view ----
 
-// viewChangesFrame draws the changes or log screen with a single clean bottom bar.
+// viewChangesFrame draws the changes or log screen.
 func (m *model) viewChangesFrame() string {
-	h := m.bodyHeight()
-	body := m.viewChangesBody(h)
-	for len(body) < h {
-		body = append(body, "")
-	}
-	splitAt := -1
-	if sw := m.sideWidth(); sw > 0 {
-		splitAt = sw + 1
-	}
-	bottom := [2]string{hRule(m.width, splitAt, "┴"), m.footer()}
-	if m.prompt.active {
-		bottom = m.promptLines()
-	}
-	lines := make([]string, 0, h+4)
-	lines = append(lines, m.topBar(), hRule(m.width, splitAt, "┬"))
-	lines = append(lines, body[:h]...)
-	lines = append(lines, bottom[0], bottom[1])
-	return strings.Join(lines, "\n")
-}
-
-func (m *model) viewChangesBody(h int) []string {
+	sw := m.sideWidth()
 	rs := m.states[m.repo]
 	switch {
 	case len(m.repos) <= 1 && (rs == nil || !rs.loaded):
-		return []string{sDim.Render("  loading…")}
+		return m.screen(m.topBar(), []string{sDim.Render("  loading…")}, nil, m.width)
 	case len(m.repos) <= 1 && rs.st.Err != nil:
-		return []string{sErr.Render("  " + rs.st.Err.Error())}
+		return m.screen(m.topBar(), []string{sErr.Render("  " + rs.st.Err.Error())}, nil, m.width)
 	}
-	sw, dw := m.sideWidth(), m.diffWidth()
-	left := m.fileList(sw, h)
-	right := m.diffPane(dw, h)
-	out := make([]string, h)
-	div := sDivider.Render(" │ ")
-	for i := 0; i < h; i++ {
-		r := ""
-		if i < len(right) {
-			r = right[i]
-		}
-		if sw == 0 {
-			out[i] = r
-			continue
-		}
-		l := strings.Repeat(" ", sw)
-		if i < len(left) {
-			l = left[i]
-		}
-		out[i] = l + div + r
-	}
-	return out
+	h := m.bodyHeight()
+	return m.screen(m.topBar(), m.fileList(sw, h), m.underTitle(m.diffPane(m.diffWidth(), h-m.sp.gap)), sw)
 }
 
 func fileCode(r fileRow) byte {
@@ -1043,7 +1004,10 @@ func (m *model) sectionStat(h fileRow) git.LineStat {
 // cleanPane fills the diff side when there is nothing to review: the last
 // commit, what is not pushed, and what to do next.
 func (m *model) cleanPane(st git.Status, w int) []string {
-	out := []string{"", fit(" "+sGreen.Render("✓")+sText.Bold(true).Render(" Working tree clean"), w), ""}
+	out := []string{fit(" "+sGreen.Render("✓")+sText.Bold(true).Render(" Working tree clean"), w)}
+	if m.sp.gap == 0 {
+		out = append(out, "")
+	}
 	add := func(s string) { out = append(out, fit(" "+s, w)) }
 	if g := m.gits[m.repo]; g != nil && len(g.commits) > 0 {
 		c := g.commits[0]
@@ -1214,7 +1178,7 @@ func (m *model) fileList(w, h int) []string {
 				hash = hash[:7]
 			}
 			room := max(4, cw-2-8-lipgloss.Width(when)-1-2)
-			segs = []seg{cursor, {fit(hash, 7) + " ", sOrange}, {fit(r.commit.Subject, room) + " ", plain}, {when, sDim}, {mark, sGreen}}
+			segs = []seg{cursor, {fit(hash, 7) + " ", sDimmer}, {fit(r.commit.Subject, room) + " ", plain}, {when, sDim}, {mark, sGreen}}
 		}
 		rowStr := styledLine(cw, rowHL(sel, sideFocused), segs...)
 		if hasBar {
