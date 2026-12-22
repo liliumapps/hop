@@ -334,6 +334,38 @@ func (m *model) regroup() {
 	m.keepListInView()
 }
 
+// dropRepo takes a deleted repo off the list and out of the saved index. The
+// cursor stays where it was when the selected place goes with it.
+func (m *model) dropRepo(dir string) {
+	if !m.inChanges(dir) { // an open changes view still shows the error
+		delete(m.states, dir) // read again if a scan finds the repo later
+	}
+	delete(m.previews, dir)
+	for _, w := range m.ws {
+		delete(w.fetched, dir)
+	}
+	ix, ok := m.ix.WithoutRepo(dir)
+	if !ok {
+		return
+	}
+	m.ix = ix
+	if m.env.SaveIndex != nil {
+		m.env.SaveIndex(ix)
+	}
+	was, _ := m.selected()
+	cur, y := m.cur, m.rowOf(m.cur)-m.loff
+	m.rebuild()
+	if !m.moved {
+		m.toStart()
+		return
+	}
+	if p, _ := m.selected(); p.Path != was.Path {
+		m.cur = max(0, min(cur, len(m.items)-1))
+	}
+	m.loff = m.rowOf(m.cur) - y
+	m.keepListInView()
+}
+
 func (m *model) include(p place.Place) bool {
 	if !m.dirtyOnly {
 		return true

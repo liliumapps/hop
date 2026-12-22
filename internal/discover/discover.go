@@ -2,6 +2,8 @@
 package discover
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +16,13 @@ import (
 func IsRepo(dir string) bool {
 	_, err := os.Lstat(filepath.Join(dir, ".git"))
 	return err == nil
+}
+
+// Gone reports whether dir is no longer a repo because it, or its .git, was
+// deleted. Other errors, such as no permission, do not count.
+func Gone(dir string) bool {
+	_, err := os.Lstat(filepath.Join(dir, ".git"))
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // Scan walks every root and returns the groups, repos, and units under it.

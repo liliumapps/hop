@@ -157,11 +157,16 @@ func TestFilter(t *testing.T) {
 }
 
 func TestFullScreenPreview(t *testing.T) {
+	other := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", other).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	write(t, other, "new.txt", "new\n") // changed before demo, so listed after it
 	repo := gitRepo(t)
 	os.WriteFile(filepath.Join(repo, "README.md"), []byte("# Demo\n\nA small demo repo for tests.\n"), 0o644)
 	ix := place.NewIndex([]place.Place{
 		{Path: repo, Name: "demo", Kind: place.Repo},
-		{Path: "/nowhere/other", Name: "other", Kind: place.Repo},
+		{Path: other, Name: "other", Kind: place.Repo},
 	}, 1, nil)
 	m := newModel(Env{Index: ix, Usage: place.Usage{repo: {Count: 1, Last: 1}}})
 	_, cmd := m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
@@ -183,7 +188,7 @@ func TestFullScreenPreview(t *testing.T) {
 		t.Fatalf("click should select row 2, cur = %d", m.cur)
 	}
 	_, cmd = m.Update(tea.MouseMsg{X: 3, Y: 4, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
-	if m.result != "/nowhere/other" || cmd == nil {
+	if m.result != other || cmd == nil {
 		t.Errorf("double-click should choose, got %q", m.result)
 	}
 	// Narrow terminals drop the preview.
@@ -1039,5 +1044,114 @@ func TestAutoFetchRepeatsEveryInterval(t *testing.T) {
 	m.state(repo).busy = ""
 	if m.maybeAutoFetch(repo, old) != nil {
 		t.Fatal("auto_fetch off should never fetch")
+	}
+}
+
+func TestDeleteFolder(t *testing.T) {
+	kept, ws := gitRepo(t), t.TempDir()
+	one := filepath.Join(ws, "one")
+	if out, err := exec.Command("git", "init", "-q", one).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	write(t, one, "new.txt", "unsaved\n")
+	ix := place.NewIndex([]place.Place{
+		{Path: kept, Name: "kept", Kind: place.Repo},
+		{Path: ws, Name: "ws", Kind: place.Group},
+		{Path: one, Name: "one", Kind: place.Repo, Parent: ws},
+	}, 1, nil)
+	var trashed []string
+	fail := errors.New("no permission")
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, Trash: func(dir string) error {
+		trashed = append(trashed, dir)
+		if fail != nil {
+			return fail
+		}
+		return os.RemoveAll(dir)
+	}})
+	_, cmd := m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
+	drive(m, cmd)
+	ask := func() {
+		t.Helper()
+		for i, p := range m.items {
+			if p.Path == ws {
+				m.cur = i
+			}
+		}
+		c := m.context()
+		for _, a := range registry {
+			if a.applies(c) && strings.HasPrefix(a.name(c), "Delete folder ws") {
+				drive(m, m.execute(a, c))
+				return
+			}
+		}
+		t.Fatal("no delete command for the folder")
+	}
+	ask()
+	if !m.prompt.active || !strings.Contains(m.prompt.title, "1 repo, 1 with uncommitted") {
+		t.Fatalf("question = %q", m.prompt.title)
+	}
+	press(m, "n")
+	if len(trashed) != 0 {
+		t.Fatal("deleted without a yes")
+	}
+	ask()
+	press(m, "y")
+	if len(m.ix.Places) != 3 || !strings.Contains(m.resultText, "no permission") {
+		t.Fatalf("a failed delete keeps the list: %q", m.resultText)
+	}
+	fail = nil
+	ask()
+	press(m, "y")
+	if len(m.ix.Places) != 1 || m.ix.Places[0].Path != kept || trashed[len(trashed)-1] != ws {
+		t.Errorf("places = %+v, trashed %v", m.ix.Places, trashed)
+	}
+}
+
+func TestDeletedReposLeaveTheList(t *testing.T) {
+	kept, ws := gitRepo(t), t.TempDir()
+	src := filepath.Join(ws, "src")
+	one, two := filepath.Join(src, "one"), filepath.Join(src, "two")
+	for _, r := range []string{one, two} {
+		if err := os.MkdirAll(r, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("git", "init", "-q", r).CombinedOutput(); err != nil {
+			t.Fatalf("git init: %v\n%s", err, out)
+		}
+	}
+	ix := place.NewIndex([]place.Place{
+		{Path: kept, Name: "kept", Kind: place.Repo},
+		{Path: src, Name: "src", Kind: place.Group},
+		{Path: one, Name: "one", Kind: place.Repo, Parent: src},
+		{Path: filepath.Join(one, "pkg"), Name: "one/pkg", Kind: place.Unit, Parent: one},
+		{Path: two, Name: "two", Kind: place.Repo, Parent: src},
+	}, 1, nil)
+	var saved *place.Index
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, SaveIndex: func(ix *place.Index) { saved = ix }})
+	_, cmd := m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
+	drive(m, cmd)
+	if saved != nil || len(m.ix.Places) != 5 {
+		t.Fatalf("existing repos must stay: %v", m.ix.Places)
+	}
+
+	os.RemoveAll(one)
+	drive(m, m.refreshNow(false))
+	if saved == nil || len(saved.Places) != 3 {
+		t.Fatalf("one and its package should go, its folder stay: %+v", saved)
+	}
+	os.RemoveAll(ws)
+	drive(m, m.refreshNow(false))
+	if len(saved.Places) != 1 || saved.Places[0].Path != kept {
+		t.Fatalf("the emptied folder should go too: %+v", saved.Places)
+	}
+	if v := ansi.Strip(m.View()); strings.Contains(v, "git error") || !strings.Contains(v, "kept") {
+		t.Errorf("list:\n%s", v)
+	}
+
+	// A scan that began before the delete brings them back only briefly.
+	_, cmd = m.Update(indexMsg{ix})
+	drive(m, cmd)
+	if len(m.ix.Places) != 1 {
+		t.Errorf("stale scan: %+v", m.ix.Places)
 	}
 }

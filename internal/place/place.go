@@ -108,6 +108,33 @@ func (ix *Index) Upsert(p Place) bool {
 	return true
 }
 
+// WithoutRepo returns a copy of the index without the repo at path, its
+// units, and the groups above it that hold no other repo. It reports false
+// when the repo is not in the index.
+func (ix *Index) WithoutRepo(path string) (*Index, bool) {
+	if p, ok := ix.Get(path); !ok || p.Kind != Repo {
+		return ix, false
+	}
+	holds := map[string]bool{} // folders above the repos that stay
+	for _, p := range ix.Places {
+		if p.Kind != Repo || p.Path == path {
+			continue
+		}
+		for d := filepath.Dir(p.Path); !holds[d]; d = filepath.Dir(d) {
+			holds[d] = true
+		}
+	}
+	var keep []Place
+	for _, p := range ix.Places {
+		emptied := p.Kind == Group && Within(path, p.Path) && !holds[p.Path]
+		if p.Path == path || (p.Kind == Unit && p.Parent == path) || emptied {
+			continue
+		}
+		keep = append(keep, p)
+	}
+	return NewIndex(keep, ix.Scanned, ix.LearnedRoots), true
+}
+
 // Units returns the units of the repo at path.
 func (ix *Index) Units(repo string) []Place {
 	var out []Place

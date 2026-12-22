@@ -48,6 +48,8 @@ stashes. Clean repos are dimmed, a branch shows only when it is not the usual on
 - After any fetch (manual, `auto_fetch`, or sync), repos whose upstream got new commits show
   **`↓N new`** until you open them.
 - `^k` → Pin keeps a place at the top. `^r` scans for new repos.
+- `^k` → Delete folder moves the selected repo or folder to the system trash, after asking.
+  Repos deleted outside hop leave the list on their own.
 
 ### Worktrees
 

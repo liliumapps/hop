@@ -61,6 +61,11 @@ func init() {
 		action{cat: "Go", on: onList,
 			name: func(c *actx) string { return "Clone repo into " + filepath.Base(c.m.cloneDir()) + "…" },
 			run:  func(c *actx) tea.Cmd { return call(c.m, (*model).clonePrompt) }},
+		action{cat: "Go", on: onList,
+			when:    func(c *actx) bool { return c.hasPlace && c.place.Kind != place.Unit },
+			name:    func(c *actx) string { return "Delete folder " + c.place.Name + " (move to Trash)…" },
+			confirm: func(c *actx) string { return c.m.trashQuestion(c.place) },
+			run:     func(c *actx) tea.Cmd { return c.m.trash(c.place) }},
 		action{cat: "Go", key: "tab", on: onList,
 			name: func(c *actx) string {
 				if c.m.dirtyOnly {

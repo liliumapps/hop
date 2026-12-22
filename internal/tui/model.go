@@ -58,6 +58,7 @@ type Env struct {
 	Pins       place.Pins                    // pinned places, listed first
 	PinsPath   string                        // where pins are saved
 	SaveIndex  func(*place.Index)            // persists the index after a clone
+	Trash      func(dir string) error        // deletes a folder; nil uses the system trash
 	CloneRoot  string                        // fallback folder for clones
 	State      *state.Store                  // persisted global, project, and navigation state
 	StartKey   string                        // starting folder key for Places navigation state
@@ -105,6 +106,7 @@ type (
 	statusMsg struct {
 		dir    string
 		st     git.Status
+		gone   bool // the repo was deleted
 		detail bool
 		stats  git.Stats
 		prints map[string]string
@@ -416,7 +418,7 @@ func (m *model) requestStatus(dir string, force bool) tea.Cmd {
 	return func() tea.Msg {
 		sem <- struct{}{}
 		defer func() { <-sem }()
-		msg := statusMsg{dir: dir, st: git.GetStatus(context.Background(), dir), detail: detail}
+		msg := statusMsg{dir: dir, st: git.GetStatus(context.Background(), dir), gone: discover.Gone(dir), detail: detail}
 		if detail && msg.st.Err == nil {
 			msg.stats = git.ReadStats(context.Background(), dir, msg.st.Files)
 			msg.prints = map[string]string{}
@@ -661,6 +663,9 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case cloneMsg:
 		return m.finishClone(msg)
 
+	case trashedMsg:
+		return m, m.finishTrash(msg)
+
 	case worktreeAddedMsg:
 		return m, m.finishWorktreeAdd(msg)
 
@@ -751,6 +756,9 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.st.Behind == 0 {
 			rs.newUp = 0
+		}
+		if msg.gone {
+			m.dropRepo(msg.dir)
 		}
 		if m.mode == modeList {
 			m.regroup()
