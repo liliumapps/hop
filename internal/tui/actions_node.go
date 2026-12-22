@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/liliumapps/hop/internal/config"
 	"github.com/liliumapps/hop/internal/git"
+	"github.com/liliumapps/hop/internal/place"
 	"github.com/liliumapps/hop/internal/plugins"
 )
 
@@ -27,6 +30,11 @@ type jsRun struct {
 	note string // last hop.notify text: the result shown at the end
 	bad  bool   // that note was an error
 	repo string
+
+	id    string
+	repos []string // target "each"
+	hook  bool     // started by an event: no job
+	quiet bool     // what it starts causes no events
 }
 
 type (
@@ -56,6 +64,7 @@ func (m *model) startJS() tea.Cmd {
 		return nil
 	}
 	start := m.env.StartJS
+	m.jsStarting = true
 	return func() tea.Msg {
 		h, err := start()
 		if err != nil {
@@ -122,17 +131,40 @@ func jsContext(c *actx) plugins.Context {
 		ctx.Folder = c.ws.Path
 		ctx.Repos = m.wsRepos(c.ws.Path)
 	}
-	if st := c.st; st != nil {
-		ctx.Branch, ctx.Upstream, ctx.Ahead, ctx.Behind = st.Branch, st.Upstream, st.Ahead, st.Behind
-		for _, f := range st.Files {
-			code := string([]byte{f.X, f.Y})
-			if f.Untrack {
-				code = "??"
-			}
-			ctx.Files = append(ctx.Files, plugins.File{Path: f.Path, Status: code, Staged: !f.Untrack && f.X != '.', Untracked: f.Untrack})
-		}
+	addStatus(&ctx, c.st)
+	return ctx
+}
+
+// context is the selection as commands see it.
+func (c *actx) context() plugins.Context {
+	if c.ctx == nil {
+		ctx := jsContext(c)
+		c.ctx = &ctx
+	}
+	return *c.ctx
+}
+
+// contextFor describes one repo, whatever is selected.
+func (m *model) contextFor(repo string) plugins.Context {
+	ctx := plugins.Context{Screen: m.screenNow().names()[0], Repo: repo, Path: repo, Files: []plugins.File{}}
+	if rs := m.states[repo]; rs != nil && rs.loaded && rs.st.Err == nil {
+		addStatus(&ctx, &rs.st)
 	}
 	return ctx
+}
+
+func addStatus(ctx *plugins.Context, st *git.Status) {
+	if st == nil {
+		return
+	}
+	ctx.Branch, ctx.Upstream, ctx.Ahead, ctx.Behind = st.Branch, st.Upstream, st.Ahead, st.Behind
+	for _, f := range st.Files {
+		code := string([]byte{f.X, f.Y})
+		if f.Untrack {
+			code = "??"
+		}
+		ctx.Files = append(ctx.Files, plugins.File{Path: f.Path, Status: code, Staged: !f.Untrack && f.X != '.', Untracked: f.Untrack})
+	}
 }
 
 // jsActions asks Node which JS commands apply right now.
@@ -140,48 +172,47 @@ func (m *model) jsActions(c *actx) []action {
 	if m.js == nil {
 		return nil
 	}
-	ctx := jsContext(c)
-	cmds, _, err := m.js.List(ctx, jsListBudget)
+	cmds, errs, err := m.js.List(c.context(), jsListBudget)
 	if err != nil {
 		return nil
 	}
+	for _, e := range errs { // say each once, not at every key
+		if !m.jsSaid[e.String()] {
+			m.jsSaid[e.String()] = true
+			m.flash = "commands: " + plainText(e.String())
+		}
+	}
 	var out []action
 	for _, jc := range cmds {
-		jc := jc
-		a := action{cat: jc.Category, key: jc.Key, name: named(jc.Name), on: onAny,
-			run: func(c *actx) tea.Cmd { return m.runJS(jc, ctx) }}
-		switch jc.Where {
-		case "folder", "each":
-			a.on = onList
-			if !c.hasWS {
-				continue
-			}
-		case "repo":
-			if c.repo == "" {
-				continue
-			}
-		}
-		if q := jc.Confirm; q != "" {
-			a.confirm = func(*actx) string { return q }
-		}
-		out = append(out, a)
+		out = append(out, m.userAction(jc.Command, func(c *actx) tea.Cmd { return m.runJS(jc, c) }))
 	}
 	return out
 }
 
-func (m *model) runJS(jc plugins.Command, ctx plugins.Context) tea.Cmd {
-	h := m.js
+func (m *model) runJS(jc plugins.Command, c *actx) tea.Cmd {
+	h, ctx := m.js, c.context()
 	run := h.NewRun()
-	label := jc.Name
-	if ctx.Repo != "" {
+	r := &jsRun{id: jc.ID, name: fillNames(jc.Name, ctx), repo: ctx.Repo, quiet: m.quiet}
+	label := r.name
+	var each []plugins.Context
+	switch {
+	case jc.Target == "each":
+		r.repo, r.repos = "", ctx.Repos
+		for _, repo := range ctx.Repos {
+			one := m.contextFor(repo)
+			one.Folder = ctx.Folder
+			each = append(each, one)
+		}
+	case ctx.Repo != "":
 		label += "  " + filepath.Base(ctx.Repo)
 	}
 	j, spin := m.startJob(label, 1)
-	m.jsRuns[run] = &jsRun{job: j.id, name: jc.Name, repo: ctx.Repo}
+	r.job = j.id
 	if jc.Output == "silent" {
-		m.jsRuns[run].note = " "
+		r.note = " "
 	}
-	return tea.Batch(spin, func() tea.Msg { return jsDoneMsg{run, h.Run(run, jc.ID, ctx)} })
+	m.jsRuns[run] = r
+	return tea.Batch(spin, func() tea.Msg { return jsDoneMsg{run, h.Run(run, jc.ID, ctx, each...)} })
 }
 
 func (m *model) finishJS(d jsDoneMsg) tea.Cmd {
@@ -190,6 +221,15 @@ func (m *model) finishJS(d jsDoneMsg) tea.Cmd {
 		return nil
 	}
 	delete(m.jsRuns, d.run)
+	if r.hook {
+		if d.err != nil {
+			m.flash = r.name + ": " + d.err.Error()
+		} else if strings.TrimSpace(r.note) != "" {
+			m.flash = r.note
+		}
+		return nil
+	}
+	m.commandDone(r.id, r.repo, d.err, r.quiet)
 	var end tea.Cmd
 	switch {
 	case d.err != nil:
@@ -216,6 +256,9 @@ func (m *model) finishJS(d jsDoneMsg) tea.Cmd {
 	if r.repo != "" {
 		return tea.Batch(end, m.refreshRepo(r.repo))
 	}
+	for _, repo := range r.repos {
+		end = tea.Batch(end, m.requestStatus(repo, true))
+	}
 	return end
 }
 
@@ -239,6 +282,7 @@ func (m *model) handleJSCall(c plugins.Call) tea.Cmd {
 	var p struct {
 		Title, Initial, Hint, Question, Text, Target, Path, Repo, Label, Cwd string
 		ErrorItem, ErrorMsg                                                  string
+		ID                                                                   string
 		Line, Done, Total, Failed                                            int
 		Error                                                                bool
 		Cmd                                                                  []string
@@ -248,7 +292,7 @@ func (m *model) handleJSCall(c plugins.Call) tea.Cmd {
 		}
 	}
 	_ = json.Unmarshal(c.Params, &p)
-	needsUI := c.Method == "ask" || c.Method == "confirm" || c.Method == "pick"
+	needsUI := slices.Contains([]string{"ask", "confirm", "pick", "run", "trash"}, c.Method)
 	if needsUI && (m.prompt.active || m.pal.open) {
 		m.jsQueue = append(m.jsQueue, c)
 		return nil
@@ -258,20 +302,20 @@ func (m *model) handleJSCall(c plugins.Call) tea.Cmd {
 	case "ask":
 		m.ask(p.Title, strings.TrimSpace(p.Hint+"  enter ok · esc cancel"), p.Initial, func(m *model, v string) (tea.Model, tea.Cmd) {
 			reply(v)
-			return m, m.nextJSCall()
+			return m, nil
 		})
 		m.prompt.cancel = func(m *model) (tea.Model, tea.Cmd) {
 			reply(nil)
-			return m, m.nextJSCall()
+			return m, nil
 		}
 	case "confirm":
 		m.confirm(p.Question, func(m *model) (tea.Model, tea.Cmd) {
 			reply(true)
-			return m, m.nextJSCall()
+			return m, nil
 		})
 		m.prompt.cancel = func(m *model) (tea.Model, tea.Cmd) {
 			reply(false)
-			return m, m.nextJSCall()
+			return m, nil
 		}
 	case "pick":
 		var cs []command
@@ -283,13 +327,50 @@ func (m *model) handleJSCall(c plugins.Call) tea.Cmd {
 			}
 			cs = append(cs, command{name: name, run: func(m *model) (tea.Model, tea.Cmd) {
 				reply(it.Value)
-				return m, m.nextJSCall()
+				return m, nil
 			}})
 		}
 		m.openPicker(p.Title, cs)
 		m.pal.onCancel = func(m *model) (tea.Model, tea.Cmd) {
 			reply(nil)
-			return m, m.nextJSCall()
+			return m, nil
+		}
+	case "run":
+		quiet := run != nil && run.quiet
+		cmd, err := m.runByID(p.ID, quiet)
+		if err != nil {
+			h.ReplyError(c.CID, err.Error())
+			return nil
+		}
+		reply(nil)
+		return cmd
+	case "places":
+		reply(m.placeList())
+	case "rescan":
+		if m.env.Rescan == nil {
+			h.ReplyError(c.CID, "scanning is not available")
+			return nil
+		}
+		m.onScan = append(m.onScan, func(n int) { reply(n) })
+		return m.rescan()
+	case "trash":
+		pl, ok := m.ix.Get(filepath.Clean(p.Path))
+		if !ok || pl.Kind == place.Unit {
+			h.ReplyError(c.CID, p.Path+" is not a repo or folder in Places")
+			return nil
+		}
+		m.confirm(m.trashQuestion(pl), func(m *model) (tea.Model, tea.Cmd) {
+			return m, m.trash(pl, func(err error) {
+				if err != nil {
+					h.ReplyError(c.CID, err.Error())
+					return
+				}
+				reply(true)
+			})
+		})
+		m.prompt.cancel = func(m *model) (tea.Model, tea.Cmd) {
+			reply(false)
+			return m, nil
 		}
 	case "notify":
 		if run != nil {
@@ -376,6 +457,50 @@ func (m *model) handleJSCall(c plugins.Call) tea.Cmd {
 	return nil
 }
 
+// runByID starts the action hop.run names, asking its questions.
+func (m *model) runByID(id string, quiet bool) (tea.Cmd, error) {
+	c := m.context()
+	known := config.IsBuiltin(id)
+	for _, withJS := range []bool{false, true} {
+		for _, a := range m.actions(c, withJS) {
+			if a.id != id {
+				continue
+			}
+			known = true
+			if a.applies(c) {
+				was := m.quiet
+				m.quiet = quiet
+				cmd := m.execute(a, c)
+				m.quiet = was
+				return cmd, nil
+			}
+		}
+		if known {
+			break
+		}
+	}
+	if known {
+		return nil, fmt.Errorf("%s does not apply here", id)
+	}
+	return nil, fmt.Errorf("no action %q", id)
+}
+
+// placeList is hop.places().
+func (m *model) placeList() []map[string]any {
+	out := []map[string]any{}
+	for _, p := range m.ix.Places {
+		x := map[string]any{"path": p.Path, "name": p.Name, "kind": p.Kind, "pinned": m.pinned(p.Path)}
+		if p.Parent != "" {
+			x["parent"] = p.Parent
+		}
+		if rs := m.states[p.Path]; p.Kind == place.Repo && rs != nil && rs.loaded && rs.st.Err == nil {
+			x["branch"], x["changed"] = rs.st.Branch, len(rs.st.Files)
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
 // nextJSCall handles a call that waited for the prompt or palette.
 func (m *model) nextJSCall() tea.Cmd {
 	if len(m.jsQueue) == 0 || m.prompt.active || m.pal.open {
@@ -392,7 +517,11 @@ func (m *model) reloadJS() tea.Cmd {
 		m.js.Close()
 		m.js = nil
 	}
+	for _, r := range m.jsRuns { // their answers went with the old Node
+		m.endJob(r.job, "", false)
+	}
 	m.jsRuns = map[int]*jsRun{}
+	m.jsQueue, m.jsSaid = nil, map[string]bool{}
 	m.flash = "reloading commands…"
 	return m.startJS()
 }

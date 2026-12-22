@@ -15,9 +15,10 @@ import (
 // Deleting a repo or folder from Places moves it to the system trash.
 
 type trashedMsg struct {
-	job int
-	dir string
-	err error
+	job  int
+	dir  string
+	err  error
+	done func(error) // tells who asked, when set
 }
 
 // trashQuestion asks before p goes, and says what would go with it.
@@ -59,16 +60,19 @@ func (m *model) trashQuestion(p place.Place) string {
 	return q
 }
 
-func (m *model) trash(p place.Place) tea.Cmd {
+func (m *model) trash(p place.Place, done func(error)) tea.Cmd {
 	j, spin := m.startJob("Deleting  "+p.Name, 1)
 	id, fn := j.id, m.env.Trash
 	if fn == nil {
 		fn = launch.Trash
 	}
-	return tea.Batch(spin, func() tea.Msg { return trashedMsg{id, p.Path, fn(p.Path)} })
+	return tea.Batch(spin, func() tea.Msg { return trashedMsg{id, p.Path, fn(p.Path), done} })
 }
 
 func (m *model) finishTrash(msg trashedMsg) tea.Cmd {
+	if msg.done != nil {
+		msg.done(msg.err)
+	}
 	if msg.err != nil {
 		return m.endJob(msg.job, "delete failed: "+msg.err.Error(), true)
 	}

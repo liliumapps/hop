@@ -16,25 +16,25 @@ func init() {
 	hasRepos := func(c *actx) bool { return c.hasWS && len(c.m.wsRepos(c.ws.Path)) > 0 }
 	count := func(c *actx) int { return len(c.m.wsRepos(c.ws.Path)) }
 	register(
-		action{cat: "Workspace", on: onList, when: hasRepos,
+		action{id: "workspace.changes", cat: "Workspace", on: onList, when: hasRepos,
 			suggest: func(c *actx) bool { return len(c.m.scopes) > 0 },
 			name:    func(c *actx) string { return "Changes across all repos in " + c.ws.Name },
 			run:     func(c *actx) tea.Cmd { return c.m.openMultiChanges(c.ws.Path, c.ws.Name) }},
-		action{cat: "Workspace", key: "^s", on: onList, when: hasRepos,
+		action{id: "workspace.sync", cat: "Workspace", key: "^s", on: onList, when: hasRepos,
 			suggest: func(c *actx) bool { return len(c.m.scopes) > 0 },
 			name: func(c *actx) string {
 				return fmt.Sprintf("Sync all %d repos (fetch, fast-forward clean ones)", count(c))
 			},
 			run: func(c *actx) tea.Cmd { return c.m.syncAll(c.ws.Path) }},
-		action{cat: "Workspace", on: onList, when: hasRepos,
+		action{id: "workspace.fetch", cat: "Workspace", on: onList, when: hasRepos,
 			name: func(c *actx) string { return fmt.Sprintf("Fetch all %d repos", count(c)) },
 			run: func(c *actx) tea.Cmd {
 				return c.m.forAllNoted(c.ws.Path, "Fetching", "fetched", false, func(ctx context.Context, r string) (stepOut, error) {
 					n, err := git.FetchNew(ctx, r)
-					return stepOut{note: newNote(n), newUp: n}, err
+					return stepOut{note: newNote(n), newUp: n, fetched: err == nil}, err
 				})
 			}},
-		action{cat: "Workspace", on: onList, when: hasRepos,
+		action{id: "workspace.search", cat: "Workspace", on: onList, when: hasRepos,
 			name: func(c *actx) string { return fmt.Sprintf("Search text across %d repos in %s", count(c), c.ws.Name) },
 			run: func(c *actx) tea.Cmd {
 				cmd := c.m.openView(c.ws.Path, false, "search")
@@ -42,19 +42,19 @@ func init() {
 				c.m.sr.input.CursorEnd()
 				return cmd
 			}},
-		action{cat: "Workspace", on: onList, when: hasRepos,
+		action{id: "workspace.pull", cat: "Workspace", on: onList, when: hasRepos,
 			name: named("Pull all (fast-forward, skips repos with changes)…"),
 			confirm: func(c *actx) string {
 				return fmt.Sprintf("Pull every clean repo in %s (fast-forward only)?", c.ws.Name)
 			},
 			run: func(c *actx) tea.Cmd { return c.m.pullAll(c.ws.Path, false) }},
-		action{cat: "Workspace", on: onList, when: hasRepos,
+		action{id: "workspace.pull-rebase", cat: "Workspace", on: onList, when: hasRepos,
 			name: named("Pull all with rebase (skips repos with changes)…"),
 			confirm: func(c *actx) string {
 				return fmt.Sprintf("Pull every clean repo in %s with rebase? Conflicts are aborted and reported.", c.ws.Name)
 			},
 			run: func(c *actx) tea.Cmd { return c.m.pullAll(c.ws.Path, true) }},
-		action{cat: "Workspace", on: onList, when: hasRepos, warn: true,
+		action{id: "workspace.switch-branch", cat: "Workspace", on: onList, when: hasRepos, warn: true,
 			name: named("Switch all to branch…"),
 			run: func(c *actx) tea.Cmd {
 				dir, name := c.ws.Path, c.ws.Name
@@ -74,9 +74,9 @@ func init() {
 				})
 				return nil
 			}},
-		action{cat: "Copy", on: onList, when: hasRepos, name: named("Copy repo list"),
+		action{id: "copy.repo-list", cat: "Copy", on: onList, when: hasRepos, name: named("Copy repo list"),
 			run: func(c *actx) tea.Cmd { return c.m.copy(strings.Join(c.m.wsRepos(c.ws.Path), "\n")) }},
-		action{cat: "Open", on: onList, when: hasRepos,
+		action{id: "workspace.editor", cat: "Open", on: onList, when: hasRepos,
 			name: func(c *actx) string { return "Open " + c.ws.Name + " in editor" },
 			run:  func(c *actx) tea.Cmd { return c.m.edit(c.ws.Path, "", 0) }},
 	)
@@ -94,7 +94,7 @@ func newNote(n int) string {
 func (m *model) syncAll(dir string) tea.Cmd {
 	return m.forAllNoted(dir, "Syncing", "synced", false, func(ctx context.Context, r string) (stepOut, error) {
 		res, err := git.Sync(ctx, r)
-		out := stepOut{newUp: res.New}
+		out := stepOut{newUp: res.New, fetched: err == nil}
 		switch {
 		case err != nil:
 			return out, err

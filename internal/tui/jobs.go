@@ -7,6 +7,8 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/liliumapps/hop/internal/plugins"
 )
 
 // Background jobs (fetch, pull, push, commit, workspace-wide commands) show in
@@ -43,6 +45,8 @@ type job struct {
 	err      string        // first failure
 	failures []repoFailure // all failures in completion order
 	updated  []string      // "repo ↓3" per repo that took a note on success
+	command  string        // the custom command it runs, for command.done
+	quiet    bool          // causes no events
 	left     []string      // "repo (why)" per repo skipped with a reason
 }
 
@@ -58,6 +62,7 @@ type (
 		skipped bool
 		note    string // why it was skipped, or what it did
 		newUp   int    // upstream commits a fetch brought in
+		fetched bool
 		final   bool
 		ch      <-chan jobStep
 
@@ -252,6 +257,9 @@ func (m *model) handleJobMsg(msg tea.Msg) (tea.Cmd, bool) {
 		}
 		if !msg.final {
 			m.noteNew(msg.repo, msg.newUp)
+			if msg.fetched && !j.quiet {
+				m.emit(plugins.Event{Name: "repo.fetched", Repo: msg.repo, New: msg.newUp, OK: true})
+			}
 			name := filepath.Base(msg.repo)
 			switch {
 			case msg.skipped:

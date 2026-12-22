@@ -48,16 +48,16 @@ func TestLoadUnknownAndDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.Unknown) != 1 || c.Unknown[0] != "keep_opn" {
-		t.Errorf("unknown = %v", c.Unknown)
+	if len(c.Problems) != 1 || c.Problems[0] != "unknown setting keep_opn" {
+		t.Errorf("unknown = %v", c.Problems)
 	}
 	if c.LearnLevels != DefaultLearnLevels || c.AutoFetchEvery().Minutes() != 30 || len(c.RootMarkers) != 1 {
 		t.Errorf("config = %+v", c)
 	}
 	// The template documents every setting and loads cleanly.
 	os.WriteFile(filepath.Join(dir, "hop", "config.toml"), []byte(Template), 0o644)
-	if c, err := Load(); err != nil || len(c.Unknown) != 0 {
-		t.Errorf("template: %v %v", err, c.Unknown)
+	if c, err := Load(); err != nil || len(c.Problems) != 0 {
+		t.Errorf("template: %v %v", err, c.Problems)
 	}
 	// Preview rules and file_ignore parse cleanly and validate missing fields.
 	os.WriteFile(filepath.Join(dir, "hop", "config.toml"), []byte(`
@@ -79,8 +79,8 @@ match = "*.broken"
 	if len(c.FileIgnore) != 2 || !c.PreviewWrap || len(c.Previews) != 1 || c.Previews[0].Match != "*.parquet" {
 		t.Errorf("preview config = %+v", c)
 	}
-	if len(c.Unknown) != 1 {
-		t.Errorf("expected 1 validation warning for incomplete preview rule, got %v", c.Unknown)
+	if len(c.Problems) != 1 {
+		t.Errorf("expected 1 validation warning for incomplete preview rule, got %v", c.Problems)
 	}
 
 	// Custom views and repo-local .hop.toml parse cleanly.
@@ -105,8 +105,8 @@ kind = "bogus"
 	if len(c.Views) != 4 || len(c.ViewSpecs) != 1 || c.ViewSpecs[0].ID != "todos" || !c.ViewSpecs[0].Regex {
 		t.Errorf("views config = %+v", c)
 	}
-	if len(c.Unknown) != 1 {
-		t.Errorf("expected 1 validation warning for invalid view kind, got %v", c.Unknown)
+	if len(c.Problems) != 1 {
+		t.Errorf("expected 1 validation warning for invalid view kind, got %v", c.Problems)
 	}
 
 	repoDir := t.TempDir()

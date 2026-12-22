@@ -18,9 +18,10 @@ const providers = []; // { id, file, defaults, commands }
 const errors = [];
 let provided = new Map(); // id -> spec, from the latest list
 let currentFile = "";
+const listeners = new Map(); // event -> [{ file, fn }]
 const runs = new Map(); // runId -> AbortController
 const store = new AsyncLocalStorage(); // { runId, ctx, signal } of the running command
-const pending = new Map(); // call id -> resolve
+const pending = new Map(); // call id -> { resolve, reject }
 let nextCall = 1;
 
 const API_VERSION = 1;
@@ -28,27 +29,24 @@ const WHEN_BUDGET = 100; // ms for each when() and provider
 
 // ---- registration ----
 
-const WHERE = new Set(["repo", "folder", "each", "any"]);
-const OUTPUT = new Set(["status", "terminal", "silent"]);
+const EVENTS = ["repo.opened", "repo.fetched", "repo.removed", "command.done"];
+const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
-function normalise(spec, defaults = {}) {
+// hop checks the other fields, the same way as commands in config.toml.
+function normalise(spec, defaults, file) {
   const s = { ...defaults, ...spec };
   if (typeof s.name !== "string" || !s.name.trim()) throw new Error("a command needs a name");
   if (typeof s.run !== "function") throw new Error(`command "${s.name}" needs run()`);
-  s.category = s.category || "Custom";
-  s.where = s.where || "repo";
-  if (!WHERE.has(s.where)) throw new Error(`command "${s.name}": where must be repo, folder, each, or any`);
-  s.output = s.output || "status";
-  if (!OUTPUT.has(s.output)) throw new Error(`command "${s.name}": output must be status, terminal, or silent`);
+  if (s.output === "terminal") throw new Error(`command "${s.name}": use hop.terminal() inside run instead of output: "terminal"`);
+  s.id = s.id || `js.${slug(file.replace(/\.m?js$/, ""))}.${slug(s.name)}`;
+  s.file = file;
   return s;
 }
 
 function addCommand(spec, defaults) {
-  const s = normalise(spec, defaults);
-  let id = `${currentFile}:${s.name}`;
-  for (let n = 2; commands.has(id); n++) id = `${currentFile}:${s.name}#${n}`;
-  s.file = currentFile;
-  commands.set(id, s);
+  const s = normalise(spec, defaults, currentFile);
+  if (commands.has(s.id)) throw new Error(`command "${s.name}": another command has the id "${s.id}"`);
+  commands.set(s.id, s);
 }
 
 const register = {
@@ -62,7 +60,13 @@ const register = {
   provide(spec) {
     if (typeof spec?.commands !== "function") throw new Error("provide() needs commands(ctx)");
     const { commands: fn, ...defaults } = spec;
-    providers.push({ id: `${currentFile}:provider${providers.length}`, file: currentFile, defaults, fn });
+    providers.push({ file: currentFile, defaults, fn });
+  },
+  on(event, fn) {
+    if (!EVENTS.includes(event)) throw new Error(`hop.on("${event}"): use ${EVENTS.join(", ")}`);
+    if (typeof fn !== "function") throw new Error(`hop.on("${event}") needs a function`);
+    if (!listeners.has(event)) listeners.set(event, []);
+    listeners.get(event).push({ file: currentFile, fn });
   },
 };
 
@@ -72,8 +76,8 @@ function call(method, params = {}) {
   const run = store.getStore();
   if (!run) throw new Error(`hop.${method}() can only be used inside run()`);
   const cid = nextCall++;
-  return new Promise((resolve) => {
-    pending.set(cid, resolve);
+  return new Promise((resolve, reject) => {
+    pending.set(cid, { resolve, reject });
     send({ type: "call", run: run.runId, cid, method, params });
   });
 }
@@ -131,7 +135,7 @@ async function each(items, fn, opts = {}) {
         results[i] = { item: items[i], ok: true, value: await fn(items[i], i) };
       } catch (e) {
         failed++;
-        errorItem = String(items[i]);
+        errorItem = String(items[i]?.repo ?? items[i]);
         errorMsg = e?.message || String(e);
         results[i] = { item: items[i], ok: false, error: errorMsg };
       }
@@ -180,6 +184,10 @@ const hop = {
   copy: (text) => call("copy", { text: String(text) }),
   cd: (dir) => call("cd", { path: String(dir) }),
   refresh: (repo) => call("refresh", { repo: repo || "" }),
+  run: (id) => call("run", { id: String(id) }),
+  places: () => call("places"),
+  rescan: () => call("rescan"),
+  trash: (dir) => call("trash", { path: String(dir) }),
   terminal: (cmd, opts = {}) => call("terminal", { cmd: Array.isArray(cmd) ? cmd : ["sh", "-c", cmd], cwd: opts.cwd || "" }),
   // in Node
   sh,
@@ -238,18 +246,37 @@ async function load() {
 
 const withBudget = (p) => Promise.race([Promise.resolve(p), new Promise((r) => setTimeout(() => r(undefined), WHEN_BUDGET))]);
 
-function describe(id, s, ctx) {
-  let confirm = "";
-  try {
-    confirm = typeof s.confirm === "function" ? String(s.confirm(ctx) || "") : String(s.confirm || "");
-  } catch {}
-  return { id, name: s.name, category: s.category, where: s.where, output: s.output, confirm, key: s.key || "", file: s.file };
+// describe is a command as hop needs it. Without ctx (once, after loading)
+// the parts that are functions stay out.
+function describe(s, ctx) {
+  const value = (v, none) => {
+    if (typeof v !== "function") return v ?? none;
+    if (!ctx) return none;
+    try {
+      return v(ctx) ?? none;
+    } catch {
+      return none;
+    }
+  };
+  return {
+    id: s.id,
+    name: s.name,
+    category: s.category || "",
+    target: s.target || "",
+    on: s.on || [],
+    when: typeof s.when === "object" ? s.when : null,
+    output: s.output || "",
+    confirm: String(value(s.confirm, "") || ""),
+    suggest: !!value(s.suggest, false),
+    key: s.key || "",
+    file: s.file,
+  };
 }
 
 async function list(ctx) {
   const visible = [];
   await Promise.all(
-    [...commands].map(async ([id, s]) => {
+    [...commands.values()].map(async (s) => {
       let ok = true;
       if (typeof s.when === "function") {
         try {
@@ -259,7 +286,7 @@ async function list(ctx) {
           ok = true;
         }
       }
-      if (ok) visible.push(describe(id, s, ctx));
+      if (ok) visible.push(describe(s, ctx));
     }),
   );
   provided = new Map();
@@ -270,13 +297,12 @@ async function list(ctx) {
     } catch (e) {
       errors.push({ file: p.file, message: e.message });
     }
-    list.forEach((spec, i) => {
+    list.forEach((spec) => {
       try {
-        const s = normalise(spec, p.defaults);
-        s.file = p.file;
-        const id = `${p.id}#${i}:${s.name}`;
-        provided.set(id, s);
-        visible.push(describe(id, s, ctx));
+        const s = normalise(spec, p.defaults, p.file);
+        if (commands.has(s.id) || provided.has(s.id)) throw new Error(`command "${s.name}": another command has the id "${s.id}"`);
+        provided.set(s.id, s);
+        visible.push(describe(s, ctx));
       } catch (e) {
         errors.push({ file: p.file, message: e.message });
       }
@@ -293,8 +319,12 @@ async function runCommand(msg) {
   if (!s) return send({ id: msg.id, error: "this command is gone; reload commands" });
   const ac = new AbortController();
   runs.set(msg.run, ac);
+  const inside = (ctx, fn) => store.run({ runId: msg.run, ctx, signal: ac.signal }, fn);
+  const one = (ctx) => inside(ctx, () => s.run(ctx, { signal: ac.signal }));
   try {
-    await store.run({ runId: msg.run, ctx: msg.ctx, signal: ac.signal }, () => s.run(msg.ctx, { signal: ac.signal }));
+    // target: "each" runs once per repo, with that repo's context.
+    if (s.target === "each") await inside(msg.ctx, () => each(msg.each || [], one, { label: s.name }));
+    else await one(msg.ctx);
     send({ id: msg.id, result: { ok: true } });
   } catch (e) {
     const text = ac.signal.aborted ? "stopped" : (e?.message || String(e)) + where(e, s.file);
@@ -302,6 +332,21 @@ async function runCommand(msg) {
   } finally {
     runs.delete(msg.run);
   }
+}
+
+async function runEvent(msg) {
+  const ac = new AbortController();
+  runs.set(msg.run, ac);
+  const failed = [];
+  for (const l of listeners.get(msg.event.name) || []) {
+    try {
+      await store.run({ runId: msg.run, ctx: msg.event.context, signal: ac.signal }, () => l.fn(msg.event, { signal: ac.signal }));
+    } catch (e) {
+      failed.push(`${l.file}: ${(e?.message || String(e)) + where(e, l.file)}`);
+    }
+  }
+  runs.delete(msg.run);
+  send(failed.length ? { id: msg.id, error: failed.join("; ") } : { id: msg.id, result: { ok: true } });
 }
 
 readline.createInterface({ input: fs.createReadStream(null, { fd: 4 }) }).on("line", async (line) => {
@@ -312,9 +357,10 @@ readline.createInterface({ input: fs.createReadStream(null, { fd: 4 }) }).on("li
     return;
   }
   if (msg.cid != null) {
-    const resolve = pending.get(msg.cid);
+    const p = pending.get(msg.cid);
     pending.delete(msg.cid);
-    if (resolve) resolve(msg.result ?? null);
+    if (msg.error) p?.reject(new Error(msg.error));
+    else p?.resolve(msg.result ?? null);
     return;
   }
   switch (msg.method) {
@@ -327,6 +373,9 @@ readline.createInterface({ input: fs.createReadStream(null, { fd: 4 }) }).on("li
     case "run":
       runCommand(msg);
       break;
+    case "event":
+      runEvent(msg);
+      break;
     case "cancel":
       runs.get(msg.run)?.abort();
       break;
@@ -335,4 +384,12 @@ readline.createInterface({ input: fs.createReadStream(null, { fd: 4 }) }).on("li
 
 process.on("unhandledRejection", (e) => console.error("unhandled:", e));
 await load();
-send({ type: "ready", apiVersion: API_VERSION, node: process.version, errors });
+send({
+  type: "ready",
+  apiVersion: API_VERSION,
+  node: process.version,
+  errors,
+  commands: [...commands.values()].map((s) => describe(s)),
+  events: [...listeners.keys()],
+  providers: providers.length,
+});

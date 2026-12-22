@@ -122,6 +122,18 @@ func helpLines(groups []keyGroup, w int) []string {
 
 func (m *model) helpBox(w int) []string {
 	title, groups := m.helpKeys()
+	for i, g := range groups {
+		var keys []keyHelp
+		for _, k := range g.keys {
+			if k.key = m.shownKeys(k.key); k.key != "" {
+				keys = append(keys, k)
+			}
+		}
+		groups[i].keys = keys
+	}
+	if yours := m.yourKeys(); len(yours.keys) > 0 {
+		groups = append(groups, yours)
+	}
 	inner := w - 2
 	var body []string
 	if inner >= 68 {

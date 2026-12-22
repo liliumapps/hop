@@ -47,6 +47,9 @@ const usageText = `hop - jump between repos, browse files with rich previews, an
   hop -s <dir>     places list scoped to <dir>
   hop -w           scoped to the nearest workspace root (root_markers), else global
   hop -  /  hop +  back / forward in this shell
+  hop actions      every action's id and keys, for [keys] in config.toml (--json)
+  hop config check find mistakes in config.toml, commands, and .hop.toml
+  hop config schema  JSON Schema of config.toml
 
 Inside a repo: 1–9 Top-bar tabs · ^v Switch view · 0 Places · ^p Quick Open · ^f Search · : or ^k Palette · ? Help.
 
@@ -134,6 +137,10 @@ func run(args []string) error {
 		return nil
 	case "init":
 		return initShell(args[1:])
+	case "config":
+		return settings(args[1:])
+	case "actions":
+		return listActions(args[1:])
 	case "-", "+":
 		n := 1
 		if len(args) > 1 {
@@ -445,6 +452,10 @@ func runTUI(query, scope string, open openOpts) error {
 		KeepOpen:    s.cfg.KeepOpen,
 		AutoFetch:   s.cfg.AutoFetchEvery(),
 		Commands:    s.cfg.Commands,
+		Hooks:       s.cfg.Hooks,
+		Keys:        s.cfg.Keys,
+		Actions:     s.cfg.Actions,
+		Trust:       config.LoadTrust(trustPath()),
 		Cwd:         s.cwd,
 		Links:       s.cfg.Links(),
 		FileIgnore:  s.cfg.FileIgnore,
@@ -465,8 +476,12 @@ func runTUI(query, scope string, open openOpts) error {
 	if cur, ok := s.current(); ok {
 		env.Current = &cur
 	}
-	if len(s.cfg.Unknown) > 0 {
-		env.Warn = "unknown setting in config.toml: " + strings.Join(s.cfg.Unknown, ", ")
+	problems := s.cfg.Problems
+	if !plugins.HasScripts(config.CommandsDir()) { // else the TUI checks once they load
+		problems = append(problems, s.cfg.UnknownIDs(commandIDs(s.cfg.Commands), false)...)
+	}
+	if len(problems) > 0 {
+		env.Warn = "config.toml: " + strings.Join(problems, "; ") + "  (hop config check)"
 	}
 	if scope != "" {
 		p, ok := s.ix.Get(scope)
@@ -475,15 +490,9 @@ func runTUI(query, scope string, open openOpts) error {
 		}
 		env.Scope = &p
 	}
-	if dir := config.CommandsDir(); plugins.HasScripts(dir) {
+	if plugins.HasScripts(config.CommandsDir()) {
 		nodeSetting := s.cfg.Node
-		env.StartJS = func() (*plugins.Host, error) {
-			node, err := plugins.FindNode(nodeSetting)
-			if err != nil {
-				return nil, err
-			}
-			return plugins.Start(node, dir, config.StateDir(), filepath.Join(config.StateDir(), "commands.log"))
-		}
+		env.StartJS = func() (*plugins.Host, error) { return startScripts(nodeSetting) }
 	}
 	env.Pins, _ = place.LoadPins(pinsPath())
 	env.PinsPath = pinsPath()
@@ -746,7 +755,7 @@ func initShell(args []string) error {
 			fmt.Println("up to date:", config.CommandsDir())
 		}
 		if err == nil {
-			fmt.Println("Add .mjs files there (see _example.mjs), then use \"Reload commands\" in hop's /.")
+			fmt.Println("Add .mjs files there (see _example.mjs), then use \"Reload commands\" in hop's ^k.")
 		}
 		return err
 	}

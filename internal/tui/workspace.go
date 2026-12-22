@@ -734,8 +734,9 @@ func (m *model) forAll(dir, doing, done string, cleanOnly bool, fn func(ctx cont
 // note (what it did, or with errSkip why it was left alone) and the
 // upstream commits a fetch brought in.
 type stepOut struct {
-	note  string
-	newUp int
+	note    string
+	newUp   int
+	fetched bool
 }
 
 // skipBecause skips a repo with a reason shown in the job's result.
@@ -764,7 +765,7 @@ func (m *model) forReposNoted(dir string, repos []string, label, doing, done str
 		}
 	}
 	j, spin := m.startJob(label, len(repos))
-	j.dir = dir
+	j.dir, j.quiet = dir, m.quiet
 	if dir != "" {
 		if m.wsJobs == nil {
 			m.wsJobs = map[string]*wsJobReport{}
@@ -796,7 +797,7 @@ func (m *model) forReposNoted(dir string, repos []string, label, doing, done str
 					return fn(ctx, r)
 				}
 				out, err := runOne()
-				step := jobStep{id: id, repo: r, err: err, skipped: errors.Is(err, errSkip), note: out.note, newUp: out.newUp, ch: ch}
+				step := jobStep{id: id, repo: r, err: err, skipped: errors.Is(err, errSkip), note: out.note, newUp: out.newUp, fetched: out.fetched, ch: ch}
 				if why, ok := strings.CutPrefix(errString(err), errSkip.Error()+": "); step.skipped && ok {
 					step.note = why
 				}
@@ -818,6 +819,13 @@ var errSkip error = skipErr{}
 // finishForAll ends a multi-repo job: the result goes to the status line and
 // the folder's numbers refresh.
 func (m *model) finishForAll(j *job, last jobStep) tea.Cmd {
+	if j.command != "" {
+		var err error
+		if j.failed > 0 {
+			err = errors.New(j.err)
+		}
+		m.commandDone(j.command, "", err, j.quiet)
+	}
 	res := fmt.Sprintf("%s %d", last.doneLabel, j.done)
 	if len(j.updated) > 0 {
 		res += " · " + listSome(j.updated, 4)

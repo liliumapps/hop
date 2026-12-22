@@ -15,7 +15,7 @@ import (
 
 func init() {
 	setLayout := func(l layout) action {
-		return action{cat: "Review", on: onDiff,
+		return action{id: "review.layout-" + layoutIDs[l], cat: "Review", on: onDiff,
 			name: func(c *actx) string {
 				if c.m.layout == l {
 					return "Layout: " + layoutNames[l] + "  •"
@@ -32,7 +32,7 @@ func init() {
 	inDiff := func(c *actx) bool { return !c.m.changesPreview }
 	hasPath := func(c *actx) bool { return c.m.cursorPath() != "" }
 	register(
-		action{cat: "Review", key: "n", on: onDiff,
+		action{id: "review.next-hunk", cat: "Review", key: "n", on: onDiff,
 			name: func(c *actx) string {
 				if c.m.changesPreview && c.m.pv.search != "" {
 					return "Next match"
@@ -43,7 +43,7 @@ func init() {
 				return "Next hunk"
 			},
 			run: func(c *actx) tea.Cmd { return c.m.nextMatchOrHunk(1) }},
-		action{cat: "Review", key: "N", on: onDiff,
+		action{id: "review.previous-hunk", cat: "Review", key: "N", on: onDiff,
 			name: func(c *actx) string {
 				if c.m.changesPreview && c.m.pv.search != "" {
 					return "Previous match"
@@ -54,9 +54,9 @@ func init() {
 				return "Previous hunk"
 			},
 			run: func(c *actx) tea.Cmd { return c.m.nextMatchOrHunk(-1) }},
-		action{cat: "Review", key: "]", on: onDiff, name: named("Next file / commit"), run: func(c *actx) tea.Cmd { return c.m.selectFile(1) }},
-		action{cat: "Review", key: "[", on: onDiff, name: named("Previous file / commit"), run: func(c *actx) tea.Cmd { return c.m.selectFile(-1) }},
-		action{cat: "Review", key: "}", on: onDiff,
+		action{id: "file.next", cat: "Review", key: "]", on: onDiff, name: named("Next file / commit"), run: func(c *actx) tea.Cmd { return c.m.selectFile(1) }},
+		action{id: "file.previous", cat: "Review", key: "[", on: onDiff, name: named("Previous file / commit"), run: func(c *actx) tea.Cmd { return c.m.selectFile(-1) }},
+		action{id: "review.next-section", cat: "Review", key: "}", on: onDiff,
 			name: func(c *actx) string {
 				if c.m.focusDiff && c.m.dv != nil && len(c.m.dv.FileRows()) > 0 {
 					return "Next file in diff"
@@ -69,7 +69,7 @@ func init() {
 				}
 				return c.m.jumpSection(1)
 			}},
-		action{cat: "Review", key: "{", on: onDiff,
+		action{id: "review.previous-section", cat: "Review", key: "{", on: onDiff,
 			name: func(c *actx) string {
 				if c.m.focusDiff && c.m.dv != nil && len(c.m.dv.FileRows()) > 0 {
 					return "Previous file in diff"
@@ -82,14 +82,14 @@ func init() {
 				}
 				return c.m.jumpSection(-1)
 			}},
-		action{cat: "Review", key: "O", on: onDiff,
+		action{id: "review.jump-to-file", cat: "Review", key: "O", on: onDiff,
 			when: func(c *actx) bool { return !c.m.changesPreview && c.m.dv != nil && len(c.m.dv.FileRows()) > 0 },
 			name: named("Jump to file in diff…"),
 			run:  func(c *actx) tea.Cmd { c.m.openCommitFilesPicker(); return nil }},
-		action{cat: "Review", key: "v", on: onDiff, when: inDiff, hidden: true, name: named("Next layout"), run: func(c *actx) tea.Cmd { c.m.cycleLayout(); return nil }},
+		action{id: "review.layout", cat: "Review", key: "v", on: onDiff, when: inDiff, hidden: true, name: named("Next layout"), run: func(c *actx) tea.Cmd { c.m.cycleLayout(); return nil }},
 		setLayout(layoutAuto), setLayout(layoutInline), setLayout(layoutSplit),
-		action{cat: "Review", on: onDiff, name: named("Go to line…"), run: goToLine},
-		action{cat: "Review", key: "x", on: onChanges, when: func(c *actx) bool { return c.file() },
+		action{id: "go.line", cat: "Review", on: onDiff, name: named("Go to line…"), run: goToLine},
+		action{id: "review.mark", cat: "Review", key: "x", on: onChanges, when: func(c *actx) bool { return c.file() },
 			suggest: func(c *actx) bool { return c.file() },
 			name: func(c *actx) string {
 				if c.m.fileReviewed(c.repo, c.row.file.Path) {
@@ -101,12 +101,12 @@ func init() {
 				return "Mark file reviewed"
 			},
 			run: func(c *actx) tea.Cmd { return c.m.toggleReviewed() }},
-		action{cat: "Review", key: "L", on: onChanges, name: named("Show changes since your last look"),
+		action{id: "review.since", cat: "Review", key: "L", on: onChanges, name: named("Show changes since your last look"),
 			run: func(c *actx) tea.Cmd { return c.m.jumpSince() }},
-		action{cat: "Review", key: "M", on: onChanges, name: named("Mark everything as seen"),
+		action{id: "review.mark-all", cat: "Review", key: "M", on: onChanges, name: named("Mark everything as seen"),
 			when: func(c *actx) bool { return len(c.m.repos) == 1 && c.m.env.SnapDir != "" },
 			run:  func(c *actx) tea.Cmd { return c.m.markAllSeen(c.repo) }},
-		action{cat: "Review", key: "w", on: onDiff, when: inDiff,
+		action{id: "review.whole-file", cat: "Review", key: "w", on: onDiff, when: inDiff,
 			name: func(c *actx) string {
 				if c.m.fullCtx {
 					return "Show changes only"
@@ -114,7 +114,7 @@ func init() {
 				return "Show whole file"
 			},
 			run: func(c *actx) tea.Cmd { return c.m.toggleWholeFile() }},
-		action{cat: "Review", key: "b", on: onDiff,
+		action{id: "hop.sidebar", cat: "Review", key: "b", on: onDiff,
 			name: func(c *actx) string {
 				if c.m.hideSide {
 					return "Show sidebar"
@@ -123,23 +123,23 @@ func init() {
 			},
 			run: func(c *actx) tea.Cmd { return c.m.toggleSidebar() }},
 
-		action{cat: "Copy", key: "y", on: onDiff, when: hasPath, name: named("Copy line / selection"), run: func(c *actx) tea.Cmd {
+		action{id: "copy.text", cat: "Copy", key: "y", on: onDiff, when: hasPath, name: named("Copy line / selection"), run: func(c *actx) tea.Cmd {
 			if c.m.changesPreview {
 				return c.m.copyPreview(false, false)
 			}
 			return c.m.copyLine(false)
 		}},
-		action{cat: "Copy", key: "Y", on: onDiff, when: hasPath, name: named("Copy line reference (path:line)"), run: func(c *actx) tea.Cmd {
+		action{id: "copy.reference", cat: "Copy", key: "Y", on: onDiff, when: hasPath, name: named("Copy line reference (path:line)"), run: func(c *actx) tea.Cmd {
 			if c.m.changesPreview {
 				return c.m.copyPreview(true, false)
 			}
 			return c.m.copyLine(true)
 		}},
-		action{cat: "Copy", on: onDiff, when: hasPath, name: named("Copy file path"),
+		action{id: "copy.file-path", cat: "Copy", on: onDiff, when: hasPath, name: named("Copy file path"),
 			run: func(c *actx) tea.Cmd { return c.m.copy(filepath.Join(c.repo, c.m.cursorPath())) }},
-		action{cat: "Copy", on: onDiff, when: hasPath, name: named("Copy relative path"),
+		action{id: "copy.relative-path", cat: "Copy", on: onDiff, when: hasPath, name: named("Copy relative path"),
 			run: func(c *actx) tea.Cmd { return c.m.copy(c.m.cursorPath()) }},
-		action{cat: "Copy", on: onDiff, when: hasPath, name: named("Copy remote URL to this line"),
+		action{id: "copy.remote-url", cat: "Copy", on: onDiff, when: hasPath, name: named("Copy remote URL to this line"),
 			run: func(c *actx) tea.Cmd {
 				_, n := c.m.cursorText()
 				u, err := git.RemoteURL(context.Background(), c.repo, c.m.cursorPath(), n)
@@ -149,14 +149,14 @@ func init() {
 				}
 				return c.m.copy(u)
 			}},
-		action{cat: "Copy", on: onDiff, when: func(c *actx) bool { return c.m.raw != "" }, name: named("Copy diff as a patch"),
+		action{id: "copy.patch", cat: "Copy", on: onDiff, when: func(c *actx) bool { return c.m.raw != "" }, name: named("Copy diff as a patch"),
 			run: func(c *actx) tea.Cmd { return c.m.copy(c.m.raw) }},
-		action{cat: "Open", on: onDiff, when: hasPath, name: named("Open this line on remote"),
+		action{id: "open.line-on-remote", cat: "Open", on: onDiff, when: hasPath, name: named("Open this line on remote"),
 			run: func(c *actx) tea.Cmd {
 				_, n := c.m.cursorText()
 				return call(c.m, c.m.openRemote(c.repo, c.m.cursorPath(), n))
 			}},
-		action{cat: "Open", key: "e", on: onDiff, name: named("Edit file at this line"), run: func(c *actx) tea.Cmd { return c.m.editHere() }},
+		action{id: "file.edit", cat: "Open", key: "e", on: onDiff, name: named("Edit file at this line"), run: func(c *actx) tea.Cmd { return c.m.editHere() }},
 	)
 }
 

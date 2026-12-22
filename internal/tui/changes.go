@@ -27,6 +27,9 @@ const (
 
 var layoutNames = [...]string{"auto", "inline", "side by side"}
 
+// layoutIDs end the layouts' action IDs.
+var layoutIDs = [...]string{"auto", "inline", "split"}
+
 // sideWidth is the sidebar's width (0 when hidden).
 func (m *model) sideWidth() int {
 	if m.hideSide {

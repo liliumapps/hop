@@ -64,6 +64,10 @@ type Env struct {
 	StartKey   string                        // starting folder key for Places navigation state
 	SaveStart  bool                          // whether to update Starts[StartKey] on exit
 	Commands   []config.Command              // custom palette commands
+	Hooks      []config.Hook                 // shell commands run on events
+	Keys       map[string]config.StringList  // keys by action ID
+	Actions    config.Actions                // hidden and suggested actions
+	Trust      *config.Trust                 // projects whose commands may run; nil keeps it in memory
 	StartJS    func() (*plugins.Host, error) // starts Node for JS commands; nil when there are none
 	Cwd        string                        // working directory (symlinks resolved)
 	Links      map[string]string             // resolved root -> path as the user knows it, for display
@@ -128,6 +132,7 @@ type (
 		dir      string
 		what     string
 		err      error
+		quiet    bool         // causes no events
 		job      int          // status-line job to end, 0 for none
 		newUp    int          // commits a fetch brought to the upstream
 		result   string       // optional pre-formatted result (e.g. partial success)
@@ -166,12 +171,21 @@ type model struct {
 	dirtyOnly bool
 	quitting  bool
 
-	pal      palette
-	pins     place.Pins
-	js       *plugins.Host
-	jsRuns   map[int]*jsRun
-	jsQueue  []plugins.Call
-	helpOpen bool
+	pal     palette
+	pins    place.Pins
+	js      *plugins.Host
+	jsRuns  map[int]*jsRun
+	jsQueue []plugins.Call
+
+	jsStarting bool            // Node is loading the scripts
+	jsEvents   []plugins.Event // waiting for them
+	jsSaid     map[string]bool // script errors already shown
+	onScan     []func(places int)
+	trust      *config.Trust
+	events     []plugins.Event
+	opened     string // the repo on screen, for repo.opened
+	quiet      bool   // what is starting now causes no events
+	helpOpen   bool
 
 	jobs           []*job
 	jobSeq         int
@@ -318,6 +332,8 @@ func newModel(env Env) *model {
 		autoFetched: map[string]time.Time{},
 		blames:      map[string]string{},
 		previews:    map[string]*previewCache{},
+		jsSaid:      map[string]bool{},
+		trust:       env.Trust,
 		sem:         make(chan struct{}, env.Workers),
 		input:       ti,
 		fs:          newFilesState(env.ShowIgnored),
@@ -326,6 +342,9 @@ func newModel(env Env) *model {
 		logFilter:   lf,
 		navIdx:      -1,
 		dsel:        -1,
+	}
+	if m.trust == nil {
+		m.trust = config.LoadTrust("")
 	}
 	m.pins = env.Pins
 	m.applyGlobalState()
@@ -468,10 +487,10 @@ func (m *model) opCount(dir, what string, fn func(ctx context.Context) (int, err
 	rs.busy = what
 	rs.jobErr = ""
 	j, spin := m.startJob(progressive(what)+"  "+filepath.Base(dir), 1)
-	id := j.id
+	id, quiet := j.id, m.quiet
 	return tea.Batch(spin, func() tea.Msg {
 		n, err := fn(context.Background())
-		return opMsg{dir: dir, what: what, err: err, job: id, newUp: n}
+		return opMsg{quiet: quiet, dir: dir, what: what, err: err, job: id, newUp: n}
 	})
 }
 
@@ -563,6 +582,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	before := m.flash
 	mm, cmd := m.update(msg)
+	cmd = tea.Batch(cmd, m.afterUpdate())
 	if m.flash != "" && m.flash != before {
 		m.flashSeq++
 		seq := m.flashSeq
@@ -625,22 +645,41 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.applyPreviewDoc(msg)
 		return m, nil
 
+	case hookMsg:
+		if msg.err != nil {
+			m.flash = "hook " + msg.event + ": " + msg.err.Error()
+		}
+		return m, nil
+
 	case jsReadyMsg:
+		m.jsStarting = false
 		if msg.err != nil {
 			m.resultText, m.resultFailed = "JS commands: "+msg.err.Error(), true
 			return m, nil
 		}
 		m.js = msg.host
-		if len(msg.errs) > 0 {
-			var parts []string
-			for _, e := range msg.errs {
-				parts = append(parts, e.String())
-			}
+		var parts []string
+		for _, e := range msg.errs {
+			parts = append(parts, e.String())
+		}
+		var ids []string
+		for _, c := range m.userCommands() {
+			ids = append(ids, c.ID)
+		}
+		if len(msg.errs) == 0 { // with every ID known, find the typos
+			parts = append(parts, config.Config{Keys: m.env.Keys, Actions: m.env.Actions}.UnknownIDs(ids, m.js.Provides())...)
+		}
+		waiting := []tea.Cmd{listenJS(msg.host)}
+		for _, e := range m.jsEvents {
+			waiting = append(waiting, m.sendJSEvent(e))
+		}
+		m.jsEvents = nil
+		if len(parts) > 0 {
 			m.resultText, m.resultFailed = "commands: "+strings.Join(parts, "; "), true
 		} else if m.flash == "reloading commands…" {
 			m.flash = "commands reloaded"
 		}
-		return m, listenJS(msg.host)
+		return m, tea.Batch(waiting...)
 
 	case jsCallMsg:
 		if msg.host != m.js {
@@ -840,11 +879,18 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.toStart()
 			}
 		}
+		for _, done := range m.onScan {
+			done(len(m.ix.Places))
+		}
+		m.onScan = nil
 		return m, m.badgeCmds()
 
 	case opMsg:
 		m.state(msg.dir).busy = ""
 		m.noteNew(msg.dir, msg.newUp)
+		if msg.what == "fetched" && msg.err == nil && !msg.quiet {
+			m.emit(plugins.Event{Name: "repo.fetched", Repo: msg.dir, New: msg.newUp, OK: true})
+		}
 		m.offerCarry(msg.dir, msg.err)
 		m.forgetBlame()
 		if msg.undo != nil {

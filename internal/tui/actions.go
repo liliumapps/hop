@@ -2,12 +2,15 @@ package tui
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/liliumapps/hop/internal/config"
 	"github.com/liliumapps/hop/internal/git"
 	"github.com/liliumapps/hop/internal/place"
+	"github.com/liliumapps/hop/internal/plugins"
 )
 
 // Actions are the palette's commands. Each one is a self-contained entry in a
@@ -48,6 +51,8 @@ type actx struct {
 	ws    place.Place // the workspace folder: opened folder, else selected folder
 	hasWS bool
 
+	ctx *plugins.Context // for custom commands, made on first use
+
 	op *string // the repo's operation in progress, read on first use
 }
 
@@ -77,6 +82,8 @@ func (c *actx) counts() (staged, modified, untracked, ahead, behind int) {
 }
 
 type action struct {
+	id      string // for [keys], [actions], and hop.run; variants of one action share it
+	tier    int    // whose key it has, see bindings.go
 	cat     string
 	key     string   // the key that runs it (also the palette hint)
 	alias   []string // more keys that run it
@@ -101,6 +108,7 @@ func register(as ...action) {
 		if a.on == 0 {
 			a.on = onAny
 		}
+		a.tier = tierBuiltin
 		registry = append(registry, a)
 	}
 }
@@ -184,8 +192,12 @@ func (m *model) execute(a action, c *actx) tea.Cmd {
 func (m *model) actions(c *actx, withJS bool) []action {
 	all := append(append([]action{}, registry...), m.viewSwitchActions(c)...)
 	all = append(all, m.customActions()...)
+	all = append(all, m.projectActions(c)...)
 	if withJS {
 		all = append(all, m.jsActions(c)...)
+	}
+	for i := range all {
+		all[i] = m.applyConfig(all[i])
 	}
 	return all
 }
@@ -216,7 +228,7 @@ func (m *model) commands() []command {
 // letters type into the filter.
 func listKey(k string) bool {
 	k = normKey(k)
-	return k == "" || k == "?" || strings.HasPrefix(k, "^") || strings.HasPrefix(k, "alt+") || navigation[k]
+	return k == "" || k == "?" || strings.HasPrefix(k, "^") || strings.HasPrefix(k, "alt+") || config.IsFKey(k) || navigation[k]
 }
 
 // keyName turns a key press into the names actions use: "^e", "space", "?".
@@ -232,15 +244,7 @@ func keyName(k string) string {
 
 // navigation keys belong to the screens (moving, opening, backing out), not
 // to actions, so an action listing one only shows it as a hint.
-var navigation = map[string]bool{
-	"enter": true, "esc": true, "tab": true, "shift+tab": true, "→": true, "←": true,
-	"up": true, "down": true, "left": true, "right": true, "pgup": true, "pgdown": true,
-	"home": true, "end": true, "/": true, ":": true, "^c": true, "^k": true, "backspace": true,
-	// top-bar tab keys (handled directly by model)
-	"0": true, "1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true,
-	// moving & visual selection in changes / log / files / search views
-	"j": true, "k": true, "h": true, "l": true, "J": true, "K": true, "G": true, "^d": true, "^u": true, "q": true, "V": true,
-}
+var navigation = config.FixedKeys
 
 // dispatchKey runs the action bound to a key, if any. In the list only
 // control keys and ? are bound, so typing still filters.
@@ -249,23 +253,50 @@ func (m *model) dispatchKey(k tea.KeyMsg) (tea.Cmd, bool) {
 	if navigation[name] {
 		return nil, false
 	}
-	if m.mode == modeList && !strings.HasPrefix(name, "^") && !strings.HasPrefix(name, "alt+") &&
-		!(name == "?" && m.input.Value() == "") {
+	if m.mode == modeList && (!listKey(name) || name == "?" && m.input.Value() != "") {
 		return nil, false
 	}
 	c := m.context()
-	for _, withJS := range []bool{false, true} {
-		if withJS && m.js == nil {
-			break
-		}
-		for _, a := range m.actions(c, withJS) {
-			if !a.binds(name) || !a.applies(c) {
-				continue
-			}
-			return m.execute(a, c), true
+	// Asking Node takes a moment, so only for keys a script may have.
+	withJS := m.jsMayBind(name)
+	a, ok := boundAction(m.actions(c, withJS), c, name)
+	if !ok && !withJS && m.js != nil && m.js.Provides() {
+		a, ok = boundAction(m.actions(c, true), c, name)
+	}
+	if !ok {
+		return nil, false
+	}
+	return m.execute(a, c), true
+}
+
+// boundAction is the action key runs: the first that applies, the user's own
+// before hop's.
+func boundAction(all []action, c *actx, key string) (action, bool) {
+	best, found := action{}, false
+	for _, a := range all {
+		if (!found || a.tier < best.tier) && a.binds(key) && a.applies(c) {
+			best, found = a, true
 		}
 	}
-	return nil, false
+	return best, found
+}
+
+// jsMayBind reports whether key may belong to a JavaScript command.
+func (m *model) jsMayBind(key string) bool {
+	if m.js == nil {
+		return false
+	}
+	for _, c := range m.js.Commands() {
+		if normKey(c.Key) == key {
+			return true
+		}
+	}
+	for id, ks := range m.env.Keys {
+		if !config.IsBuiltin(id) && slices.Contains(ks, key) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a action) binds(name string) bool {
@@ -283,17 +314,4 @@ func (a action) binds(name string) bool {
 	return false
 }
 
-// normKey accepts the ways people write keys: "ctrl+x", "^x", "Ctrl-X".
-func normKey(k string) string {
-	k = strings.TrimSpace(k)
-	lower := strings.ToLower(k)
-	switch {
-	case strings.HasPrefix(lower, "ctrl+"), strings.HasPrefix(lower, "ctrl-"):
-		return "^" + strings.ToLower(k[5:])
-	case strings.HasPrefix(k, "^") && len(k) > 1:
-		return "^" + strings.ToLower(k[1:])
-	case lower == "space":
-		return "space"
-	}
-	return k
-}
+func normKey(k string) string { return config.NormKey(k) }

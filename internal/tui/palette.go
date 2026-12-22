@@ -573,5 +573,7 @@ func (m *model) editConfig() (tea.Model, tea.Cmd) {
 			_ = os.WriteFile(p, []byte(config.Template), 0o644)
 		}
 	}
+	// For completion and checks in editors that read "#:schema".
+	_ = os.WriteFile(filepath.Join(filepath.Dir(p), config.SchemaFile), config.Schema(), 0o644)
 	return m, m.edit(filepath.Dir(p), filepath.Base(p), 1)
 }

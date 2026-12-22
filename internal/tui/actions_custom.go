@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +15,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/liliumapps/hop/internal/config"
+	"github.com/liliumapps/hop/internal/plugins"
+	"github.com/liliumapps/hop/internal/views"
 )
 
 // Custom commands from config.toml ([[command]]) are actions like the
@@ -24,99 +27,111 @@ import (
 const customTimeout = 10 * time.Minute
 
 type customMsg struct {
-	job  int
-	repo string
-	name string
-	out  string
-	err  error
+	id    string
+	quiet bool
+	job   int
+	repo  string
+	name  string
+	out   string
+	err   error
 }
 
 func (m *model) customActions() []action {
 	var out []action
 	for _, cc := range m.env.Commands {
-		cc := cc
-		cat := cc.Category
-		if cat == "" {
-			cat = "Custom"
-		}
-		a := action{cat: cat, key: cc.Key, name: named(cc.Name), run: func(c *actx) tea.Cmd { return m.runCustom(c, cc) }}
-		switch cc.Where {
-		case "folder", "each":
-			a.on = onList
-			a.when = func(c *actx) bool { return c.hasWS }
-		case "any":
-			a.on = onAny
-		default: // repo
-			a.on = onAny
-			a.when = hasRepo
-		}
-		if q := cc.Confirm; q != "" {
-			a.confirm = func(*actx) string { return q }
-		}
-		out = append(out, a)
+		out = append(out, m.userAction(cc, func(c *actx) tea.Cmd { return m.runCustom(c, cc) }))
 	}
 	return out
 }
 
-// customEnv describes the context to the command.
-func customEnv(c *actx, repo string) []string {
-	m := c.m
-	env := os.Environ()
-	set := func(k, v string) { env = append(env, k+"="+v) }
-	screen := "list"
-	switch c.screen {
-	case onChanges:
-		screen = "changes"
-	case onLog:
-		screen = "log"
-	case onFiles:
-		screen = "files"
-	case onSearch:
-		screen = "search"
+// userAction makes an action of a command from config.toml, .hop.toml, or a
+// script; run is what differs between them.
+func (m *model) userAction(cc config.Command, run func(c *actx) tea.Cmd) action {
+	cc.Fill("custom")
+	a := action{id: cc.ID, tier: tierUser, cat: cc.Category, key: cc.Key, on: screensOf(cc.On), warn: cc.Confirm != "", run: run,
+		name: func(c *actx) string { return fillNames(cc.Name, c.context()) }}
+	if cc.Target == "folder" || cc.Target == "each" {
+		a.on &= onList
 	}
-	set("HOP_SCREEN", screen)
-	set("HOP_REPO", repo)
-	path := repo
-	if c.screen != onList && m.viewRoot != "" {
-		path = m.viewRoot
-	} else if c.hasPlace {
-		path = c.place.Path
-	}
-	set("HOP_PATH", path)
-	if c.hasWS {
-		set("HOP_FOLDER", c.ws.Path)
-	}
-	if rs := m.states[repo]; rs != nil && rs.loaded {
-		set("HOP_BRANCH", rs.st.Branch)
-	}
-	switch c.screen {
-	case onChanges, onLog:
-		if p := m.cursorPath(); p != "" {
-			set("HOP_FILE", p)
-			if _, n := m.cursorText(); n > 0 {
-				set("HOP_LINE", strconv.Itoa(n))
-			}
+	a.when = func(c *actx) bool {
+		switch {
+		case cc.Target == "repo" && c.repo == "":
+			return false
+		case (cc.Target == "folder" || cc.Target == "each") && !c.hasWS:
+			return false
 		}
-		if c.hasRow && c.row.sec == secHistory && !c.row.base && !c.row.more {
-			set("HOP_COMMIT", c.row.commit.Hash)
-		}
-	case onFiles, onSearch:
-		if m.pv.relPath != "" {
-			set("HOP_FILE", m.pv.relPath)
-			if m.pv.doc != nil {
-				if n := m.pv.doc.LineAt(m.pv.cur); n > 0 {
-					set("HOP_LINE", strconv.Itoa(n))
-				}
-			}
-		}
+		return m.matches(cc.When, c.context())
 	}
-	return env
+	if cc.Suggest {
+		a.suggest = func(*actx) bool { return true }
+	}
+	if cc.Confirm != "" {
+		a.confirm = func(c *actx) string { return fillNames(cc.Confirm, c.context()) }
+	}
+	return a
 }
 
-// dirFor is where a custom command runs.
+// fillNames puts the context into a name or question.
+func fillNames(s string, ctx plugins.Context) string {
+	if !strings.Contains(s, "{") {
+		return s
+	}
+	base := func(p string) string {
+		if p == "" {
+			return ""
+		}
+		return filepath.Base(p)
+	}
+	line, commit := "", ""
+	if ctx.Line > 0 {
+		line = strconv.Itoa(ctx.Line)
+	}
+	if ctx.Commit != nil {
+		commit = ctx.Commit.Hash
+	}
+	return plainText(strings.NewReplacer("{repo}", base(ctx.Repo), "{branch}", ctx.Branch, "{folder}", base(ctx.Folder),
+		"{path}", tildify(ctx.Path), "{file}", ctx.File, "{line}", line, "{commit}", commit).Replace(s))
+}
+
+// matches checks a command's or hook's conditions.
+func (m *model) matches(w *config.When, ctx plugins.Context) bool {
+	if w == nil {
+		return true
+	}
+	root := ctx.Repo
+	if root == "" {
+		root = ctx.Path
+	}
+	if len(w.Repos) > 0 && !views.MatchesRepo(root, w.Repos) {
+		return false
+	}
+	if len(w.Files) > 0 && !slices.ContainsFunc(w.Files, func(g string) bool {
+		found, _ := filepath.Glob(filepath.Join(escapeGlob(root), g))
+		return len(found) > 0
+	}) {
+		return false
+	}
+	if len(w.Branch) > 0 && !slices.ContainsFunc(w.Branch, func(g string) bool { return views.MatchesGlob(g, ctx.Branch) }) {
+		return false
+	}
+	if w.Dirty != nil {
+		rs := m.states[ctx.Repo]
+		if rs == nil || !rs.loaded || rs.st.Err != nil || rs.st.Dirty() != *w.Dirty {
+			return false
+		}
+	}
+	return true
+}
+
+var globChars = strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`)
+
+// escapeGlob keeps a folder's own name from acting as a pattern.
+func escapeGlob(p string) string { return globChars.Replace(p) }
+
+// customDir is where a custom command runs.
 func customDir(c *actx, cc config.Command) string {
 	switch {
-	case cc.Where == "folder":
+	case cc.Target == "folder":
 		return c.ws.Path
 	case c.repo != "":
 		return c.repo
@@ -129,35 +144,47 @@ func customDir(c *actx, cc config.Command) string {
 }
 
 func (m *model) runCustom(c *actx, cc config.Command) tea.Cmd {
-	if cc.Where == "each" {
-		// Snapshot per-repo environments on the main goroutine so worker
-		// goroutines never race with Bubble Tea mutating m.states.
+	if cc.Target == "each" {
+		// The contexts are made here, as the workers must not read m.
 		envs := make(map[string][]string)
 		for _, r := range m.wsRepos(c.ws.Path) {
-			envs[r] = customEnv(c, r)
+			ctx := m.contextFor(r)
+			ctx.Folder = c.ws.Path
+			envs[r] = shellEnv(ctx)
 		}
-		return m.forAll(c.ws.Path, cc.Name, cc.Name+":", false, func(ctx context.Context, repo string) error {
+		cmd := m.forAll(c.ws.Path, cc.Name, cc.Name+":", false, func(ctx context.Context, repo string) error {
 			_, err := runShell(ctx, cc.Run, repo, envs[repo])
 			return err
 		})
+		m.jobs[len(m.jobs)-1].command = cc.ID
+		return cmd
 	}
 	dir := customDir(c, cc)
-	env := customEnv(c, c.repo)
+	env, quiet := shellEnv(c.context()), m.quiet
+	name := fillNames(cc.Name, c.context())
 	if cc.Output == "terminal" {
 		cmd := exec.Command("sh", "-c", cc.Run)
 		cmd.Dir, cmd.Env = dir, env
 		repo := c.repo
-		return tea.ExecProcess(cmd, func(err error) tea.Msg { return customMsg{repo: repo, name: cc.Name, err: err} })
+		return tea.ExecProcess(cmd, func(err error) tea.Msg { return customMsg{repo: repo, id: cc.ID, quiet: quiet, name: name, err: err} })
 	}
-	j, spin := m.startJob(cc.Name+"  "+filepath.Base(dir), 1)
+	j, spin := m.startJob(name+"  "+filepath.Base(dir), 1)
 	id, repo, silent := j.id, c.repo, cc.Output == "silent"
 	return tea.Batch(spin, func() tea.Msg {
 		out, err := runShell(context.Background(), cc.Run, dir, env)
 		if silent {
 			out = ""
 		}
-		return customMsg{job: id, repo: repo, name: cc.Name, out: out, err: err}
+		return customMsg{job: id, repo: repo, id: cc.ID, quiet: quiet, name: name, out: out, err: err}
 	})
+}
+
+func shellEnv(ctx plugins.Context) []string { return append(os.Environ(), ctx.Env()...) }
+
+func (m *model) commandDone(id, repo string, err error, quiet bool) {
+	if !quiet {
+		m.emit(plugins.Event{Name: "command.done", Repo: repo, Command: id, OK: err == nil})
+	}
 }
 
 // runShell runs line with sh -c in dir and returns its output's last line.
@@ -191,6 +218,7 @@ func lastNonEmpty(s string) string {
 
 // finishCustom shows the result and refreshes the repo the command ran on.
 func (m *model) finishCustom(r customMsg) tea.Cmd {
+	m.commandDone(r.id, r.repo, r.err, r.quiet)
 	var end tea.Cmd
 	switch {
 	case r.job == 0 && r.err != nil:

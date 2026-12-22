@@ -26,7 +26,7 @@ func (m *model) footer() string {
 		return fit("  "+sYellow.Render(m.flash), m.width)
 	}
 	prefix := m.branchChip()
-	left := m.hints()
+	left := m.shownHints(m.hints())
 	left = left[:min(len(left), maxHints)]
 	if m.mode != modeList && !m.trees.open {
 		// Blame for the line the cursor rests on.
@@ -41,7 +41,7 @@ func (m *model) footer() string {
 	if m.trees.open {
 		right = right[1:]
 	}
-	return renderFooter(prefix, left, renderHints(right), m.width)
+	return renderFooter(prefix, left, renderHints(m.shownHints(right)), m.width)
 }
 
 func (m *model) typing() bool {

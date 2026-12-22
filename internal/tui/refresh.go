@@ -9,6 +9,7 @@ import (
 
 	"github.com/liliumapps/hop/internal/git"
 	"github.com/liliumapps/hop/internal/place"
+	"github.com/liliumapps/hop/internal/plugins"
 )
 
 // Git state changes outside hop (another terminal, the editor). hop re-reads
@@ -94,6 +95,9 @@ func (m *model) handleRefresh(msg tea.Msg) (tea.Cmd, bool) {
 			g.fetched = time.Now()
 		}
 		m.noteNew(msg.repo, msg.newUp)
+		if msg.err == nil {
+			m.emit(plugins.Event{Name: "repo.fetched", Repo: msg.repo, New: msg.newUp, OK: true})
+		}
 		delete(m.ws, msg.repo)
 		cmds := []tea.Cmd{m.requestStatus(msg.repo, true)}
 		if m.mode == modeChanges && m.inChanges(msg.repo) {

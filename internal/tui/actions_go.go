@@ -20,14 +20,14 @@ func init() {
 	hasPlace := func(c *actx) bool { return c.hasPlace }
 	register(
 		// Go
-		action{cat: "Go", key: "enter", on: onList, when: hasPlace, suggest: hasPlace,
+		action{id: "go.cd", cat: "Go", key: "enter", on: onList, when: hasPlace, suggest: hasPlace,
 			name: func(c *actx) string { return "Go to " + c.place.Name },
 			run:  func(c *actx) tea.Cmd { _, cmd := c.m.choose(c.place.Path); return cmd }},
-		action{cat: "Go", key: "→", on: onList, suggest: hasPlace,
+		action{id: "go.open", cat: "Go", key: "→", on: onList, suggest: hasPlace,
 			when: func(c *actx) bool { return c.hasPlace && c.place.Kind == place.Group },
 			name: func(c *actx) string { return "Open folder " + c.place.Name },
 			run:  func(c *actx) tea.Cmd { return c.m.openSelected() }},
-		action{cat: "Review", key: "→", on: onList, suggest: hasPlace,
+		action{id: "go.open", cat: "Review", key: "→", on: onList, suggest: hasPlace,
 			when: func(c *actx) bool { return c.hasPlace && c.repo != "" },
 			name: func(c *actx) string {
 				if c.st != nil && !c.st.Dirty() {
@@ -36,18 +36,18 @@ func init() {
 				return "Show changes"
 			},
 			run: func(c *actx) tea.Cmd { return c.m.openSelected() }},
-		action{cat: "Review", on: onList,
+		action{id: "view.changes", cat: "Review", on: onList,
 			when: func(c *actx) bool { return c.hasPlace && c.repo != "" },
 			name: named("Show changes (git)"),
 			run:  func(c *actx) tea.Cmd { return c.m.openChanges(c.repo) }},
-		action{cat: "Go", key: "←", on: onList,
+		action{id: "go.back", cat: "Go", key: "←", on: onList,
 			when: func(c *actx) bool { return c.m.canLeaveScope() },
 			name: func(c *actx) string { return "Back out of " + c.m.scopes[len(c.m.scopes)-1].place.Name },
 			run: func(c *actx) tea.Cmd {
 				c.m.leaveScope()
 				return tea.Batch(c.m.badgeCmds(), c.m.previewCmd())
 			}},
-		action{cat: "Go", on: onList, when: hasPlace,
+		action{id: "place.pin", cat: "Go", on: onList, when: hasPlace,
 			name: func(c *actx) string {
 				if c.m.pinned(c.place.Path) {
 					return "Unpin " + c.place.Name
@@ -58,15 +58,15 @@ func init() {
 				_, cmd := c.m.togglePin(c.place)
 				return cmd
 			}},
-		action{cat: "Go", on: onList,
+		action{id: "place.clone", cat: "Go", on: onList,
 			name: func(c *actx) string { return "Clone repo into " + filepath.Base(c.m.cloneDir()) + "…" },
 			run:  func(c *actx) tea.Cmd { return call(c.m, (*model).clonePrompt) }},
-		action{cat: "Go", on: onList,
+		action{id: "place.trash", cat: "Go", on: onList,
 			when:    func(c *actx) bool { return c.hasPlace && c.place.Kind != place.Unit },
 			name:    func(c *actx) string { return "Delete folder " + c.place.Name + " (move to Trash)…" },
 			confirm: func(c *actx) string { return c.m.trashQuestion(c.place) },
-			run:     func(c *actx) tea.Cmd { return c.m.trash(c.place) }},
-		action{cat: "Go", key: "tab", on: onList,
+			run:     func(c *actx) tea.Cmd { return c.m.trash(c.place, nil) }},
+		action{id: "place.changed-only", cat: "Go", key: "tab", on: onList,
 			name: func(c *actx) string {
 				if c.m.dirtyOnly {
 					return "Show all places"
@@ -74,26 +74,26 @@ func init() {
 				return "Show only repos with changes"
 			},
 			run: func(c *actx) tea.Cmd { c.m.toggleDirty(); return nil }},
-		action{cat: "Go", key: "esc", on: onList,
+		action{id: "go.clear-filter", cat: "Go", key: "esc", on: onList,
 			when: func(c *actx) bool { return c.m.input.Value() != "" },
 			name: named("Clear filter"), run: func(c *actx) tea.Cmd { return call(c.m, (*model).back) }},
-		action{cat: "Go", on: onDiff, name: named("Go to repo (cd)"),
+		action{id: "go.cd", cat: "Go", on: onDiff, name: named("Go to repo (cd)"),
 			run: func(c *actx) tea.Cmd { _, cmd := c.m.choose(c.repo); return cmd }},
-		action{cat: "Go", key: "esc", on: onDiff, hidden: true, name: named("Back to Places"),
+		action{id: "go.places", cat: "Go", key: "esc", on: onDiff, hidden: true, name: named("Back to Places"),
 			run: func(c *actx) tea.Cmd { return call(c.m, (*model).leaveChanges) }},
 
 		// Open
-		action{cat: "Open", key: "^e", on: onList, when: hasPlace, name: named("Open in editor"),
+		action{id: "open.editor", cat: "Open", key: "^e", on: onList, when: hasPlace, name: named("Open in editor"),
 			run: func(c *actx) tea.Cmd { return c.m.edit(c.place.Path, "", 0) }},
-		action{cat: "Open", key: "^o", on: onList, when: hasPlace, name: named("Open folder in file manager"),
+		action{id: "open.folder", cat: "Open", key: "^o", on: onList, when: hasPlace, name: named("Open folder in file manager"),
 			run: func(c *actx) tea.Cmd { return c.m.open(c.place.Path) }},
-		action{cat: "Open", key: "^g", on: onList, when: hasRepo, name: named("Open git tool"),
+		action{id: "open.git-tool", cat: "Open", key: "^g", on: onList, when: hasRepo, name: named("Open git tool"),
 			run: func(c *actx) tea.Cmd { return c.m.handoff(c.repo) }},
-		action{cat: "Open", key: "o", on: onDiff, name: named("Open repo folder"),
+		action{id: "open.folder", cat: "Open", key: "o", on: onDiff, name: named("Open repo folder"),
 			run: func(c *actx) tea.Cmd { return c.m.open(c.repo) }},
-		action{cat: "Open", key: "g", on: onDiff, name: named("Open git tool"),
+		action{id: "open.git-tool", cat: "Open", key: "g", on: onDiff, name: named("Open git tool"),
 			run: func(c *actx) tea.Cmd { return c.m.handoff(c.repo) }},
-		action{cat: "Open", when: hasRepo,
+		action{id: "open.remote", cat: "Open", when: hasRepo,
 			name: func(c *actx) string {
 				if c.screen == onChanges || c.screen == onLog {
 					return "Open repo on remote"
@@ -101,7 +101,7 @@ func init() {
 				return "Open on remote"
 			},
 			run: func(c *actx) tea.Cmd { return call(c.m, c.m.openRemote(c.repo, "", 0)) }},
-		action{cat: "Open", name: named("Open terminal here"),
+		action{id: "open.terminal", cat: "Open", name: named("Open terminal here"),
 			when: func(c *actx) bool { return c.hasPlace || c.screen != onList },
 			run: func(c *actx) tea.Cmd {
 				if c.screen != onList && c.m.viewRoot != "" {
@@ -114,27 +114,27 @@ func init() {
 			}},
 
 		// Copy
-		action{cat: "Copy", on: onList, when: hasPlace, name: named("Copy path"),
+		action{id: "copy.path", cat: "Copy", on: onList, when: hasPlace, name: named("Copy path"),
 			run: func(c *actx) tea.Cmd { return c.m.copy(c.place.Path) }},
 
 		// hop
-		action{cat: "hop", key: "?", name: named("Keys for this screen"),
+		action{id: "hop.help", cat: "hop", key: "?", name: named("Keys for this screen"),
 			run: func(c *actx) tea.Cmd { c.m.helpOpen = true; return nil }},
-		action{cat: "hop", key: "^r", name: named("Rescan for repos"), run: func(c *actx) tea.Cmd { c.m.asked = true; return c.m.rescan() }},
-		action{cat: "hop", key: "r", on: onDiff, name: named("Refresh"), run: func(c *actx) tea.Cmd { return c.m.refreshRepo(c.repo) }},
-		action{cat: "hop", name: named("Reload commands"),
+		action{id: "hop.rescan", cat: "hop", key: "^r", name: named("Rescan for repos"), run: func(c *actx) tea.Cmd { c.m.asked = true; return c.m.rescan() }},
+		action{id: "hop.refresh", cat: "hop", key: "r", on: onDiff, name: named("Refresh"), run: func(c *actx) tea.Cmd { return c.m.refreshRepo(c.repo) }},
+		action{id: "hop.reload", cat: "hop", name: named("Reload commands"),
 			when: func(c *actx) bool { return c.m.env.StartJS != nil },
 			run:  func(c *actx) tea.Cmd { return c.m.reloadJS() }},
-		action{cat: "hop", name: named("Edit hop settings"), run: func(c *actx) tea.Cmd { return call(c.m, (*model).editConfig) }},
-		action{cat: "hop", on: onRepo,
+		action{id: "hop.settings", cat: "hop", name: named("Edit hop settings"), run: func(c *actx) tea.Cmd { return call(c.m, (*model).editConfig) }},
+		action{id: "hop.reset-project", cat: "hop", on: onRepo,
 			when: func(c *actx) bool { return c.m.activeProjectRoot() != "" },
 			name: named("Reset saved view state for this project"),
 			run:  func(c *actx) tea.Cmd { return c.m.resetProjectState() }},
-		action{cat: "hop",
+		action{id: "hop.reset-all", cat: "hop",
 			name:    named("Reset all saved view state…"),
 			confirm: func(*actx) string { return "Reset all saved global and per-project view states?" },
 			run:     func(c *actx) tea.Cmd { return c.m.resetAllState() }},
-		action{cat: "hop", name: named("Quit"),
+		action{id: "hop.quit", cat: "hop", name: named("Quit"),
 			run: func(c *actx) tea.Cmd { return call(c.m, (*model).quit) }},
 	)
 }

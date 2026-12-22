@@ -12,6 +12,7 @@ import (
 
 	"github.com/liliumapps/hop/internal/git"
 	"github.com/liliumapps/hop/internal/place"
+	"github.com/liliumapps/hop/internal/plugins"
 	"github.com/liliumapps/hop/internal/rank"
 )
 
@@ -349,6 +350,7 @@ func (m *model) dropRepo(dir string) {
 		return
 	}
 	m.ix = ix
+	m.emit(plugins.Event{Name: "repo.removed", Repo: dir, OK: true})
 	if m.env.SaveIndex != nil {
 		m.env.SaveIndex(ix)
 	}

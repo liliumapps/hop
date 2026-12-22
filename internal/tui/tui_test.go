@@ -873,7 +873,7 @@ func TestCustomCommands(t *testing.T) {
 	}, 1, nil)
 	cmds := []config.Command{
 		{Name: "Show branch", Category: "Branch", Run: `echo "on $HOP_BRANCH in $(basename "$HOP_REPO")"`},
-		{Name: "Tag everything", Where: "each", Run: `echo "$HOP_REPO" >> ` + out},
+		{Name: "Tag everything", Target: "each", Run: `echo "$HOP_REPO" >> ` + out},
 		{Name: "Dangerous thing", Run: "true", Confirm: "Really do the dangerous thing?"},
 	}
 	m := newModel(Env{Index: ix, Usage: place.Usage{}, Commands: cmds})
@@ -1047,6 +1047,55 @@ func TestAutoFetchRepeatsEveryInterval(t *testing.T) {
 	}
 }
 
+func TestDeletedReposLeaveTheList(t *testing.T) {
+	kept, ws := gitRepo(t), t.TempDir()
+	src := filepath.Join(ws, "src")
+	one, two := filepath.Join(src, "one"), filepath.Join(src, "two")
+	for _, r := range []string{one, two} {
+		if err := os.MkdirAll(r, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("git", "init", "-q", r).CombinedOutput(); err != nil {
+			t.Fatalf("git init: %v\n%s", err, out)
+		}
+	}
+	ix := place.NewIndex([]place.Place{
+		{Path: kept, Name: "kept", Kind: place.Repo},
+		{Path: src, Name: "src", Kind: place.Group},
+		{Path: one, Name: "one", Kind: place.Repo, Parent: src},
+		{Path: filepath.Join(one, "pkg"), Name: "one/pkg", Kind: place.Unit, Parent: one},
+		{Path: two, Name: "two", Kind: place.Repo, Parent: src},
+	}, 1, nil)
+	var saved *place.Index
+	m := newModel(Env{Index: ix, Usage: place.Usage{}, SaveIndex: func(ix *place.Index) { saved = ix }})
+	_, cmd := m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
+	drive(m, cmd)
+	if saved != nil || len(m.ix.Places) != 5 {
+		t.Fatalf("existing repos must stay: %v", m.ix.Places)
+	}
+
+	os.RemoveAll(one)
+	drive(m, m.refreshNow(false))
+	if saved == nil || len(saved.Places) != 3 {
+		t.Fatalf("one and its package should go, its folder stay: %+v", saved)
+	}
+	os.RemoveAll(ws)
+	drive(m, m.refreshNow(false))
+	if len(saved.Places) != 1 || saved.Places[0].Path != kept {
+		t.Fatalf("the emptied folder should go too: %+v", saved.Places)
+	}
+	if v := ansi.Strip(m.View()); strings.Contains(v, "git error") || !strings.Contains(v, "kept") {
+		t.Errorf("list:\n%s", v)
+	}
+
+	// A scan that began before the delete brings them back only briefly.
+	_, cmd = m.Update(indexMsg{ix})
+	drive(m, cmd)
+	if len(m.ix.Places) != 1 {
+		t.Errorf("stale scan: %+v", m.ix.Places)
+	}
+}
+
 func TestDeleteFolder(t *testing.T) {
 	kept, ws := gitRepo(t), t.TempDir()
 	one := filepath.Join(ws, "one")
@@ -1104,54 +1153,5 @@ func TestDeleteFolder(t *testing.T) {
 	press(m, "y")
 	if len(m.ix.Places) != 1 || m.ix.Places[0].Path != kept || trashed[len(trashed)-1] != ws {
 		t.Errorf("places = %+v, trashed %v", m.ix.Places, trashed)
-	}
-}
-
-func TestDeletedReposLeaveTheList(t *testing.T) {
-	kept, ws := gitRepo(t), t.TempDir()
-	src := filepath.Join(ws, "src")
-	one, two := filepath.Join(src, "one"), filepath.Join(src, "two")
-	for _, r := range []string{one, two} {
-		if err := os.MkdirAll(r, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if out, err := exec.Command("git", "init", "-q", r).CombinedOutput(); err != nil {
-			t.Fatalf("git init: %v\n%s", err, out)
-		}
-	}
-	ix := place.NewIndex([]place.Place{
-		{Path: kept, Name: "kept", Kind: place.Repo},
-		{Path: src, Name: "src", Kind: place.Group},
-		{Path: one, Name: "one", Kind: place.Repo, Parent: src},
-		{Path: filepath.Join(one, "pkg"), Name: "one/pkg", Kind: place.Unit, Parent: one},
-		{Path: two, Name: "two", Kind: place.Repo, Parent: src},
-	}, 1, nil)
-	var saved *place.Index
-	m := newModel(Env{Index: ix, Usage: place.Usage{}, SaveIndex: func(ix *place.Index) { saved = ix }})
-	_, cmd := m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
-	drive(m, cmd)
-	if saved != nil || len(m.ix.Places) != 5 {
-		t.Fatalf("existing repos must stay: %v", m.ix.Places)
-	}
-
-	os.RemoveAll(one)
-	drive(m, m.refreshNow(false))
-	if saved == nil || len(saved.Places) != 3 {
-		t.Fatalf("one and its package should go, its folder stay: %+v", saved)
-	}
-	os.RemoveAll(ws)
-	drive(m, m.refreshNow(false))
-	if len(saved.Places) != 1 || saved.Places[0].Path != kept {
-		t.Fatalf("the emptied folder should go too: %+v", saved.Places)
-	}
-	if v := ansi.Strip(m.View()); strings.Contains(v, "git error") || !strings.Contains(v, "kept") {
-		t.Errorf("list:\n%s", v)
-	}
-
-	// A scan that began before the delete brings them back only briefly.
-	_, cmd = m.Update(indexMsg{ix})
-	drive(m, cmd)
-	if len(m.ix.Places) != 1 {
-		t.Errorf("stale scan: %+v", m.ix.Places)
 	}
 }

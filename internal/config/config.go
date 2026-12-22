@@ -2,6 +2,7 @@
 package config
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -80,27 +81,17 @@ type Config struct {
 	// Commands are custom palette commands ([[command]] blocks).
 	Commands []Command `toml:"command"`
 
-	// Unknown lists keys in config.toml that hop does not know (typos), and
-	// problems with custom commands.
-	Unknown []string `toml:"-"`
-}
+	// Hooks run in the background when something happens ([[hook]] blocks).
+	Hooks []Hook `toml:"hook"`
 
-// Command is a custom palette command: a shell command (or a script in any
-// language through a shebang) that hop runs with the current context in
-// HOP_* environment variables.
-type Command struct {
-	Name     string `toml:"name"`     // shown in the palette
-	Category string `toml:"category"` // default "Custom"
-	Run      string `toml:"run"`      // run with sh -c
-	// Where: "repo" (default) needs a repo and runs in it; "folder" runs once
-	// in the opened or selected folder; "each" runs in every repo of that
-	// folder; "any" always applies and runs in the repo, place, or cwd.
-	Where string `toml:"where"`
-	// Output: "status" (default) shows the last line in the status line;
-	// "terminal" hands over the terminal (interactive tools); "silent".
-	Output  string `toml:"output"`
-	Confirm string `toml:"confirm"` // a question asked first; empty runs right away
-	Key     string `toml:"key"`     // optional key, e.g. "^t" or "ctrl+t" (in the list, control keys only)
+	// Keys rebinds actions by ID; an empty key removes the binding.
+	Keys map[string]StringList `toml:"keys"`
+
+	// Actions hides or suggests actions in the palette.
+	Actions Actions `toml:"actions"`
+
+	// Problems describes unknown keys (typos) and settings hop cannot use.
+	Problems []string `toml:"-"`
 }
 
 // PreviewRule maps a filename/path glob to an external command for rendering
@@ -140,6 +131,12 @@ type ViewSpec struct {
 type RepoConfig struct {
 	Views     []string   `toml:"views"`
 	ViewSpecs []ViewSpec `toml:"view"`
+
+	// Commands run only after the user trusts the file (see Trust).
+	Commands []Command `toml:"command"`
+
+	Hash     string   `toml:"-"` // of the file's contents; "" without a file
+	Problems []string `toml:"-"`
 }
 
 var (
@@ -147,11 +144,6 @@ var (
 	viewLayout  = map[string]bool{"": true, "tree": true, "flat": true}
 	viewSort    = map[string]bool{"": true, "tree": true, "name": true, "recent": true}
 	viewPreview = map[string]bool{"": true, "rendered": true, "raw": true}
-)
-
-var (
-	commandWhere  = map[string]bool{"": true, "repo": true, "folder": true, "each": true, "any": true}
-	commandOutput = map[string]bool{"": true, "status": true, "terminal": true, "silent": true}
 )
 
 // DefaultLearnLevels is how many folders above a visited repo hop may learn.
@@ -236,69 +228,30 @@ func Load() (Config, error) {
 		return c, fmt.Errorf("%s: %w", File(), err)
 	}
 	for _, k := range md.Undecoded() {
-		c.Unknown = append(c.Unknown, k.String())
+		c.Problems = append(c.Problems, "unknown setting "+k.String())
 	}
 	if t := c.Theme; t != "" && t != "auto" && t != "dark" && t != "light" {
-		c.Unknown = append(c.Unknown, fmt.Sprintf("theme = %q (use auto, dark, or light)", t))
+		c.Problems = append(c.Problems, fmt.Sprintf("theme = %q (use auto, dark, or light)", t))
 	}
 	if c.LearnLevels <= 0 {
 		c.LearnLevels = DefaultLearnLevels
 	}
-	var cmds []Command
-	for i, cmd := range c.Commands {
-		label := cmd.Name
-		if label == "" {
-			label = fmt.Sprintf("#%d", i+1)
-		}
-		switch {
-		case strings.TrimSpace(cmd.Name) == "" || strings.TrimSpace(cmd.Run) == "":
-			c.Unknown = append(c.Unknown, "command "+label+" needs name and run")
-			continue
-		case !commandWhere[cmd.Where]:
-			c.Unknown = append(c.Unknown, fmt.Sprintf("command %s: where = %q", label, cmd.Where))
-			continue
-		case !commandOutput[cmd.Output]:
-			c.Unknown = append(c.Unknown, fmt.Sprintf("command %s: output = %q", label, cmd.Output))
-			continue
-		}
-		cmds = append(cmds, cmd)
-	}
-	c.Commands = cmds
+	var problems []string
+	c.Commands, problems = checkCommands(c.Commands, "custom")
+	c.Problems = append(c.Problems, problems...)
+	c.Hooks, problems = checkHooks(c.Hooks)
+	c.Problems = append(append(c.Problems, problems...), c.checkKeys()...)
 	var previews []PreviewRule
 	for i, pr := range c.Previews {
 		if strings.TrimSpace(pr.Match) == "" || strings.TrimSpace(pr.Run) == "" {
-			c.Unknown = append(c.Unknown, fmt.Sprintf("preview #%d needs match and run", i+1))
+			c.Problems = append(c.Problems, fmt.Sprintf("preview #%d needs match and run", i+1))
 			continue
 		}
 		previews = append(previews, pr)
 	}
 	c.Previews = previews
-	var vspecs []ViewSpec
-	for i, vs := range c.ViewSpecs {
-		label := vs.ID
-		if label == "" {
-			label = fmt.Sprintf("#%d", i+1)
-		}
-		switch {
-		case strings.TrimSpace(vs.ID) == "":
-			c.Unknown = append(c.Unknown, "view "+label+" needs id")
-			continue
-		case !viewKind[vs.Kind]:
-			c.Unknown = append(c.Unknown, fmt.Sprintf("view %s: kind = %q", label, vs.Kind))
-			continue
-		case !viewLayout[vs.Layout]:
-			c.Unknown = append(c.Unknown, fmt.Sprintf("view %s: layout = %q", label, vs.Layout))
-			continue
-		case !viewSort[vs.Sort]:
-			c.Unknown = append(c.Unknown, fmt.Sprintf("view %s: sort = %q", label, vs.Sort))
-			continue
-		case !viewPreview[vs.Preview]:
-			c.Unknown = append(c.Unknown, fmt.Sprintf("view %s: preview = %q", label, vs.Preview))
-			continue
-		}
-		vspecs = append(vspecs, vs)
-	}
-	c.ViewSpecs = vspecs
+	c.ViewSpecs, problems = checkViews(c.ViewSpecs)
+	c.Problems = append(c.Problems, problems...)
 	if c.WideAt <= 0 {
 		c.WideAt = 120
 	}
@@ -311,24 +264,74 @@ func Load() (Config, error) {
 	return c, nil
 }
 
-// LoadRepoConfig reads an optional .hop.toml inside dir. Missing or unreadable
-// files return an empty RepoConfig.
+func checkViews(in []ViewSpec) (out []ViewSpec, problems []string) {
+	for i, vs := range in {
+		label := vs.ID
+		if label == "" {
+			label = fmt.Sprintf("#%d", i+1)
+		}
+		bad := ""
+		switch {
+		case strings.TrimSpace(vs.ID) == "":
+			bad = " needs id"
+		case !viewKind[vs.Kind]:
+			bad = fmt.Sprintf(": kind = %q (use files or grep)", vs.Kind)
+		case !viewLayout[vs.Layout]:
+			bad = fmt.Sprintf(": layout = %q (use tree or flat)", vs.Layout)
+		case !viewSort[vs.Sort]:
+			bad = fmt.Sprintf(": sort = %q (use tree, name, or recent)", vs.Sort)
+		case !viewPreview[vs.Preview]:
+			bad = fmt.Sprintf(": preview = %q (use rendered or raw)", vs.Preview)
+		}
+		if bad != "" {
+			problems = append(problems, "view "+label+bad)
+			continue
+		}
+		out = append(out, vs)
+	}
+	return out, problems
+}
+
+// LoadRepoConfig reads an optional .hop.toml inside dir. A missing file is an
+// empty RepoConfig; Problems says what in the file cannot be used.
 func LoadRepoConfig(dir string) RepoConfig {
 	var rc RepoConfig
 	if dir == "" {
 		return rc
 	}
-	if _, err := toml.DecodeFile(filepath.Join(dir, ".hop.toml"), &rc); err != nil {
-		return RepoConfig{}
+	b, err := os.ReadFile(filepath.Join(dir, RepoFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return rc
 	}
-	var valid []ViewSpec
-	for _, vs := range rc.ViewSpecs {
-		if strings.TrimSpace(vs.ID) == "" || !viewKind[vs.Kind] || !viewLayout[vs.Layout] || !viewSort[vs.Sort] || !viewPreview[vs.Preview] {
+	if err != nil {
+		return RepoConfig{Problems: []string{err.Error()}}
+	}
+	md, err := toml.Decode(string(b), &rc)
+	if err != nil {
+		return RepoConfig{Problems: []string{err.Error()}}
+	}
+	rc.Hash = fmt.Sprintf("%x", sha256.Sum256(b))
+	for _, k := range md.Undecoded() {
+		rc.Problems = append(rc.Problems, "unknown setting "+k.String())
+	}
+	var problems []string
+	rc.ViewSpecs, problems = checkViews(rc.ViewSpecs)
+	rc.Problems = append(rc.Problems, problems...)
+	cmds, problems := checkCommands(rc.Commands, "x")
+	rc.Problems = append(rc.Problems, problems...)
+	rc.Commands = nil
+	for _, c := range cmds {
+		if c.Target == "folder" || c.Target == "each" {
+			rc.Problems = append(rc.Problems, fmt.Sprintf("command %q: target = %q (a project's commands use repo or any)", c.Name, c.Target))
 			continue
 		}
-		valid = append(valid, vs)
+		// Marked as the project's, so they never pass for the user's own.
+		c.ID = "project." + strings.TrimPrefix(c.ID, "x.")
+		if c.Category == "Custom" {
+			c.Category = "Project"
+		}
+		rc.Commands = append(rc.Commands, c)
 	}
-	rc.ViewSpecs = valid
 	return rc
 }
 
@@ -474,7 +477,8 @@ func holdsOtherRepos(dir, except string) bool {
 }
 
 // Template is a fully commented config.toml listing every setting.
-const Template = `# hop settings. Everything is optional; the values shown are the defaults.
+const Template = `#:schema ./config.schema.json
+# hop settings. Everything is optional; the values shown are the defaults.
 # hop reports unknown keys (typos) in the status line when it starts.
 
 # Folder names never scanned.
@@ -582,23 +586,60 @@ const Template = `# hop settings. Everything is optional; the values shown are t
 # Node ("hop init js" writes types and an example). Default: node on PATH.
 # node = "/opt/homebrew/bin/node"
 
-# Custom commands appear in the / palette. run is a shell command (or a script
-# in any language) run with these variables set:
-#   HOP_REPO HOP_PATH HOP_FILE HOP_LINE HOP_BRANCH HOP_COMMIT HOP_FOLDER HOP_SCREEN
-# where:   repo (default, runs in the repo) | folder (once in the opened folder)
+# Keep everything below after the plain settings above: in TOML, a setting
+# after a [section] belongs to that section.
+
+# Keys, by action id ("hop actions" lists every id and key). One key, a list,
+# or "" for none. Your keys win over built-in ones. Enter, esc, tab, arrows,
+# digits, and the vim movement keys stay as they are. In the list, only ^,
+# alt+, and function keys work, because letters type into the filter.
+# [keys]
+# "place.trash"      = "^x"
+# "git.fetch"        = ["f", "f5"]
+# "review.mark-all"  = ""
+
+# Palette order, by action id or pattern. Hidden actions keep their keys.
+# [actions]
+# hide    = ["git.force-push", "agent.*"]
+# suggest = ["custom.run-tests"]
+
+# Custom commands. Only name and run are needed.
+# run:     a shell command (or a script in any language), given these variables:
+#          HOP_REPO HOP_PATH HOP_FOLDER HOP_BRANCH HOP_UPSTREAM HOP_AHEAD
+#          HOP_BEHIND HOP_FILE HOP_LINE HOP_COMMIT HOP_SCREEN HOP_REPOS
+# id:      for [keys] and [actions] (default: custom.<name>)
+# target:  repo (default, runs in the repo) | folder (once in the opened folder)
 #          | each (in every repo of the folder) | any (always)
+# on:      screens: list, changes, log, files, search (default: all)
+# when:    repos, files, branch (globs), dirty (true/false); all must match
 # output:  status (default, last line in the status line) | terminal | silent
-# key:     optional, e.g. "^t" (built-in keys win; in the list only control keys)
-# Keep these after the plain settings above: keys after [[command]] belong to it.
+# name and confirm can use {repo} {branch} {folder} {path} {file} {line} {commit};
+# run cannot: use the variables, quoted, so odd names are safe.
 # [[command]]
-# name     = "Open pull request"
+# name     = "Open pull request for {branch}"
 # category = "Branch"
 # run      = "gh pr view --web || gh pr create --web"
 #
 # [[command]]
-# name   = "Run tests"
-# run    = "make test"
-# output = "terminal"
+# id      = "my.deploy"
+# name    = "Deploy {repo}"
+# run     = "./deploy.sh"
+# key     = "^y"
+# on      = ["list", "changes"]
+# when    = { files = "deploy.sh", branch = ["main", "release/*"], dirty = false }
+# confirm = "Deploy {repo} from {branch}?"
+# output  = "terminal"
+
+# Hooks run in the background: repo.opened, repo.fetched, repo.removed, and
+# command.done (a custom command ended). They get the variables above, and
+# HOP_EVENT, HOP_NEW (commits a fetch brought), HOP_COMMAND, HOP_OK (1 or 0).
+# [[hook]]
+# on   = "repo.fetched"
+# run  = 'test "$HOP_NEW" -gt 0 && say "new commits in $(basename "$HOP_REPO")"'
+# when = { repos = "~/work/**" }
+
+# A project can have its own [[view]] and [[command]] blocks in .hop.toml. hop
+# asks before it runs a command from there, and again when the file changes.
 
 # Extra folders to scan for repos, besides ~/code, ~/src, ~/projects, ...
 # Keep these last: in TOML, keys after [[root]] belong to that root.

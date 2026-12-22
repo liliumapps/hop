@@ -177,9 +177,68 @@ match = "*.parquet"
 run   = "duckdb -c \"SELECT * FROM '{file}' LIMIT 50\""
 ```
 
-## Custom & JavaScript commands
+## Make it yours
 
-Add shell commands via `[[command]]` blocks in `config.toml` (receiving `HOP_REPO`,
-`HOP_PATH`, `HOP_FILE`, `HOP_LINE`, `HOP_BRANCH`, `HOP_COMMIT`, `HOP_FOLDER`, and
-`HOP_SCREEN`), or `.mjs` scripts in `~/.config/hop/commands/` (`hop init js` writes
-`hop.d.ts` and an example).
+Every action has an id. `hop actions` lists them with their keys, `hop config check` finds
+mistakes (typos, clashing keys, broken scripts), and "Edit hop settings" also writes a JSON
+Schema next to `config.toml`, so editors with a TOML extension complete and check it.
+
+```toml
+[keys]                          # one key, a list, or "" for none
+"place.trash" = "^x"
+"git.fetch"   = ["f", "f5"]
+
+[actions]                       # ids or patterns
+hide    = ["git.force-push"]    # out of the palette; keys still work
+suggest = ["my.deploy"]         # listed first
+
+[[command]]                     # only name and run are needed
+id      = "my.deploy"
+name    = "Deploy {repo}"
+run     = "./deploy.sh"
+key     = "^y"
+on      = ["list", "changes"]   # screens: list changes log files search
+target  = "repo"                # repo | folder | each (every repo in it) | any
+when    = { files = "deploy.sh", branch = "main", dirty = false }
+confirm = "Deploy {repo} from {branch}?"
+output  = "terminal"            # status | terminal | silent
+
+[[hook]]                        # repo.opened, repo.fetched, repo.removed, command.done
+on  = "repo.fetched"
+run = 'test "$HOP_NEW" -gt 0 && say "new commits"'
+```
+
+Your keys win over built-in ones, and the footer and `?` follow. Enter, esc, tab, arrows,
+digits, and vim movement stay fixed. Commands and hooks get the context as variables:
+`HOP_REPO`, `HOP_PATH`, `HOP_FOLDER`, `HOP_REPOS`, `HOP_BRANCH`, `HOP_UPSTREAM`, `HOP_AHEAD`,
+`HOP_BEHIND`, `HOP_FILE`, `HOP_LINE`, `HOP_COMMIT`, and `HOP_SCREEN`; hooks also get `HOP_EVENT`,
+`HOP_NEW`, `HOP_COMMAND`, and `HOP_OK`. Quote them in `run`.
+
+### JavaScript
+
+Put `.mjs` files in `~/.config/hop/commands/` (`hop init js` writes types and an example).
+`hop.command()` takes the same fields, where `when`, `confirm`, and `suggest` can be functions,
+and `run` can ask, pick, show progress, and drive hop:
+
+```js
+export default (hop) => {
+  hop.command({
+    id: "my.tidy",
+    name: "Trash repos on gone branches",
+    target: "any",
+    async run() {
+      for (const p of await hop.places()) {
+        if (p.kind === "repo" && p.changed === 0 && p.branch?.startsWith("old/")) await hop.trash(p.path);
+      }
+      await hop.run("hop.rescan");
+    },
+  });
+  hop.on("repo.removed", (e) => hop.notify("gone: " + e.repo));
+};
+```
+
+### Project commands
+
+A repo can carry `[[command]]` and `[[view]]` blocks in `.hop.toml`. Their ids start with
+`project.`, and they never take a key that hop or you already use. hop asks before it runs one, and
+asks again when the file changes. Trust covers `.hop.toml` itself, not the scripts it calls.

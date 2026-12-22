@@ -25,6 +25,9 @@ func (m *model) resolveProjectViews(root string, isGit bool) {
 		m.viewRoot = root
 		m.viewIsGit = isGit
 		m.repoCfg = config.LoadRepoConfig(root)
+		if ps := m.repoCfg.Problems; len(ps) > 0 {
+			m.flash = plainText(config.RepoFile + ": " + strings.Join(ps, "; "))
+		}
 	}
 	var projBar []string
 	if p := m.st.Project(root); p != nil {
@@ -349,6 +352,8 @@ func (m *model) viewSwitchActions(c *actx) []action {
 			label += " (on-demand)"
 		}
 		out = append(out, action{
+			id:   "view." + v.ID,
+			tier: tierBuiltin,
 			cat:  "View",
 			key:  key,
 			on:   onRepo,

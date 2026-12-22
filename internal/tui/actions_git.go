@@ -26,17 +26,17 @@ func init() {
 
 func worktreeActions() []action {
 	return []action{
-		{cat: "Worktree", key: "W", on: onRepo, when: hasRepo, name: named("Show this repo's worktrees"),
+		{id: "worktree.show", cat: "Worktree", key: "W", on: onRepo, when: hasRepo, name: named("Show this repo's worktrees"),
 			run: func(c *actx) tea.Cmd { return c.m.openTrees(c.repo) }},
-		{cat: "Worktree", key: "^t", on: onList, name: named("Show all worktrees"),
+		{id: "worktree.show-all", cat: "Worktree", key: "^t", on: onList, name: named("Show all worktrees"),
 			run: func(c *actx) tea.Cmd { return c.m.openTrees("") }},
-		{cat: "Worktree", on: onAny, when: hasRepo,
+		{id: "worktree.switch", cat: "Worktree", on: onAny, when: hasRepo,
 			name: named("Switch worktree…"),
 			run:  func(c *actx) tea.Cmd { return c.m.worktreePicker(c.repo) }},
-		{cat: "Worktree", on: onAny, when: hasRepo,
+		{id: "worktree.new", cat: "Worktree", on: onAny, when: hasRepo,
 			name: named("New worktree…"),
 			run:  func(c *actx) tea.Cmd { return c.m.newWorktreePrompt(c.repo) }},
-		{cat: "Worktree", on: onAny, when: hasRepo, warn: true,
+		{id: "worktree.remove", cat: "Worktree", on: onAny, when: hasRepo, warn: true,
 			name: named("Remove worktree…"),
 			run:  func(c *actx) tea.Cmd { return c.m.removeWorktreePicker(c.repo) }},
 	}
@@ -47,7 +47,7 @@ func commitActions() []action {
 		return c.st != nil && (c.st.Ahead > 0 || c.st.Upstream == "")
 	}
 	return []action{
-		{cat: "Commit", key: "c", on: onChanges, suggest: func(*actx) bool { return true },
+		{id: "commit.staged-all", cat: "Commit", key: "c", on: onChanges, suggest: func(*actx) bool { return true },
 			when: func(c *actx) bool { return len(c.m.stagedRepos()) > 1 },
 			name: func(c *actx) string { return fmt.Sprintf("Commit staged files in %d repos…", len(c.m.stagedRepos())) },
 			run: func(c *actx) tea.Cmd {
@@ -64,7 +64,7 @@ func commitActions() []action {
 				})
 				return nil
 			}},
-		{cat: "Commit", key: "c", on: onRepo,
+		{id: "commit.create", cat: "Commit", key: "c", on: onRepo,
 			suggest: func(c *actx) bool { return c.screen == onChanges },
 			when:    func(c *actx) bool { s, _, _, _, _ := c.counts(); return hasRepo(c) && s > 0 },
 			name: func(c *actx) string {
@@ -72,12 +72,12 @@ func commitActions() []action {
 				return fmt.Sprintf("Commit %d staged file%s…", s, plural(s))
 			},
 			run: func(c *actx) tea.Cmd { return call(c.m, c.m.commitPrompt(c.repo, false)) }},
-		{cat: "Commit", key: "c", on: onRepo, name: named("Commit all changes…"),
+		{id: "commit.all", cat: "Commit", key: "c", on: onRepo, name: named("Commit all changes…"),
 			when: func(c *actx) bool { return hasRepo(c) && c.st != nil && c.st.Dirty() },
 			run:  func(c *actx) tea.Cmd { return call(c.m, c.m.commitAllPrompt(c.repo)) }},
-		{cat: "Commit", on: onRepo, when: func(c *actx) bool { return hasRepo(c) && unpushedOrLocal(c) }, name: named("Amend last commit…"),
+		{id: "commit.amend", cat: "Commit", on: onRepo, when: func(c *actx) bool { return hasRepo(c) && unpushedOrLocal(c) }, name: named("Amend last commit…"),
 			run: func(c *actx) tea.Cmd { return call(c.m, c.m.commitPrompt(c.repo, true)) }},
-		{cat: "Commit", on: onRepo, when: func(c *actx) bool { return hasRepo(c) && unpushedOrLocal(c) }, name: named("Undo last commit (keep its changes)"),
+		{id: "commit.undo", cat: "Commit", on: onRepo, when: func(c *actx) bool { return hasRepo(c) && unpushedOrLocal(c) }, name: named("Undo last commit (keep its changes)"),
 			confirm: func(*actx) string { return "Undo the last commit and keep its changes staged?" },
 			run:     gitOp("undid last commit", git.UndoCommit)},
 	}
@@ -89,13 +89,13 @@ func branchActions() []action {
 	cur := func(c *actx) string { return c.m.branchOf(c.repo) }
 	onBranch := func(c *actx) bool { return hasRepo(c) && c.st != nil && !c.st.Detached }
 	return []action{
-		{cat: "Branch", key: "B", on: onRepo, when: hasRepo, name: named("Switch branch…"),
+		{id: "branch.switch", cat: "Branch", key: "B", on: onRepo, when: hasRepo, name: named("Switch branch…"),
 			run: func(c *actx) tea.Cmd { return c.m.branchPicker(c.repo) }},
-		{cat: "Branch", on: onList, when: hasRepo, name: named("Switch branch…"),
+		{id: "branch.switch", cat: "Branch", on: onList, when: hasRepo, name: named("Switch branch…"),
 			run: func(c *actx) tea.Cmd { return c.m.branchPicker(c.repo) }},
-		{cat: "Branch", key: "-", on: onRepo, when: hasRepo, name: named("Switch to previous branch"),
+		{id: "branch.previous", cat: "Branch", key: "-", on: onRepo, when: hasRepo, name: named("Switch to previous branch"),
 			run: gitOp("switched to previous branch", git.SwitchPrevious)},
-		{cat: "Branch", on: onRepo, when: hasRepo, name: named("New branch…"),
+		{id: "branch.new", cat: "Branch", on: onRepo, when: hasRepo, name: named("New branch…"),
 			run: func(c *actx) tea.Cmd {
 				repo := c.repo
 				c.m.ask("New branch from "+cur(c), "enter create · esc cancel", "", func(m *model, v string) (tea.Model, tea.Cmd) {
@@ -103,7 +103,7 @@ func branchActions() []action {
 				})
 				return nil
 			}},
-		{cat: "Branch", on: onRepo, when: onBranch,
+		{id: "branch.rename", cat: "Branch", on: onRepo, when: onBranch,
 			name: func(c *actx) string { return "Rename branch " + cur(c) + "…" },
 			run: func(c *actx) tea.Cmd {
 				repo := c.repo
@@ -112,21 +112,21 @@ func branchActions() []action {
 				})
 				return nil
 			}},
-		{cat: "Branch", on: onRepo, when: onBranch,
+		{id: "branch.merge", cat: "Branch", on: onRepo, when: onBranch,
 			name: func(c *actx) string { return "Merge a branch into " + cur(c) + "…" },
 			run:  func(c *actx) tea.Cmd { return c.m.mergePicker(c.repo) }},
-		{cat: "Branch", on: onRepo, when: onBranch,
+		{id: "branch.rebase", cat: "Branch", on: onRepo, when: onBranch,
 			name: func(c *actx) string { return "Rebase " + cur(c) + " onto a branch…" },
 			run:  func(c *actx) tea.Cmd { return c.m.rebasePicker(c.repo) }},
-		{cat: "Branch", on: onRepo, when: hasRepo, name: named("Delete a branch…"),
+		{id: "branch.delete", cat: "Branch", on: onRepo, when: hasRepo, name: named("Delete a branch…"),
 			run: func(c *actx) tea.Cmd { return c.m.deletePicker(c.repo) }},
-		{cat: "Branch", on: onRepo, when: hasRepo, name: named("Clean up merged and gone branches…"),
+		{id: "branch.clean-up", cat: "Branch", on: onRepo, when: hasRepo, name: named("Clean up merged and gone branches…"),
 			run: func(c *actx) tea.Cmd { return c.m.cleanUpBranches(c.repo) }},
-		{cat: "Branch", on: onRepo, when: hasRepo, name: named("Compare with branch base"),
+		{id: "branch.compare", cat: "Branch", on: onRepo, when: hasRepo, name: named("Compare with branch base"),
 			run: func(c *actx) tea.Cmd { return c.m.openCompareWithBase(c.repo) }},
-		{cat: "Branch", on: onRepo, when: hasRepo, name: named("Branch & sync details…"),
+		{id: "branch.details", cat: "Branch", on: onRepo, when: hasRepo, name: named("Branch & sync details…"),
 			run: func(c *actx) tea.Cmd { return c.m.openBranchPopup() }},
-		{cat: "Copy", on: onRepo, when: onBranch,
+		{id: "copy.branch", cat: "Copy", on: onRepo, when: onBranch,
 			name: func(c *actx) string { return "Copy branch name  " + cur(c) },
 			run:  func(c *actx) tea.Cmd { return c.m.copy(cur(c)) }},
 	}
@@ -139,11 +139,11 @@ func syncActions() []action {
 		return hasRepo(c) && c.st != nil && c.st.Upstream != "" && ahead(c) > 0 && behind(c) > 0
 	}
 	return []action{
-		{cat: "Sync", on: onList, when: hasRepo, name: named("Fetch"),
+		{id: "git.fetch", cat: "Sync", on: onList, when: hasRepo, name: named("Fetch"),
 			run: func(c *actx) tea.Cmd { return c.m.fetch(c.repo) }},
-		{cat: "Sync", key: "f", on: onRepo, when: hasRepo, name: named("Fetch"),
+		{id: "git.fetch", cat: "Sync", key: "f", on: onRepo, when: hasRepo, name: named("Fetch"),
 			run: func(c *actx) tea.Cmd { return c.m.fetch(c.repo) }},
-		{cat: "Sync", key: "U", when: hasRepo,
+		{id: "git.pull", cat: "Sync", key: "U", when: hasRepo,
 			suggest: func(c *actx) bool { return behind(c) > 0 && ahead(c) == 0 },
 			name: func(c *actx) string {
 				if b := behind(c); b > 0 {
@@ -152,7 +152,7 @@ func syncActions() []action {
 				return "Pull (fast-forward only)"
 			},
 			run: gitOp("pulled", git.Pull)},
-		{cat: "Sync", when: hasRepo,
+		{id: "git.pull-rebase", cat: "Sync", when: hasRepo,
 			suggest: func(c *actx) bool { return diverged(c) }, // a fast-forward fails
 			name: func(c *actx) string {
 				if b := behind(c); b > 0 {
@@ -161,7 +161,7 @@ func syncActions() []action {
 				return "Pull with rebase"
 			},
 			run: gitOp("rebased", git.PullRebase)},
-		{cat: "Sync", key: "P",
+		{id: "git.push", cat: "Sync", key: "P",
 			suggest: func(c *actx) bool { return (c.screen == onChanges || c.screen == onLog) && !diverged(c) },
 			when: func(c *actx) bool {
 				return hasRepo(c) && c.st != nil && (ahead(c) > 0 || c.st.Upstream == "") && !c.st.Detached
@@ -177,7 +177,7 @@ func syncActions() []action {
 				setUp := c.st.Upstream == ""
 				return gitOp("pushed", func(ctx context.Context, r string) error { return git.Push(ctx, r, setUp) })(c)
 			}},
-		{cat: "Sync", when: diverged,
+		{id: "git.force-push", cat: "Sync", when: diverged,
 			name: func(c *actx) string {
 				return fmt.Sprintf("Force push %d commit%s (with lease)…", ahead(c), plural(ahead(c)))
 			},
@@ -194,14 +194,14 @@ func syncActions() []action {
 func resolveActions() []action {
 	inOp := func(c *actx) bool { return hasRepo(c) && c.inProgress() != "" }
 	return []action{
-		{cat: "Resolve", on: onRepo, when: inOp, suggest: inOp,
+		{id: "resolve.abort", cat: "Resolve", on: onRepo, when: inOp, suggest: inOp,
 			name:    func(c *actx) string { return "Abort " + c.inProgress() + "…" },
 			confirm: func(c *actx) string { return "Abort the " + c.inProgress() + " and go back to where you were?" },
 			run: func(c *actx) tea.Cmd {
 				op := c.inProgress()
 				return gitOp("aborted "+op, func(ctx context.Context, r string) error { return git.AbortOp(ctx, r, op) })(c)
 			}},
-		{cat: "Resolve", on: onRepo, suggest: inOp,
+		{id: "resolve.continue", cat: "Resolve", on: onRepo, suggest: inOp,
 			when: func(c *actx) bool { return inOp(c) && c.st != nil && !c.st.Conflicted() },
 			name: func(c *actx) string { return "Continue " + c.inProgress() },
 			run: func(c *actx) tea.Cmd {
@@ -216,14 +216,14 @@ func commitRowActions() []action {
 	onCommit := func(c *actx) bool { return c.hasRow && c.row.sec == secHistory && !c.row.base && !c.row.more }
 	hash := func(c *actx) string { return c.row.commit.Hash }
 	return []action{
-		{cat: "Commit", on: onLog, when: onCommit,
+		{id: "commit.revert", cat: "Commit", on: onLog, when: onCommit,
 			name:    func(c *actx) string { return "Revert commit  " + hash(c) + "…" },
 			confirm: func(c *actx) string { return "Add a commit that undoes " + hash(c) + " " + c.row.commit.Subject + "?" },
 			run: func(c *actx) tea.Cmd {
 				h := hash(c)
 				return gitOp("reverted "+h, func(ctx context.Context, r string) error { return git.Revert(ctx, r, h) })(c)
 			}},
-		{cat: "Commit", on: onLog, when: onCommit,
+		{id: "commit.reset", cat: "Commit", on: onLog, when: onCommit,
 			name: func(c *actx) string { return "Reset branch to  " + hash(c) + " (keep changes)…" },
 			confirm: func(c *actx) string {
 				q := fmt.Sprintf("Move %s back to %s? Changes from later commits stay in your working tree, unstaged.", c.m.branchOf(c.repo), hash(c))
@@ -236,7 +236,7 @@ func commitRowActions() []action {
 				h := hash(c)
 				return gitOp("reset to "+h, func(ctx context.Context, r string) error { return git.ResetTo(ctx, r, h, false) })(c)
 			}},
-		{cat: "Branch", on: onLog, when: onCommit,
+		{id: "branch.new-from-commit", cat: "Branch", on: onLog, when: onCommit,
 			name: func(c *actx) string { return "New branch from  " + hash(c) + "…" },
 			run: func(c *actx) tea.Cmd {
 				repo, h := c.repo, hash(c)
@@ -245,7 +245,7 @@ func commitRowActions() []action {
 				})
 				return nil
 			}},
-		{cat: "Copy", on: onLog, when: onCommit,
+		{id: "copy.commit-message", cat: "Copy", on: onLog, when: onCommit,
 			name: func(c *actx) string { return "Copy commit message  " + hash(c) },
 			run:  func(c *actx) tea.Cmd { return c.m.copy(git.CommitMessage(context.Background(), c.repo, hash(c))) }},
 	}
@@ -257,7 +257,7 @@ func stageActions() []action {
 	modified := func(c *actx) int { _, mo, _, _, _ := c.counts(); return mo }
 	untracked := func(c *actx) int { _, _, u, _, _ := c.counts(); return u }
 	return []action{
-		{cat: "Stage", key: "space", on: onChanges, when: func(c *actx) bool { return c.file() },
+		{id: "stage.toggle", cat: "Stage", key: "space", on: onChanges, when: func(c *actx) bool { return c.file() },
 			suggest: func(c *actx) bool { s, _, _, _, _ := c.counts(); return unstagedFile(c) && s == 0 },
 			name: func(c *actx) string {
 				if c.row.sec == secStaged {
@@ -267,24 +267,24 @@ func stageActions() []action {
 			},
 			run: func(c *actx) tea.Cmd { return c.m.toggleStage(c.row.sec != secStaged) }},
 		// s and u act on the hunk in the diff (below), else on the file.
-		{cat: "Stage", key: "s", on: onChanges, hidden: true,
+		{id: "stage.stage", cat: "Stage", key: "s", on: onChanges, hidden: true,
 			when: func(c *actx) bool { return unstagedFile(c) && !hunkable(c) },
 			name: named("Stage file"), run: func(c *actx) tea.Cmd { return c.m.toggleStage(true) }},
-		{cat: "Stage", key: "u", on: onChanges, hidden: true,
+		{id: "stage.unstage", cat: "Stage", key: "u", on: onChanges, hidden: true,
 			when: func(c *actx) bool { return c.file() && c.row.sec == secStaged && !hunkable(c) },
 			name: named("Unstage file"), run: func(c *actx) tea.Cmd { return c.m.toggleStage(false) }},
-		{cat: "Stage", key: "s", on: onChanges,
+		{id: "stage.stage", cat: "Stage", key: "s", on: onChanges,
 			when: func(c *actx) bool { return unstagedFile(c) && hunkable(c) },
 			name: func(c *actx) string { return "Stage " + c.m.partName() }, run: hunkAction("staged", true, false)},
-		{cat: "Stage", key: "u", on: onChanges,
+		{id: "stage.unstage", cat: "Stage", key: "u", on: onChanges,
 			when: func(c *actx) bool { return c.file() && c.row.sec == secStaged && hunkable(c) },
 			name: func(c *actx) string { return "Unstage " + c.m.partName() }, run: hunkAction("unstaged", true, true)},
-		{cat: "Stage", key: "D", on: onChanges,
+		{id: "stage.discard", cat: "Stage", key: "D", on: onChanges,
 			when:    func(c *actx) bool { return unstagedFile(c) && hunkable(c) },
 			name:    func(c *actx) string { return "Discard " + c.m.partName() + "…" },
 			confirm: func(c *actx) string { return "Discard the " + c.m.partName() + " in " + fileName(c) + "? z undoes it." },
 			run:     hunkAction("discarded", false, true)},
-		{cat: "Stage", key: "D", on: onChanges, when: unstagedFile, name: named("Discard changes in file…"),
+		{id: "stage.discard", cat: "Stage", key: "D", on: onChanges, when: unstagedFile, name: named("Discard changes in file…"),
 			confirm: func(c *actx) string {
 				if c.row.file.Untrack {
 					return "Delete untracked " + fileName(c) + "? z undoes it."
@@ -295,14 +295,14 @@ func stageActions() []action {
 				repo, f := c.repo, c.row.file
 				return c.m.discardOp(repo, "discarded "+fileName(c), func(ctx context.Context) error { return git.Discard(ctx, repo, f) })
 			}},
-		{cat: "Stage", key: "z", on: onChanges | onFiles,
+		{id: "stage.undo-discard", cat: "Stage", key: "z", on: onChanges | onFiles,
 			when: func(c *actx) bool { _, ok := c.m.rev.LastUndo(c.repo); return hasRepo(c) && ok },
 			name: func(c *actx) string {
 				u, _ := c.m.rev.LastUndo(c.repo)
 				return "Undo: " + u.What
 			},
 			run: func(c *actx) tea.Cmd { return c.m.undoDiscard(c.repo) }},
-		{cat: "Stage", on: onFiles,
+		{id: "stage.toggle", cat: "Stage", on: onFiles,
 			when: func(c *actx) bool {
 				if !hasRepo(c) {
 					return false
@@ -327,7 +327,7 @@ func stageActions() []action {
 				}
 				return gitOp("staged "+filepath.Base(f.Path), func(ctx context.Context, r string) error { return git.Stage(ctx, r, f.Path) })(c)
 			}},
-		{cat: "Stage", on: onFiles,
+		{id: "stage.discard", cat: "Stage", on: onFiles,
 			when: func(c *actx) bool {
 				if !hasRepo(c) {
 					return false
@@ -351,16 +351,16 @@ func stageActions() []action {
 				repo := c.repo
 				return c.m.discardOp(repo, "discarded "+filepath.Base(f.Path), func(ctx context.Context) error { return git.Discard(ctx, repo, f) })
 			}},
-		{cat: "Stage", on: onRepo, when: hasRepo, name: named("Stage all changes"), run: gitOp("staged all", git.StageAll)},
-		{cat: "Stage", on: onRepo, when: hasRepo, name: named("Unstage all"), run: gitOp("unstaged all", git.UnstageAll)},
-		{cat: "Stage", when: func(c *actx) bool { return c.st != nil && modified(c) > 0 },
+		{id: "stage.all", cat: "Stage", on: onRepo, when: hasRepo, name: named("Stage all changes"), run: gitOp("staged all", git.StageAll)},
+		{id: "stage.unstage-all", cat: "Stage", on: onRepo, when: hasRepo, name: named("Unstage all"), run: gitOp("unstaged all", git.UnstageAll)},
+		{id: "stage.discard-all", cat: "Stage", when: func(c *actx) bool { return c.st != nil && modified(c) > 0 },
 			name: named("Discard all unstaged changes…"),
 			confirm: func(c *actx) string {
 				return fmt.Sprintf("Discard unstaged changes in %d file%s of %s? Staged changes and untracked files stay. z undoes it.",
 					modified(c), plural(modified(c)), filepath.Base(c.repo))
 			},
 			run: discardAll("discarded unstaged changes", false)},
-		{cat: "Stage", when: func(c *actx) bool { return c.st != nil && untracked(c) > 0 },
+		{id: "stage.discard-all-untracked", cat: "Stage", when: func(c *actx) bool { return c.st != nil && untracked(c) > 0 },
 			name: named("Discard all unstaged changes and untracked files…"),
 			confirm: func(c *actx) string {
 				return fmt.Sprintf("Discard unstaged changes in %d file%s and delete %d untracked file%s in %s? Staged changes stay. z undoes it.",
@@ -420,19 +420,19 @@ func stashActions() []action {
 		}
 	}
 	return []action{
-		{cat: "Stash", key: "S", on: onRepo, when: hasRepo, name: named("Stash changes…"),
+		{id: "stash.push", cat: "Stash", key: "S", on: onRepo, when: hasRepo, name: named("Stash changes…"),
 			run: func(c *actx) tea.Cmd { return call(c.m, c.m.stashPrompt(c.repo, false)) }},
-		{cat: "Stash", on: onRepo, when: hasRepo, name: named("Stash staged only…"),
+		{id: "stash.push-staged", cat: "Stash", on: onRepo, when: hasRepo, name: named("Stash staged only…"),
 			run: func(c *actx) tea.Cmd { return call(c.m, c.m.stashPrompt(c.repo, true)) }},
-		{cat: "Stash", on: onChanges, when: onStash, suggest: onStash,
+		{id: "stash.pop", cat: "Stash", on: onChanges, when: onStash, suggest: onStash,
 			name: func(c *actx) string { return fmt.Sprintf("Pop stash@{%d}", idx(c)) }, run: stashOp("pop", "popped stash")},
-		{cat: "Stash", on: onChanges, when: onStash,
+		{id: "stash.apply", cat: "Stash", on: onChanges, when: onStash,
 			name: func(c *actx) string { return fmt.Sprintf("Apply stash@{%d}", idx(c)) }, run: stashOp("apply", "applied stash")},
-		{cat: "Stash", on: onChanges, when: onStash,
+		{id: "stash.drop", cat: "Stash", on: onChanges, when: onStash,
 			name:    func(c *actx) string { return fmt.Sprintf("Drop stash@{%d}…", idx(c)) },
 			confirm: func(c *actx) string { return fmt.Sprintf("Drop stash@{%d}? It cannot be undone.", idx(c)) },
 			run:     stashOp("drop", "dropped stash")},
-		{cat: "Stash", on: onRepo,
+		{id: "stash.pop", cat: "Stash", on: onRepo,
 			when: func(c *actx) bool { return hasRepo(c) && !onStash(c) && c.gi != nil && len(c.gi.stashes) > 0 },
 			name: named("Pop latest stash"), run: stashOp("pop", "popped stash")},
 	}
@@ -440,7 +440,7 @@ func stashActions() []action {
 
 func historyActions() []action {
 	return []action{
-		{cat: "History", on: onChanges, when: func(c *actx) bool { return c.file() },
+		{id: "history.file", cat: "History", on: onChanges, when: func(c *actx) bool { return c.file() },
 			name: func(c *actx) string { return "File history  " + filepath.Base(c.row.file.Path) },
 			run: func(c *actx) tea.Cmd {
 				gi := c.m.gitInfo(c.repo)
@@ -448,7 +448,7 @@ func historyActions() []action {
 				c.m.selKey = ""
 				return c.m.openView(c.repo, true, "log")
 			}},
-		{cat: "History", on: onFiles | onSearch, when: func(c *actx) bool { return hasRepo(c) && c.m.pv.relPath != "" },
+		{id: "history.file", cat: "History", on: onFiles | onSearch, when: func(c *actx) bool { return hasRepo(c) && c.m.pv.relPath != "" },
 			name: func(c *actx) string { return "File history  " + filepath.Base(c.m.pv.relPath) },
 			run: func(c *actx) tea.Cmd {
 				gi := c.m.gitInfo(c.repo)
@@ -456,7 +456,7 @@ func historyActions() []action {
 				c.m.selKey = ""
 				return c.m.openView(c.repo, true, "log")
 			}},
-		{cat: "History", on: onRepo,
+		{id: "history.blame", cat: "History", on: onRepo,
 			when: func(c *actx) bool {
 				if !hasRepo(c) {
 					return false
@@ -488,7 +488,7 @@ func historyActions() []action {
 				c.m.blameFor = ""
 				return c.m.blameNow()
 			}},
-		{cat: "History", on: onLog, suggest: func(*actx) bool { return true },
+		{id: "history.full", cat: "History", on: onLog, suggest: func(*actx) bool { return true },
 			when: func(c *actx) bool { return c.gi != nil && c.gi.path != "" },
 			name: named("Show full branch history"),
 			run: func(c *actx) tea.Cmd {
@@ -496,7 +496,7 @@ func historyActions() []action {
 				gi.path, gi.n = "", historyPage
 				return c.m.requestGitInfo(c.repo)
 			}},
-		{cat: "Copy", on: onLog, suggest: func(*actx) bool { return true },
+		{id: "copy.commit-hash", cat: "Copy", on: onLog, suggest: func(*actx) bool { return true },
 			when: func(c *actx) bool { return c.hasRow && c.row.sec == secHistory && !c.row.base && !c.row.more },
 			name: func(c *actx) string { return "Copy commit hash  " + c.row.commit.Hash },
 			run:  func(c *actx) tea.Cmd { return c.m.copy(c.row.commit.Hash) }},
