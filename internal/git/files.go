@@ -135,7 +135,8 @@ func grepRG(ctx context.Context, rg, dir, query string, regex, caseSens bool, in
 }
 
 func grepGit(ctx context.Context, dir, query string, regex, caseSens bool, include []string, limit int) ([]GrepMatch, error) {
-	args := []string{"grep", "-n", "-I", "--no-color"}
+	// New files count too, as they do for ripgrep; ignored ones still don't.
+	args := []string{"grep", "--untracked", "-n", "-I", "--no-color"}
 	if regex {
 		args = append(args, "-E")
 	} else {

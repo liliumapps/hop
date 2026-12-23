@@ -404,3 +404,27 @@ func TestAllBranchesAndRemoteCheckout(t *testing.T) {
 		t.Fatalf("second checkout = %+v", st)
 	}
 }
+
+func TestGrepGitFindsNewFiles(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("init: %v %s", err, out)
+	}
+	for name, text := range map[string]string{
+		".gitignore": "ignored.txt\n", "new.txt": "needle\n", "ignored.txt": "needle\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ms, err := grepGit(context.Background(), dir, "needle", false, false, nil, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) != 1 || ms[0].Path != "new.txt" {
+		t.Errorf("matches = %+v, want only new.txt", ms)
+	}
+}
