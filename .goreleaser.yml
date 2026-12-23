@@ -54,7 +54,7 @@ homebrew_casks:
         url: "git@github.com:liliumapps/homebrew-tap.git"
         private_key: "{{ .Env.HOMEBREW_TAP_DEPLOY_KEY }}"
     skip_upload: auto
-    homepage: "https://github.com/liliumapps/hop"
+    homepage: "https://hop.liliumapps.com"
     description: "Jump between git repos and review their changes"
     caveats: |
       Add shell integration:

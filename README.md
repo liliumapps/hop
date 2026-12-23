@@ -6,14 +6,31 @@ built for terminal-first, agentic workflows. Runs on macOS and Linux.
 
 ![Reviewing changes in hop](docs/screenshots/changes.png)
 
-It needs `git`, and [Go](https://go.dev/dl/) 1.25 or later to build.
+## Install
+
+With Homebrew on macOS:
 
 ```sh
-git clone https://github.com/liliumapps/hop
-cd hop
-make install                                  # builds hop into ~/.local/bin
+brew install --cask liliumapps/tap/hop
+```
+
+Or with the installer on macOS or Linux, which checks the download and puts hop in
+`~/.local/bin`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/liliumapps/hop/main/install.sh | sh
+```
+
+Then add hop to your shell. It needs `git`.
+
+```sh
 echo 'eval "$(hop init zsh)"' >> ~/.zshrc     # or: hop init bash / hop init fish
 ```
+
+To build it instead, install [Go](https://go.dev/dl/) 1.25 or later, clone this repository,
+and run `make install`.
+
+## Use
 
 ```text
 hop              the places list: workspaces and repos, last used first

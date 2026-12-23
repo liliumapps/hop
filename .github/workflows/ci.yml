@@ -44,6 +44,8 @@ jobs:
         run: go test -race ./...
       - name: Build
         run: make build
+      - name: Installer
+        run: make test-install
 
   lint:
     name: Lint

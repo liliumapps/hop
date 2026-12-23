@@ -3,7 +3,7 @@ PREFIX  ?= $(HOME)/.local
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X github.com/liliumapps/hop/internal/cli.version=$(VERSION)
 
-.PHONY: all build test vet fmt-check lint check install herdr herdr-remove herdr-app clean
+.PHONY: all build test test-install vet fmt-check lint check install herdr herdr-remove herdr-app clean
 
 all: check build
 
@@ -12,6 +12,10 @@ build:
 
 test:
 	go test -race ./...
+
+# The release installer, against made-up local releases.
+test-install:
+	sh scripts/install_test.sh
 
 vet:
 	go vet ./...
@@ -37,7 +41,7 @@ $(GOLANGCI_LINT):
 lint: $(GOLANGCI_LINT)
 	$(GOLANGCI_LINT) run ./...
 
-check: fmt-check vet lint test
+check: fmt-check vet lint test test-install
 
 install: build
 	install -d $(PREFIX)/bin
