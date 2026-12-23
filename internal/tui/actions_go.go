@@ -80,7 +80,10 @@ func init() {
 		action{id: "go.cd", cat: "Go", on: onDiff, name: named("Go to repo (cd)"),
 			run: func(c *actx) tea.Cmd { _, cmd := c.m.choose(c.repo); return cmd }},
 		action{id: "go.places", cat: "Go", key: "esc", on: onDiff, hidden: true, name: named("Back to Places"),
-			run: func(c *actx) tea.Cmd { return call(c.m, (*model).leaveChanges) }},
+			run: func(c *actx) tea.Cmd { return call(c.m, (*model).stepOut) }},
+		action{id: "go.all-places", cat: "Go", name: named("All places"),
+			when: func(c *actx) bool { return c.m.confined() },
+			run:  func(c *actx) tea.Cmd { return call(c.m, (*model).showAllPlaces) }},
 
 		// Open
 		action{id: "open.editor", cat: "Open", key: "^e", on: onList, when: hasPlace, name: named("Open in editor"),

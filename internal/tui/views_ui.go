@@ -157,8 +157,10 @@ func (m *model) openViewByIndex(n int) tea.Cmd {
 // openViewByID switches to any applicable view (pinned or on-demand) in the current project.
 func (m *model) openViewByID(id string) tea.Cmd {
 	if id == "__places__" {
-		_, cmd := m.leaveRepoView()
-		return cmd
+		if m.home != "" {
+			return call(m, (*model).showAllPlaces)
+		}
+		return call(m, (*model).showPlaces)
 	}
 	if id == "__tray__" {
 		m.openTrayPicker()

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -40,23 +41,26 @@ const usageText = `hop - jump between repos, browse files with rich previews, an
   hop              the list: nearby places first, then history, then the rest
   hop <file>       preview a file directly (Glamour Markdown, code, JSON, CSV, images…)
   hop <words>      jump to the best matching place (opens the list when nothing matches)
-  hop .            smart view for here: repo/files view, or workspace dashboard for folders
+  hop . [folder]   stay here: this repo, or only the repos in this folder
   hop -f [path]    browse & preview files in a folder or file (respects .gitignore)
   hop -c [repo]    open git changes & diff review for a repo (default: current repo)
   hop --view <id>  open any built-in or custom view (log, search, docs, todos…)
-  hop -s <dir>     places list scoped to <dir>
-  hop -w           scoped to the nearest workspace root (root_markers), else global
+  hop -w           only the repos of this workspace (root_markers), else all
+  hop -a           every place, also with start = "here" in config.toml
   hop -  /  hop +  back / forward in this shell
   hop actions      every action's id and keys, for [keys] in config.toml (--json)
   hop config check find mistakes in config.toml, commands, and .hop.toml
   hop config schema  JSON Schema of config.toml
 
-Inside a repo: 1–9 Top-bar tabs · ^v Switch view · 0 Places · ^p Quick Open · ^f Search · : or ^k Palette · ? Help.
+hop stays where you start it: esc closes it there, and "All places" in ^k leaves.
+
+Inside a repo: 1–9 Top-bar tabs · ^v Switch view · 0 Back · ^p Quick Open · ^f Search · : or ^k Palette · ? Help.
 
 Setup (once): add to ~/.zshrc    eval "$(hop init zsh)"
               or ~/.bashrc        eval "$(hop init bash)"
               or config.fish      hop init fish | source
-Add --key '^G' to bind a key to hop -w. "hop init js" sets up JavaScript commands.
+Add --key '^G' to bind a key to hop -w. "hop init js" sets up JavaScript commands,
+and "hop init herdr-app" adds hop to the Herdr desktop app.
 
 Settings: ~/.config/hop/config.toml (^k then "Edit hop settings" creates a
 documented one).
@@ -81,32 +85,36 @@ func (e exitErr) Error() string { return "exit " + strconv.Itoa(int(e)) }
 
 func run(args []string) error {
 	if len(args) == 0 {
+		cfg, err := config.Load()
+		if err != nil {
+			return err
+		}
+		if cfg.Start == "here" {
+			return openHere(".")
+		}
 		return interactive("")
 	}
 	switch args[0] {
 	case "-h", "--help", "help":
 		fmt.Print(usageText)
 		return nil
-	case ".", "-s", "--scope":
-		dir := "."
-		rest := args[1:]
-		if args[0] != "." {
-			if len(rest) == 0 {
-				return errors.New("-s needs a folder")
-			}
-			dir, rest = rest[0], rest[1:]
+	case ".":
+		if len(args) > 2 {
+			return errors.New("usage: hop . [folder]")
 		}
-		if args[0] == "." && len(rest) == 0 {
-			return interactiveSmartDot()
+		if len(args) == 2 {
+			return openHere(args[1])
 		}
-		return interactiveIn(dir, strings.Join(rest, " "))
-	case "-f", "--files", "files", "view":
+		return openHere(".")
+	case "-a", "--all":
+		return interactive(strings.Join(args[1:], " "))
+	case "-f", "--files":
 		target := "."
 		if len(args) > 1 {
 			target = args[1]
 		}
 		return openTarget(target, "files")
-	case "-c", "--changes", "changes":
+	case "-c", "--changes":
 		target := "."
 		if len(args) > 1 {
 			target = args[1]
@@ -123,15 +131,19 @@ func run(args []string) error {
 		}
 		return openTarget(target, viewID)
 	case "-w", "--workspace":
-		// Scoped to the nearest folder with a root marker, else global.
+		// The nearest folder with a root marker, else every place.
 		cfg, err := config.Load()
 		if err != nil {
 			return err
 		}
 		if root := config.FindRoot(cwd(), cfg.RootMarkers); root != "" {
-			return interactiveIn(root, strings.Join(args[1:], " "))
+			return runTUI(strings.Join(args[1:], " "), root, openOpts{})
 		}
-		return interactive(strings.Join(args[1:], " "))
+		note := "not in a workspace, so this is every place"
+		if len(cfg.RootMarkers) == 0 {
+			note = "root_markers is not set, so this is every place"
+		}
+		return runTUI(strings.Join(args[1:], " "), "", openOpts{note: note})
 	case "-v", "--version", "version":
 		fmt.Println("hop", version)
 		return nil
@@ -141,6 +153,10 @@ func run(args []string) error {
 		return settings(args[1:])
 	case "actions":
 		return listActions(args[1:])
+	case "herdr": // only inside Herdr, so a repo with that name still matches
+		if os.Getenv("HERDR_PLUGIN_ID") != "" || slices.Contains(args, "--home") {
+			return inHerdr(args[1:])
+		}
 	case "-", "+":
 		n := 1
 		if len(args) > 1 {
@@ -163,6 +179,10 @@ func run(args []string) error {
 		return complete(args[1:])
 	case "--":
 		args = args[1:]
+	default:
+		if strings.HasPrefix(args[0], "-") {
+			return fmt.Errorf("unknown flag %s (see hop --help)", args[0])
+		}
 	}
 	return jump(args)
 }
@@ -332,44 +352,59 @@ type openOpts struct {
 	view       string
 	file       string
 	directFile bool
+	note       string // shown until the first key
 }
 
 func interactive(query string) error { return runTUI(query, "", openOpts{}) }
 
-// interactiveIn opens the list scoped to dir.
-func interactiveIn(dir, query string) error {
-	abs, err := resolvePath(dir)
+// openHere opens target and stays there: its repo, the list of the repos in it,
+// or else its files.
+func openHere(target string) error {
+	dir, err := resolvePath(target)
 	if err != nil {
 		return err
 	}
-	if fi, err := os.Stat(abs); err != nil || !fi.IsDir() {
-		return fmt.Errorf("%s is not a folder", dir)
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		return fmt.Errorf("%s is not a folder", target)
 	}
-	return runTUI(query, abs, openOpts{})
-}
-
-// interactiveSmartDot opens the best view for the current directory:
-// workspace dashboard if it holds child repos, else Repo/Files view directly.
-func interactiveSmartDot() error {
-	dir := cwd()
-	if dir == "" {
-		return interactive("")
+	if discover.IsRepo(dir) {
+		return runTUI("", "", openOpts{dir: dir})
 	}
 	s, err := load()
 	if err != nil {
 		return err
 	}
-	// If this folder holds sub-repos (and isn't itself a single leaf repo), show the workspace dashboard.
-	if !discover.IsRepo(dir) {
-		for _, r := range s.ix.ReposUnder(dir) {
-			if r.Path != dir {
-				return runTUI("", dir, openOpts{})
-			}
-		}
-		return runTUI("", "", openOpts{dir: dir, view: "files"})
+	if len(s.ix.ReposUnder(dir)) > 0 {
+		return runTUI("", dir, openOpts{})
 	}
-	// Inside a repo: honor saved project active view, defaulting to files.
-	return runTUI("", "", openOpts{dir: dir, view: ""})
+	if root := findGitRoot(dir); root != "" {
+		return runTUI("", "", openOpts{dir: root})
+	}
+	found, err := s.learn(dir)
+	if err != nil {
+		return err
+	}
+	if found {
+		return runTUI("", dir, openOpts{})
+	}
+	return runTUI("", "", openOpts{dir: dir, view: "files"})
+}
+
+// learn adds the repos in dir to the index, for a folder outside the scanned
+// ones, and reports whether there were any.
+func (s *state) learn(dir string) (bool, error) {
+	if home, err := resolvePath("~"); err == nil && place.Within(home, dir) {
+		return false, nil // too much to look through while someone waits
+	}
+	found := discover.Scan([]config.Root{{Path: dir, Depth: 3}}, s.cfg.IgnoreSet())
+	for _, p := range found {
+		p.Learned = true
+		s.ix.Upsert(p)
+	}
+	if len(found) == 0 {
+		return false, nil
+	}
+	return true, s.ix.Save(indexPath())
 }
 
 // openTarget opens a file or directory directly in the requested view.
@@ -468,6 +503,7 @@ func runTUI(query, scope string, open openOpts) error {
 		OpenView:    open.view,
 		OpenFile:    open.file,
 		DirectFile:  open.directFile,
+		Note:        open.note,
 		Rescan: func() *place.Index {
 			ix, _ := s.rescan()
 			return ix
@@ -522,6 +558,7 @@ func runTUI(query, scope string, open openOpts) error {
 	env.Review = rev
 	env.SnapDir = filepath.Join(config.StateDir(), "objects")
 	env.Agent = s.cfg.Agent
+	env.Herdr, env.HerdrPane = around()
 	env.Compact = s.cfg.Compact
 
 	var opts []tea.ProgramOption
@@ -746,6 +783,9 @@ func reindex() error {
 }
 
 func initShell(args []string) error {
+	if len(args) > 0 && args[0] == "herdr-app" {
+		return initHerdrApp()
+	}
 	if len(args) > 0 && args[0] == "js" {
 		wrote, err := plugins.WriteTypes(config.CommandsDir())
 		for _, p := range wrote {

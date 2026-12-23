@@ -18,6 +18,7 @@ import (
 	"github.com/liliumapps/hop/internal/diffview"
 	"github.com/liliumapps/hop/internal/discover"
 	"github.com/liliumapps/hop/internal/git"
+	"github.com/liliumapps/hop/internal/herdr"
 	"github.com/liliumapps/hop/internal/launch"
 	"github.com/liliumapps/hop/internal/place"
 	"github.com/liliumapps/hop/internal/plugins"
@@ -54,6 +55,7 @@ type Env struct {
 	Scope      *place.Place                  // start inside this folder instead of the global list
 	KeepOpen   bool                          // esc never quits; only ctrl+c does
 	AutoFetch  time.Duration                 // fetch repos in view whose last fetch is older; 0 = off
+	Note       string                        // shown at start until the first key
 	Warn       string                        // shown in the status line at start (e.g. unknown settings)
 	Pins       place.Pins                    // pinned places, listed first
 	PinsPath   string                        // where pins are saved
@@ -79,10 +81,12 @@ type Env struct {
 	Views       []string             // configured default top-bar view IDs
 	ViewSpecs   []config.ViewSpec    // custom [[view]] definitions
 
-	Review  *review.Store // reviewed marks and feedback; nil keeps them in memory
-	SnapDir string        // where snapshots go; "" turns them (and undo) off
-	Agent   string        // agent that gets feedback (launch.Agents setting)
-	Compact bool          // no extra space around and between things
+	Review    *review.Store // reviewed marks and feedback; nil keeps them in memory
+	SnapDir   string        // where snapshots go; "" turns them (and undo) off
+	Agent     string        // agent that gets feedback (launch.Agents setting)
+	Herdr     herdr.Session // the Herdr around hop; nil outside it
+	HerdrPane string        // the pane hop was opened over
+	Compact   bool          // no extra space around and between things
 
 	OpenDir    string // start directly in a repo or folder view
 	OpenView   string // explicit view ID to open ("changes", "files", "log", "search", custom...)
@@ -200,7 +204,8 @@ type model struct {
 	ticks       int
 	autoFetched map[string]time.Time // when hop last started a background fetch per repo
 	scopes      []scope              // folders opened with →, innermost last
-	baseScopes  int                  // scopes ← cannot leave (1 when started with hop .)
+	baseScopes  int                  // scopes ← cannot leave (1 when started in a folder)
+	home        string               // the repo or folder hop was started in, "" for the list
 	previews    map[string]*previewCache
 	lastClick   int
 	lastClickAt time.Time
@@ -347,11 +352,13 @@ func newModel(env Env) *model {
 		m.trust = config.LoadTrust("")
 	}
 	m.pins = env.Pins
+	m.home = env.OpenDir
 	m.applyGlobalState()
 	if env.Scope != nil {
 		m.scopes = []scope{{place: *env.Scope, sel: env.Scope.Path}}
 		m.baseScopes = 1 // started scoped: stay inside this folder
 	}
+	m.flash = env.Note
 	m.rebuild()
 	return m
 }
@@ -821,6 +828,8 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case sinceMsg:
 		return m, m.applySince(msg)
 
+	case promptedMsg:
+		return m, m.finishPrompt(msg)
 	case agentMsg:
 		return m, m.finishAgent(msg)
 
@@ -1002,14 +1011,14 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.openPalette()
 			return m, nil
 		}
-		// Number keys 1..9 switch top-bar tabs; 0 returns to Places.
+		// Number keys 1..9 switch top-bar tabs; 0 goes back to where hop started.
 		if m.mode != modeList {
 			ks := msg.String()
 			if len(ks) == 1 && ks[0] >= '1' && ks[0] <= '9' {
 				return m, m.openViewByIndex(int(ks[0] - '0'))
 			}
 			if ks == "0" {
-				return m.leaveRepoView()
+				return m.goBack()
 			}
 		}
 		// Keys bound to actions take the same path as the palette.
@@ -1076,11 +1085,8 @@ func (m *model) back() (tea.Model, tea.Cmd) {
 		m.rebuild()
 	case m.canLeaveScope():
 		m.leaveScope()
-	case m.env.KeepOpen:
-		m.flash = "ctrl+c quits"
-		return m, nil
 	default:
-		return m.quit()
+		return m.quitFirst()
 	}
 	return m, tea.Batch(m.badgeCmds(), m.previewCmd())
 }

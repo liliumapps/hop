@@ -385,7 +385,7 @@ func (m *model) updateSearch(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.runSearchNow()
 		case "esc":
 			m.setSearchEditing(false)
-			return m.leaveRepoView()
+			return m.stepOut()
 		}
 	}
 	if m.sr.editing {
@@ -432,10 +432,7 @@ func (m *model) updateSearch(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch key {
 	case "q":
-		if m.env.KeepOpen {
-			return m.leaveRepoView()
-		}
-		return m.quit()
+		return m.quitKey()
 	case "tab":
 		if m.hideSide {
 			m.flash = "sidebar hidden — press b to show"
@@ -466,9 +463,9 @@ func (m *model) updateSearch(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.sr.focusRight = false
 			return m, nil
 		}
-		return m.leaveRepoView()
+		return m.stepOut()
 	case "backspace":
-		return m.leaveRepoView()
+		return m.stepLeft()
 	}
 
 	if m.sr.focusRight {
@@ -553,7 +550,7 @@ func (m *model) updateSearch(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.previewSearchMatch()
 		}
 	case "left", "h":
-		return m.leaveRepoView()
+		return m.stepLeft()
 	}
 	return m, nil
 }

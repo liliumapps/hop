@@ -134,3 +134,19 @@ func TestFindRoot(t *testing.T) {
 		t.Errorf("no markers: %q", got)
 	}
 }
+
+func TestStart(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if err := os.MkdirAll(filepath.Dir(File()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for v, ok := range map[string]bool{"here": true, "everywhere": true, "home": false} {
+		if err := os.WriteFile(File(), []byte(`start = "`+v+`"`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load()
+		if err != nil || c.Start != v || (len(c.Problems) == 0) != ok {
+			t.Errorf("start = %q: %+v, %v", v, c.Problems, err)
+		}
+	}
+}

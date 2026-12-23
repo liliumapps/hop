@@ -12,6 +12,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/liliumapps/hop/internal/herdr"
 	"github.com/liliumapps/hop/internal/launch"
 	"github.com/liliumapps/hop/internal/review"
 )
@@ -214,15 +215,26 @@ func (m *model) sendToAgent() tea.Cmd {
 		m.flash = "no feedback on " + filepath.Base(repo) + " yet (A adds the code under the cursor)"
 		return nil
 	}
+	var cs []command
+	if m.env.Herdr != nil { // agents already at work here come first
+		running, err := m.env.Herdr.Agents(repo, m.env.HerdrPane)
+		if err != nil {
+			m.flash = err.Error()
+		}
+		for _, a := range running {
+			cs = append(cs, command{cat: "Running", name: a.Label(), run: func(m *model) (tea.Model, tea.Cmd) {
+				return m, m.promptAgent(a, notes)
+			}})
+		}
+	}
 	choices, err := launch.Agents(m.env.Agent)
-	if err != nil {
+	if err != nil && len(cs) == 0 {
 		m.flash = err.Error()
 		return nil
 	}
-	if len(choices) == 1 {
+	if len(choices) == 1 && len(cs) == 0 {
 		return m.runAgent(choices[0], repo, notes)
 	}
-	var cs []command
 	for _, c := range choices {
 		cs = append(cs, command{cat: "Agent", name: c.Name, run: func(m *model) (tea.Model, tea.Cmd) {
 			return m, m.runAgent(c, repo, notes)
@@ -232,20 +244,63 @@ func (m *model) sendToAgent() tea.Cmd {
 	return nil
 }
 
+// agentPrompt is the notes as a prompt. A very long one goes to file instead.
+func agentPrompt(notes []review.Note) (prompt, file string, err error) {
+	prompt = agentIntro + formatNotes(notes)
+	if len(prompt) <= maxPromptArg {
+		return prompt, "", nil
+	}
+	f, err := os.CreateTemp("", "hop-feedback-*.md")
+	if err != nil {
+		return "", "", err
+	}
+	_, werr := f.WriteString(prompt)
+	if err := errors.Join(werr, f.Close()); err != nil {
+		return "", "", err
+	}
+	return "Please read the review feedback in " + f.Name() + " and address it.", f.Name(), nil
+}
+
+type promptedMsg struct {
+	notes []review.Note
+	err   error
+}
+
+// promptAgent sends the notes to an agent already running in Herdr. A file
+// with a long prompt stays: the agent reads it later.
+func (m *model) promptAgent(a herdr.Agent, notes []review.Note) tea.Cmd {
+	prompt, _, err := agentPrompt(notes)
+	if err != nil {
+		m.flash = err.Error()
+		return nil
+	}
+	h := m.env.Herdr
+	m.flash = "sending…"
+	return func() tea.Msg { return promptedMsg{notes, h.Prompt(a.ID, prompt)} }
+}
+
+func (m *model) finishPrompt(p promptedMsg) tea.Cmd {
+	if p.err != nil {
+		m.flash = p.err.Error() + ". Your notes are kept"
+		return nil
+	}
+	m.flash = ""
+	m.askToClear("Sent. ", p.notes)
+	return nil
+}
+
+func (m *model) askToClear(lead string, notes []review.Note) {
+	m.confirm(fmt.Sprintf("%sClear the %d note%s you sent?", lead, len(notes), plural(len(notes))), func(m *model) (tea.Model, tea.Cmd) {
+		m.saved(m.rev.RemoveNotes(notes))
+		return m, nil
+	})
+}
+
 func (m *model) runAgent(c launch.AgentChoice, repo string, notes []review.Note) tea.Cmd {
-	prompt, file := agentIntro+formatNotes(notes), ""
-	if len(prompt) > maxPromptArg {
-		f, err := os.CreateTemp("", "hop-feedback-*.md")
-		if err == nil {
-			_, err = f.WriteString(prompt)
-			err = errors.Join(err, f.Close())
-			file = f.Name()
-		}
-		if err != nil {
-			m.flash = err.Error()
-			return nil
-		}
-		prompt = "Please read the review feedback in " + file + " and address it."
+	prompt, file, err := agentPrompt(notes)
+	if err != nil {
+		m.flash = err.Error()
+		return nil
 	}
 	lc := c.Command(prompt, repo)
 	if _, err := exec.LookPath(lc.Args[0]); err != nil {
@@ -268,10 +323,7 @@ func (m *model) finishAgent(a agentMsg) tea.Cmd {
 		m.flash = "the agent stopped: " + a.err.Error() + ". Your notes are kept"
 		return refresh
 	}
-	m.confirm(fmt.Sprintf("Clear the %d note%s you sent?", len(a.notes), plural(len(a.notes))), func(m *model) (tea.Model, tea.Cmd) {
-		m.saved(m.rev.RemoveNotes(a.notes))
-		return m, nil
-	})
+	m.askToClear("", a.notes)
 	return refresh
 }
 

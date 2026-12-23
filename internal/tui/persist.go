@@ -206,7 +206,8 @@ func (m *model) restoreStart(st *state.Start) tea.Cmd {
 		}
 	}
 	m.keepListInView()
-	if st.Repo != "" {
+	outside := m.baseScopes > 0 && !place.Within(st.Repo, m.scopes[0].place.Path)
+	if st.Repo != "" && !outside {
 		if fi, err := os.Stat(st.Repo); err == nil && fi.IsDir() {
 			isGit := discover.IsRepo(st.Repo)
 			return m.openView(st.Repo, isGit, st.View)

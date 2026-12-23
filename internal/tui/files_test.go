@@ -506,11 +506,11 @@ func TestSearchEscFocusOutAndViewSwitching(t *testing.T) {
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc}) // close picker
 
-	// Esc while unfocused in Search leaves repo view to Places.
+	// Nothing is left to close, so Esc quits.
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	drive(m, cmd)
-	if m.mode != modeList {
-		t.Fatalf("Esc while unfocused in Search should return to Places, got mode=%v", m.mode)
+	if !m.quitting {
+		t.Fatalf("Esc in Search with nothing to close should quit where hop started")
 	}
 }
 
@@ -607,16 +607,18 @@ func TestDefaultSidebarFocusAndNavigationFixes(t *testing.T) {
 		t.Fatalf("clicking preview during filter should exit filter and focus preview: filtering=%v focusPreview=%v", m.fs.filtering, m.fs.focusPreview)
 	}
 
-	// 8) Standalone Docs view leaves to Places on single Esc (no double Esc).
+	// 8) Standalone Docs view leaves on single Esc (no double Esc).
 	drive(m, m.openViewByID("docs"))
 	if m.activeView.ID != "docs" || m.fs.focusPreview {
 		t.Fatalf("expected docs view with sidebar focused: active=%q focusPreview=%v", m.activeView.ID, m.fs.focusPreview)
 	}
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	drive(m, cmd)
-	if m.mode != modeList {
-		t.Fatalf("single Esc from Docs view should return to Places, got mode=%v", m.mode)
+	if !m.quitting {
+		t.Fatal("single Esc from Docs view should quit where hop started")
 	}
+	m.quitting = false
+	drive(m, call(m, (*model).showAllPlaces))
 
 	// 9) ^v from Places targets the newly selected repo (repoB), not stale repoA.
 	for i, p := range m.items {

@@ -17,10 +17,16 @@ type keyGroup struct {
 
 func (m *model) helpKeys() (string, []keyGroup) {
 	views := keyGroup{"Views", []keyHelp{
-		{"1–9", "switch tab"}, {"^v", "every view"}, {"0", "back to Places"},
+		{"1–9", "switch tab"}, {"^v", "every view"},
 		{"^p", "open a file"}, {"^f", "search text"}, {":  ^k", "all commands"},
 		{"b  < >", "hide / resize sidebar"},
 	}}
+	if !m.atHome() {
+		views.keys = append(views.keys, keyHelp{"0", "back to " + m.backName()})
+	}
+	if !m.env.KeepOpen {
+		views.keys = append(views.keys, keyHelp{"q", "quit"})
+	}
 	git := keyGroup{"Git", []keyHelp{
 		{"c", "commit"}, {"f  U  P", "fetch / pull / push"},
 		{"B  -", "switch branch / previous one"}, {"S", "stash changes"},

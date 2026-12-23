@@ -1,0 +1,60 @@
+id = "liliumapps.hop"
+name = "hop"
+version = "0.1.0"
+min_herdr_version = "0.9.0"
+description = "Jump to any repo as a workspace, and review what an agent changed and send it your notes."
+platforms = ["macos", "linux"]
+
+[[actions]]
+id = "go"
+title = "hop: go to a repo"
+contexts = ["pane", "workspace"]
+command = ["hop", "herdr", "open", "go"]
+
+[[actions]]
+id = "here"
+title = "hop: open this folder"
+contexts = ["pane", "workspace"]
+command = ["hop", "herdr", "open", "here"]
+
+[[actions]]
+id = "here-tab"
+title = "hop: open this folder in a tab"
+contexts = ["pane", "workspace"]
+command = ["hop", "herdr", "open", "here", "--place", "tab"]
+
+[[actions]]
+id = "review"
+title = "hop: review this repo's changes"
+contexts = ["pane", "workspace"]
+command = ["hop", "herdr", "open", "review"]
+
+[[actions]]
+id = "review-tab"
+title = "hop: review this repo's changes in a tab"
+contexts = ["pane", "workspace"]
+command = ["hop", "herdr", "open", "review", "--place", "tab"]
+
+[[panes]]
+id = "go"
+title = "hop"
+placement = "popup"
+width = "90%"
+height = "90%"
+command = ["hop", "herdr", "go"]
+
+[[panes]]
+id = "here"
+title = "hop: here"
+placement = "popup"
+width = "95%"
+height = "95%"
+command = ["hop", "herdr", "here"]
+
+[[panes]]
+id = "review"
+title = "hop: review"
+placement = "popup"
+width = "95%"
+height = "95%"
+command = ["hop", "herdr", "review"]

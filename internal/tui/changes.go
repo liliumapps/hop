@@ -429,10 +429,6 @@ func (m *model) setDiff(r diffMsg) {
 	}
 }
 
-func (m *model) leaveChanges() (tea.Model, tea.Cmd) {
-	return m.leaveRepoView()
-}
-
 // refreshRepo reloads status and history after a change to repo.
 func (m *model) refreshRepo(repo string) tea.Cmd {
 	m.diffKey = ""
@@ -450,10 +446,7 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	blame := m.blameLater()
 	switch key {
 	case "q":
-		if m.env.KeepOpen {
-			return m.leaveChanges()
-		}
-		return m.quit()
+		return m.quitKey()
 	case "esc":
 		if m.changesPreview {
 			if m.pv.selStart >= 0 {
@@ -491,9 +484,9 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, m.requestGitInfo(m.rowRepo())
 			}
 		}
-		return m.leaveChanges()
+		return m.stepOut()
 	case "backspace":
-		return m.leaveChanges()
+		return m.stepLeft()
 	case "tab":
 		if m.hideSide {
 			m.flash = "sidebar hidden — press b to show"
@@ -533,7 +526,7 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.dx = max(0, m.dx-8)
 			return m, nil
 		}
-		return m.leaveChanges()
+		return m.stepLeft()
 	case "right", "l":
 		if m.focusDiff {
 			m.dx += 8

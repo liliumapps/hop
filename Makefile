@@ -3,7 +3,7 @@ PREFIX  ?= $(HOME)/.local
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X github.com/liliumapps/hop/internal/cli.version=$(VERSION)
 
-.PHONY: all build test vet fmt-check lint check install clean
+.PHONY: all build test vet fmt-check lint check install herdr herdr-remove herdr-app clean
 
 all: check build
 
@@ -44,6 +44,21 @@ install: build
 	install -m 0755 $(BINARY) $(PREFIX)/bin/$(BINARY)
 	@echo "Installed to $(PREFIX)/bin/$(BINARY)"
 	@echo "Then add to ~/.zshrc:  eval \"\$$(hop init zsh)\""
+
+# The Herdr plugin (herdr/README.md): links this checkout, so edits apply at once.
+herdr: install
+	@command -v herdr >/dev/null || { echo "herdr not found: see https://herdr.dev"; exit 1; }
+	@herdr plugin link "$(CURDIR)/herdr" >/dev/null
+	@echo "Linked the hop plugin to Herdr."
+	@echo "Then add its keys to ~/.config/herdr/config.toml: see herdr/README.md"
+
+herdr-remove:
+	@herdr plugin unlink liliumapps.hop >/dev/null
+	@echo "Removed the hop plugin from Herdr. hop itself stays installed."
+
+# The Herdr desktop app: hop writes its mods into the app's own folder.
+herdr-app: install
+	@$(PREFIX)/bin/$(BINARY) init herdr-app
 
 clean:
 	go clean

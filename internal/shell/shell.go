@@ -11,8 +11,8 @@ import (
 var Shells = []string{"zsh", "bash", "fish"}
 
 // Script returns the integration for shell, defining the function cmd. key, if
-// set, is a key sequence (e.g. ^G) that opens hop scoped to the nearest
-// workspace root (hop -w), or the global list outside one.
+// set, is a key sequence (e.g. ^G) that opens hop in the nearest
+// workspace root (hop -w), or every place outside one.
 func Script(shell, cmd, key string) (string, error) {
 	var tpl string
 	switch shell {

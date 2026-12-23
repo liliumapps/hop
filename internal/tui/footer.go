@@ -80,7 +80,7 @@ func (m *model) hints() hints {
 			}
 			return hints{{"n", "next hunk"}, {"O", "files"}, {"V", "select"}, {"esc", "back"}}
 		}
-		back := [2]string{"0", "places"}
+		back := m.backHint()
 		if g := m.gits[m.rowRepo()]; g != nil && g.path != "" {
 			back = [2]string{"esc", "full log"}
 		} else if strings.TrimSpace(m.logFilter.Value()) != "" {
@@ -103,9 +103,9 @@ func (m *model) hints() hints {
 		case m.sr.focusRight:
 			return hints{{"[ ]", "match"}, {"e", "edit"}, {"V", "select"}, {"esc", "matches"}}
 		case len(m.sr.matches) == 0:
-			return hints{{"/", "search"}, {"0", "places"}}
+			return hints{{"/", "search"}, m.backHint()}
 		}
-		return hints{{"enter", "read"}, {"e", "edit"}, {"/", "new search"}, {"0", "places"}}
+		return hints{{"enter", "read"}, {"e", "edit"}, {"/", "new search"}, m.backHint()}
 	}
 	return m.listHints()
 }
@@ -159,13 +159,13 @@ func (m *model) changesHints() hints {
 		if rs := m.states[m.repo]; rs != nil && rs.st.Ahead > 0 {
 			out = append(out, [2]string{"P", "push"})
 		}
-		return append(out, [2]string{"3", "log"}, [2]string{"0", "places"})
+		return append(out, [2]string{"3", "log"}, m.backHint())
 	}
 	if r.since {
-		return hints{{"enter", "read"}, {"M", "mark all as seen"}, {"0", "places"}}
+		return hints{{"enter", "read"}, {"M", "mark all as seen"}, m.backHint()}
 	}
 	if !onFile {
-		return hints{{"enter", "read"}, {"0", "places"}}
+		return hints{{"enter", "read"}, m.backHint()}
 	}
 	out := hints{{"enter", "read"}, {"x", "reviewed"}}
 	if r.sec == secStaged {
@@ -176,7 +176,7 @@ func (m *model) changesHints() hints {
 	if staged > 0 {
 		return append(out, commit)
 	}
-	return append(out, [2]string{"0", "places"})
+	return append(out, m.backHint())
 }
 
 func (m *model) filesHints() hints {
@@ -211,7 +211,7 @@ func (m *model) filesHints() hints {
 	} else if dirty {
 		out = append(out, [2]string{"p", "diff"})
 	}
-	return append(out, [2]string{"^f", "search text"}, [2]string{"0", "places"})
+	return append(out, [2]string{"^f", "search text"}, m.backHint())
 }
 
 func (m *model) listHints() hints {

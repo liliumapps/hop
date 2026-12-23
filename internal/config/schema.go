@@ -20,6 +20,7 @@ var schemaDocs = map[string]string{
 	"diff_wide":           "Renderer for diff panes at least wide_at columns wide.",
 	"wide_at":             "Columns at which diffs go side by side. Default 120.",
 	"keep_open":           "Esc on the first screen does not quit.",
+	"start":               "What hop alone opens. Default everywhere.",
 	"workers":             "Parallel git processes. Default: the number of CPUs.",
 	"learn_levels":        "Folders above a newly visited repo that hop may learn. Default 2.",
 	"root_markers":        "Files or folders that mark a workspace root.",
@@ -85,6 +86,7 @@ var schemaDocs = map[string]string{
 
 var schemaEnums = map[string][]string{
 	"theme":          {"auto", "dark", "light"},
+	"start":          {"everywhere", "here"},
 	"view.kind":      {"files", "grep"},
 	"view.layout":    {"tree", "flat"},
 	"view.sort":      {"tree", "name", "recent"},

@@ -15,16 +15,21 @@ echo 'eval "$(hop init zsh)"' >> ~/.zshrc     # or: hop init bash / hop init fis
 hop              the places list: nearby repos first, then history, then the rest
 hop <file>       open a file directly in the rich previewer (Glamour MD, code, JSON, CSV…)
 hop <words>      jump to the best match (Tab completes ranked matches)
-hop .            smart view for here: repo/files view, or workspace dashboard for folders
+hop . [folder]   stay here: this repo, or only the repos in this folder
 hop -f [path]    browse & preview files in a folder or file (respects .gitignore)
 hop -c [repo]    open git changes & diff review for a repo
 hop --view <id>  open any built-in or custom view (log, search, docs, todos…)
-hop -s <dir>     places list scoped to <dir>
-hop -w           scoped to the nearest workspace root (root_markers), else global
+hop -w           only the repos of this workspace (root_markers), else all
+hop -a           every place, also with start = "here" in config.toml
 hop -  /  hop +  back / forward in this shell
 ```
 
 `hop init zsh --key '^G'` also binds a key to `hop -w`.
+
+hop stays where you start it. After `hop .`, `-c`, `-f`, `--view`, or `hop <file>`, `esc` steps
+back within that repo and then quits, and `0` returns to it from another repo. "All places" in
+`^k`, or a click on the name at the top left, shows every repo. `ctrl+c` quits from anywhere.
+Set `start = "here"` to have plain `hop` open the repo or folder you are in.
 
 ## Places & workspaces
 
@@ -116,6 +121,11 @@ are saved until you clear them. `a` starts your coding agent in the repo with al
 as its prompt; `^y` copies that prompt instead. Set `agent` to pick one (`claude`, `codex`,
 `gemini`, or your own command); otherwise hop offers those installed.
 
+Inside [Herdr](https://herdr.dev), an agent already running in the repo is offered first, and
+gets the notes as its next message. The plugin in [`herdr/`](herdr/README.md) adds keys that
+open hop in a popup or a tab: go to any repo as a workspace, or review the focused pane's repo.
+`hop init herdr-app` does the same for the Herdr desktop app.
+
 ## Commands (`:` / `^k`)
 
 `^k` opens the command palette everywhere (`:` in Changes/Files, `/` on an empty
@@ -148,7 +158,7 @@ documented config covering: `theme`, `compact`, `agent`, extra scan roots, `lear
 `editor`, `opener`, `handoff`, `wide_at`, external `diff` renderer, `file_ignore`,
 `show_ignored`, `preview_wrap`, custom `[[preview]]` renderers, `auto_fetch` (fetch repos on
 screen, and every repo of an opened folder, in the background every interval; off by default),
-`keep_open`, and `workers`.
+`start`, `keep_open`, and `workers`.
 
 ```toml
 views        = ["changes", "files", "log", "search"]

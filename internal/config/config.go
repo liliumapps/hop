@@ -39,7 +39,12 @@ type Config struct {
 	// Either way esc first steps back: palette, diff focus, changes view,
 	// search, changed-only filter, opened folders.
 	KeepOpen bool `toml:"keep_open"`
-	Workers  int  `toml:"workers"` // parallel git processes (default: CPU count)
+
+	// Start is what "hop" alone opens: "everywhere" (default, every place) or
+	// "here" (what "hop ." opens).
+	Start string `toml:"start"`
+
+	Workers int `toml:"workers"` // parallel git processes (default: CPU count)
 
 	// LearnLevels is how far above a newly visited repo hop looks for sibling
 	// repos to index (default 2). A level is used only if it holds other repos.
@@ -232,6 +237,9 @@ func Load() (Config, error) {
 	}
 	if t := c.Theme; t != "" && t != "auto" && t != "dark" && t != "light" {
 		c.Problems = append(c.Problems, fmt.Sprintf("theme = %q (use auto, dark, or light)", t))
+	}
+	if s := c.Start; s != "" && s != "everywhere" && s != "here" {
+		c.Problems = append(c.Problems, fmt.Sprintf("start = %q (use everywhere or here)", s))
 	}
 	if c.LearnLevels <= 0 {
 		c.LearnLevels = DefaultLearnLevels
@@ -567,6 +575,10 @@ const Template = `#:schema ./config.schema.json
 # Esc steps back one level. At the first screen it quits, unless keep_open is
 # true: then hop stays open and ctrl+c quits.
 # keep_open = false
+
+# What "hop" alone opens: everywhere (every place), or here (the repo or folder
+# you are in, like "hop ."). "hop -a" always opens every place.
+# start = "everywhere"
 
 # Parallel git processes. Default: the number of CPUs.
 # workers = 8

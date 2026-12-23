@@ -568,11 +568,9 @@ func gitFileCode(f git.File) byte {
 	}
 }
 
-func (m *model) leaveRepoView() (tea.Model, tea.Cmd) {
+// showPlaces leaves the open repo for the list.
+func (m *model) showPlaces() (tea.Model, tea.Cmd) {
 	m.saveProjectState()
-	if m.env.DirectFile && len(m.ix.Places) == 0 {
-		return m.quit()
-	}
 	m.mode = modeList
 	m.viewRoot = ""
 	m.repo, m.repos, m.focusDiff, m.changesPreview, m.filesDiff = "", nil, false, false, false
@@ -662,10 +660,7 @@ func (m *model) updateFiles(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch key {
 	case "q":
-		if m.env.KeepOpen {
-			return m.leaveRepoView()
-		}
-		return m.quit()
+		return m.quitKey()
 	case "tab":
 		if m.hideSide {
 			m.flash = "sidebar hidden — press b to show"
@@ -709,15 +704,9 @@ func (m *model) updateFiles(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.rebuildFilesSidebar()
 			return m, nil
 		}
-		if m.env.DirectFile {
-			return m.quit()
-		}
-		return m.leaveRepoView()
+		return m.stepOut()
 	case "backspace":
-		if m.env.DirectFile {
-			return m.quit()
-		}
-		return m.leaveRepoView()
+		return m.stepLeft()
 	}
 
 	// Preview / Diff-peek focused keys.
@@ -847,10 +836,7 @@ func (m *model) updateFiles(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
-		if m.env.DirectFile {
-			return m.quit()
-		}
-		return m.leaveRepoView()
+		return m.stepLeft()
 	case "/":
 		m.fs.filtering = true
 		m.fs.filter.Focus()
