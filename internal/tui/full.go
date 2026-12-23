@@ -146,13 +146,13 @@ func (m *model) listMouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		row := m.loff + e.Y - 2 // input line + top rule
-		if row >= len(m.lrows) || m.lrows[row].item < 0 {
+		if row >= len(m.lrows) {
 			return m, nil
 		}
 		i := m.lrows[row].item
 		now := time.Now()
 		if m.cur == m.lastClick && i == m.lastClick && now.Sub(m.lastClickAt) < doubleClick {
-			return m.choose(m.items[i].Path)
+			return m.choose(m.items[i].Folder())
 		}
 		m.cur, m.lastClick, m.lastClickAt = i, i, now
 	default:

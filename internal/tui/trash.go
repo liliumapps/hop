@@ -23,7 +23,7 @@ type trashedMsg struct {
 
 // trashQuestion asks before p goes, and says what would go with it.
 func (m *model) trashQuestion(p place.Place) string {
-	repos := m.wsRepos(p.Path)
+	repos := m.ix.ReposWithin(p.Path) // all that would go, whatever their workspace
 	unsaved, unread, linked := 0, 0, 0
 	for _, r := range repos {
 		rs := m.states[r]
@@ -76,7 +76,7 @@ func (m *model) finishTrash(msg trashedMsg) tea.Cmd {
 	if msg.err != nil {
 		return m.endJob(msg.job, "delete failed: "+msg.err.Error(), true)
 	}
-	for _, r := range m.wsRepos(msg.dir) {
+	for _, r := range m.ix.ReposWithin(msg.dir) {
 		m.dropRepo(r)
 	}
 	for dir := range m.ws {

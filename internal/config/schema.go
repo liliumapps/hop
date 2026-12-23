@@ -9,9 +9,12 @@ import (
 const SchemaFile = "config.schema.json"
 
 var schemaDocs = map[string]string{
-	"root":                "Extra folders to scan for repos.",
-	"root.path":           "The folder; ~ works.",
-	"root.depth":          "How many levels deep to look.",
+	"roots":               "Folders to scan for repos, instead of the usual ones (~/code, ~/src, ...).",
+	"scan_depth":          "How many levels below a root to look. Default 4.",
+	"hide":                "Folders or patterns left out of Places.",
+	"workspace":           "Your own workspaces: repos from any folders in one list.",
+	"workspace.name":      "Shown in Places.",
+	"workspace.folders":   "Folders or patterns; every repo in them is included.",
 	"ignore":              "Folder names never scanned.",
 	"handoff":             "Git tool: a preset (lazygit, gitui, tig, fork) or a command with {dir}.",
 	"editor":              "Editor: a preset (code, cursor, nvim) or a command with {file} {line} {dir}.",
@@ -23,7 +26,7 @@ var schemaDocs = map[string]string{
 	"start":               "What hop alone opens. Default everywhere.",
 	"workers":             "Parallel git processes. Default: the number of CPUs.",
 	"learn_levels":        "Folders above a newly visited repo that hop may learn. Default 2.",
-	"root_markers":        "Files or folders that mark a workspace root.",
+	"root_markers":        "Files or folders that mark a workspace.",
 	"auto_fetch":          "Fetch in the background when older than this, such as 30m or 2h.",
 	"theme":               "Colours. Default auto.",
 	"compact":             "Leave out the space around and between the panes.",
@@ -98,7 +101,7 @@ var schemaEnums = map[string][]string{
 }
 
 var schemaRequired = map[string][]string{
-	"root": {"path"}, "preview": {"match", "run"}, "view": {"id"}, "command": {"name", "run"}, "hook": {"on", "run"},
+	"workspace": {"name", "folders"}, "preview": {"match", "run"}, "view": {"id"}, "command": {"name", "run"}, "hook": {"on", "run"},
 }
 
 type object = map[string]any

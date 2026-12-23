@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/liliumapps/hop/internal/git"
+	"github.com/liliumapps/hop/internal/place"
 	"github.com/liliumapps/hop/internal/views"
 )
 
@@ -28,7 +29,8 @@ type searchRow struct {
 // searchState powers the persistent split-pane Search view (built-in "search"
 // and custom kind="grep" views like TODOs).
 type searchState struct {
-	recent     int // selected recent search, -1 for none
+	ws         string // workspace searched, when it is not simply the repos in root
+	recent     int    // selected recent search, -1 for none
 	root       string
 	isGit      bool
 	viewID     string
@@ -103,6 +105,15 @@ func (m *model) setSearchEditing(on bool) {
 	}
 }
 
+// searchIn makes the next search look only in the repos of ws. The folder above
+// a workspace that spans folders holds others too.
+func (m *model) searchIn(ws place.Place) {
+	m.nextSearchWS = ""
+	if ws.Dir != "" {
+		m.nextSearchWS = ws.Path
+	}
+}
+
 // openSearchView shows search. The box has the focus until there is something
 // to look through.
 func (m *model) openSearchView(root string, isGit bool, v views.View, focusInput bool) tea.Cmd {
@@ -110,7 +121,9 @@ func (m *model) openSearchView(root string, isGit bool, v views.View, focusInput
 		return nil
 	}
 	m.saveProjectState()
-	sameSession := m.sr.root == root && m.sr.viewID == v.ID
+	ws := m.nextSearchWS
+	m.nextSearchWS = ""
+	sameSession := m.sr.root == root && m.sr.viewID == v.ID && m.sr.ws == ws
 	m.mode = modeSearch
 	m.activeView = v
 	m.changesPreview = false
@@ -135,6 +148,7 @@ func (m *model) openSearchView(root string, isGit bool, v views.View, focusInput
 	if !sameSession {
 		m.sr = newSearchState()
 		m.sr.root = root
+		m.sr.ws = ws
 		m.sr.isGit = isGit
 		m.sr.viewID = v.ID
 		m.sr.regex = v.Regex
@@ -197,6 +211,9 @@ func (m *model) runSearchNow() tea.Cmd {
 	var repos []string
 	if !isGit {
 		repos = m.wsRepos(root)
+		if m.sr.ws != "" {
+			repos = m.wsRepos(m.sr.ws)
+		}
 	}
 	m.sr.repoCount = len(repos)
 	return func() tea.Msg {

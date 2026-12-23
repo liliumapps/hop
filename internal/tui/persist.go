@@ -3,6 +3,7 @@ package tui
 import (
 	"os"
 	"path/filepath"
+	"slices"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -194,7 +195,7 @@ func (m *model) restoreStart(st *state.Start) tea.Cmd {
 		if !ok {
 			break
 		}
-		if sc, ok := m.scope(); ok && !place.Within(pth, sc.Path) {
+		if sc, ok := m.scope(); ok && sc.Dir == "" && !place.Within(pth, sc.Path) {
 			break
 		}
 		m.scopes = append(m.scopes, scope{place: p, sel: p.Path})
@@ -206,7 +207,7 @@ func (m *model) restoreStart(st *state.Start) tea.Cmd {
 		}
 	}
 	m.keepListInView()
-	outside := m.baseScopes > 0 && !place.Within(st.Repo, m.scopes[0].place.Path)
+	outside := m.baseScopes > 0 && !slices.Contains(m.wsRepos(m.scopes[0].place.Path), st.Repo) && !place.Within(st.Repo, m.scopes[0].place.Path)
 	if st.Repo != "" && !outside {
 		if fi, err := os.Stat(st.Repo); err == nil && fi.IsDir() {
 			isGit := discover.IsRepo(st.Repo)

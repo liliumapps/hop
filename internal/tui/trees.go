@@ -61,12 +61,9 @@ func (m *model) openTrees(repo string) tea.Cmd {
 	if repo != "" {
 		m.trees.repos = []string{repo}
 	} else {
-		root := ""
-		if sc, ok := m.scope(); ok {
-			root = sc.Path
-		}
+		in := m.inScope()
 		for _, p := range m.ix.Places {
-			if p.Kind == place.Repo && (root == "" || place.Within(p.Path, root)) && len(m.trees.repos) < treesMaxRepos {
+			if p.Kind == place.Repo && in(p) && len(m.trees.repos) < treesMaxRepos {
 				m.trees.repos = append(m.trees.repos, p.Path)
 			}
 		}

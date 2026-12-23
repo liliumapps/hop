@@ -220,7 +220,7 @@ func (m *model) listHints() hints {
 		open := ""
 		switch {
 		case p.Kind == place.Group:
-			open = "open folder"
+			open = "repos"
 		case place.RepoOf(p) != "":
 			open = "changes"
 			if rs := m.states[place.RepoOf(p)]; rs != nil && rs.loaded && !rs.st.Dirty() {

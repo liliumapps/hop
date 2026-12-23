@@ -20,6 +20,7 @@ var BuiltinActions = []ActionDoc{
 	{"go.line", "Go to line"},
 	{"place.pin", "Pin or unpin the place"},
 	{"place.clone", "Clone a repo"},
+	{"place.hide", "Hide the place from Places"},
 	{"place.trash", "Move the folder to the Trash"},
 	{"place.changed-only", "Show only repos with changes"},
 	{"open.editor", "Open in the editor"},

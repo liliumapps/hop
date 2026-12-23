@@ -7,6 +7,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/liliumapps/hop/internal/discover"
 	"github.com/liliumapps/hop/internal/git"
 	"github.com/liliumapps/hop/internal/place"
 	"github.com/liliumapps/hop/internal/plugins"
@@ -34,6 +35,27 @@ type (
 
 func (m *model) refreshLater() tea.Cmd {
 	return tea.Tick(refreshEvery, func(time.Time) tea.Msg { return refreshTick{} })
+}
+
+// refreshWorkspaces re-reads the repos behind workspace rows: those of the
+// selected one and, as all of them would be a lot of git at once, of one more
+// each time. Deleted repos are cheap to notice, so that is checked for all.
+func (m *model) refreshWorkspaces(groups []string) tea.Cmd {
+	if len(groups) == 0 {
+		return nil
+	}
+	m.wsTurn++
+	turn := groups[m.wsTurn%len(groups)]
+	sel, _ := m.selected()
+	var cmds []tea.Cmd
+	for _, g := range groups {
+		for _, r := range m.wsRepos(g) {
+			if g == turn || g == sel.Path || discover.Gone(r) {
+				cmds = append(cmds, m.requestStatus(r, true))
+			}
+		}
+	}
+	return tea.Batch(cmds...)
 }
 
 // refreshNow re-reads git state for what is on screen. all also refreshes
@@ -71,9 +93,15 @@ func (m *model) refreshNow(all bool) tea.Cmd {
 		cmds = append(cmds, m.checkPreviewReload())
 		return tea.Batch(cmds...)
 	}
+	var groups []string
 	for _, p := range m.visiblePlaces() {
+		if p.Kind == place.Group {
+			groups = append(groups, p.Path)
+			continue
+		}
 		cmds = append(cmds, m.requestStatus(place.RepoOf(p), true))
 	}
+	cmds = append(cmds, m.refreshWorkspaces(groups))
 	return tea.Batch(cmds...)
 }
 

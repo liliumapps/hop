@@ -350,12 +350,16 @@ func TestPlacesGroupsAndFlash(t *testing.T) {
 	if strings.Contains(v, "pkg") {
 		t.Errorf("packages stay hidden until searched:\n%s", v)
 	}
-	att, web, app, api := strings.Index(v, "NEEDS ATTENTION"), strings.Index(v, "● web"), strings.Index(v, "app/"), strings.Index(v, "    api")
-	if att < 0 || !(att < web && web < app && app < api) || !strings.Contains(v, "1 changed  ·  2 repos") {
-		t.Errorf("order: %d %d %d %d\n%s", att, web, app, api, v)
+	if len(m.items) != 1 || !strings.Contains(v, "app") || !strings.Contains(v, "1 changed") || !strings.Contains(v, "2 repos") {
+		t.Errorf("a workspace is one row:\n%s", v)
 	}
+	press(m, "tab")
+	if v := screenText(m); len(m.items) != 1 || !strings.Contains(v, "● web") || !strings.Contains(v, "1 repo with changes") {
+		t.Errorf("tab lists the changed repos themselves:\n%s", v)
+	}
+	press(m, "tab")
 	typeText(m, "pkg")
-	if v := screenText(m); !strings.Contains(v, "web/pkg") || !strings.Contains(v, "1 match") || strings.Contains(v, "NEEDS") {
+	if v := screenText(m); !strings.Contains(v, "web/pkg") || !strings.Contains(v, "1 match") {
 		t.Errorf("searching finds packages in a flat list:\n%s", v)
 	}
 
@@ -450,17 +454,17 @@ func TestPromptShowsTheHunkAsADiff(t *testing.T) {
 	}
 }
 
-func TestPlacesUrgencyAndMergedFolders(t *testing.T) {
+func TestWorkspaceRows(t *testing.T) {
 	ps := []place.Place{
-		{Path: "/w", Name: "w", Kind: place.Group},
-		{Path: "/w/ws", Name: "ws", Kind: place.Group, Parent: "/w"},
-		{Path: "/w/ws/src", Name: "src", Kind: place.Group, Parent: "/w/ws"},
-		{Path: "/w/lib", Name: "lib", Kind: place.Repo, Parent: "/w"},
+		{Path: "/w/ws", Name: "ws", Kind: place.Group},
+		{Path: "/w/lib", Name: "lib", Kind: place.Repo},
+		{Path: "/w/old", Name: "old", Kind: place.Repo},
 	}
 	for _, n := range []string{"fresh", "stale", "pulled", "broken", "clean"} {
-		ps = append(ps, place.Place{Path: "/w/ws/src/" + n, Name: n, Kind: place.Repo, Parent: "/w/ws/src"})
+		ps = append(ps, place.Place{Path: "/w/ws/src/" + n, Name: n, Kind: place.Repo, Parent: "/w/ws"})
 	}
-	m := newModel(Env{Index: place.NewIndex(ps, 1, nil), Usage: place.Usage{}})
+	usage := place.Usage{"/w/lib": {Count: 9, Last: 5}, "/w/ws/src/stale/deep": {Count: 1, Last: 8}, "/w/ws/src/pulled": {Count: 1, Last: 7}}
+	m := newModel(Env{Index: place.NewIndex(ps, 1, nil), Usage: usage})
 	m.Update(tea.WindowSizeMsg{Width: 180, Height: 30})
 	day := 24 * time.Hour
 	edited := func(ago time.Duration, conflict bool) git.Status {
@@ -477,19 +481,30 @@ func TestPlacesUrgencyAndMergedFolders(t *testing.T) {
 	} {
 		m.Update(statusMsg{dir: dir, st: st})
 	}
-	v := strings.Join(m.listBody(90, 28), "\n")
-	v = ansi.Strip(v)
-	at := -1
-	for _, want := range []string{"NEEDS ATTENTION  3", "broken", "pulled", "fresh", "ws/src/", "clean", "stale"} {
-		i := strings.Index(v[at+1:], want)
-		if i < 0 {
-			t.Fatalf("%q missing or out of order:\n%s", want, v)
+	list := func() string { return ansi.Strip(strings.Join(m.listBody(90, 28), "\n")) }
+	inOrder := func(v string, wants ...string) {
+		t.Helper()
+		at := -1
+		for _, want := range wants {
+			i := strings.Index(v[at+1:], want)
+			if i < 0 {
+				t.Fatalf("%q missing or out of order:\n%s", want, v)
+			}
+			at += 1 + i
 		}
-		at += 1 + i
 	}
-	if strings.Count(v, "5 repos") != 1 {
-		t.Errorf("ws/ and ws/src/ hold the same repos and should be one row:\n%s", v)
+	// Last used first, counting any repo in a workspace; then by name.
+	inOrder(list(), "ws", "1 conflict", "5 repos", "lib", "old")
+	if len(m.items) != 3 {
+		t.Errorf("rows:\n%s", list())
 	}
+	m.pins = place.Pins{"/w/ws/src/clean"}
+	m.rebuild()
+	inOrder(list(), "★clean", "ws", "ws", "lib")
+	m.pins = nil
+	m.enterScope(m.items[1])
+	v := list()
+	inOrder(v, "stale", "pulled", "broken", "clean", "fresh")
 	if strings.Contains(v, "mainline") || !strings.Contains(v, "topic") {
 		t.Errorf("only unusual branches show:\n%s", v)
 	}

@@ -125,10 +125,10 @@ func jsContext(c *actx) plugins.Context {
 		}
 	}
 	if c.hasPlace {
-		ctx.Path = c.place.Path
+		ctx.Path = c.place.Folder()
 	}
 	if c.hasWS {
-		ctx.Folder = c.ws.Path
+		ctx.Folder = c.ws.Folder()
 		ctx.Repos = m.wsRepos(c.ws.Path)
 	}
 	addStatus(&ctx, c.st)

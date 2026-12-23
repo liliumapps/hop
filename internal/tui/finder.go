@@ -55,10 +55,10 @@ func (m *model) finderTarget() (dir string, isGit bool) {
 			if r := place.RepoOf(p); r != "" {
 				return r, true
 			}
-			return p.Path, discover.IsRepo(p.Path)
+			return p.Folder(), discover.IsRepo(p.Folder())
 		}
 		if sc, ok := m.scope(); ok {
-			return sc.Path, discover.IsRepo(sc.Path)
+			return sc.Folder(), discover.IsRepo(sc.Folder())
 		}
 		return m.env.Cwd, discover.IsRepo(m.env.Cwd)
 	}

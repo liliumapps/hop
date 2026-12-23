@@ -38,13 +38,15 @@ const staleAfter = 6 * time.Hour
 
 const usageText = `hop - jump between repos, browse files with rich previews, and review git changes
 
-  hop              the list: nearby places first, then history, then the rest
+  hop              the list: workspaces and repos, last used first
   hop <file>       preview a file directly (Glamour Markdown, code, JSON, CSV, images…)
   hop <words>      jump to the best matching place (opens the list when nothing matches)
   hop . [folder]   stay here: this repo, or only the repos in this folder
   hop -f [path]    browse & preview files in a folder or file (respects .gitignore)
   hop -c [repo]    open git changes & diff review for a repo (default: current repo)
   hop --view <id>  open any built-in or custom view (log, search, docs, todos…)
+  hop -r [folder]  look for new and deleted repos now, everywhere or in one folder
+                   (also --refresh)
   hop -w           only the repos of this workspace (root_markers), else all
   hop -a           every place, also with start = "here" in config.toml
   hop -  /  hop +  back / forward in this shell
@@ -144,6 +146,11 @@ func run(args []string) error {
 			note = "root_markers is not set, so this is every place"
 		}
 		return runTUI(strings.Join(args[1:], " "), "", openOpts{note: note})
+	case "-r", "--refresh":
+		if len(args) > 2 {
+			return errors.New("usage: hop --refresh [folder]")
+		}
+		return refresh(args[1:])
 	case "-v", "--version", "version":
 		fmt.Println("hop", version)
 		return nil
@@ -208,7 +215,18 @@ func load() (*state, error) {
 	}
 	ix, _ := place.LoadIndex(indexPath()) // unreadable cache: start empty and rescan
 	usage, _ := place.LoadUsage(usagePath())
-	return &state{cfg: cfg, ix: ix, usage: usage, cwd: cwd()}, nil
+	s := &state{cfg: cfg, ix: ix, usage: usage, cwd: cwd()}
+	if ix.Config != cfg.ScanKey() {
+		ix.Scanned = 0 // the settings changed: scan again
+	}
+	s.arrange()
+	return s, nil
+}
+
+// arrange puts the repos in workspaces as the settings say.
+func (s *state) arrange() {
+	s.ix.SetLayout(s.cfg.Layout(s.ix.LearnedRoots))
+	s.ix.Arrange()
 }
 
 func cwd() string {
@@ -240,28 +258,126 @@ func (s *state) stale() bool {
 
 // rescan scans every root, keeps learned places that still exist, and saves.
 func (s *state) rescan() (*place.Index, error) {
-	scanned := discover.Scan(s.cfg.AllRoots(s.ix.LearnedRoots), s.cfg.IgnoreSet())
-	have := make(map[string]bool, len(scanned))
-	for _, p := range scanned {
+	scanned := discover.Scan(s.cfg.ScanRoots(s.ix.LearnedRoots), s.cfg.IgnoreSet())
+	return s.replace(scanned, func(p place.Place) bool { return p.Learned && exists(p) }, time.Now().Unix())
+}
+
+// replace makes found the index, with the places from the old one that keep
+// picks.
+func (s *state) replace(found []place.Place, keep func(place.Place) bool, scanned int64) (*place.Index, error) {
+	have := make(map[string]bool, len(found))
+	for _, p := range found {
 		have[p.Path] = true
 	}
 	for _, p := range s.ix.Places {
-		if !p.Learned || have[p.Path] {
-			continue
-		}
-		if fi, err := os.Stat(p.Path); err == nil && fi.IsDir() && (p.Kind != place.Repo || discover.IsRepo(p.Path)) {
-			scanned = append(scanned, p)
+		if p.Kind != place.Group && !have[p.Path] && keep(p) {
+			found = append(found, p)
 		}
 	}
 	var roots []string
 	for _, r := range s.ix.LearnedRoots {
-		if fi, err := os.Stat(r); err == nil && fi.IsDir() {
+		if isDir(r) {
 			roots = append(roots, r)
 		}
 	}
-	ix := place.NewIndex(scanned, time.Now().Unix(), roots)
-	s.ix = ix
-	return ix, ix.Save(indexPath())
+	s.ix = place.NewIndex(found, scanned, roots)
+	s.ix.Config = s.cfg.ScanKey()
+	s.arrange()
+	return s.ix, s.ix.Save(indexPath())
+}
+
+func isDir(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.IsDir()
+}
+
+func exists(p place.Place) bool {
+	return isDir(p.Path) && (p.Kind != place.Repo || discover.IsRepo(p.Path))
+}
+
+// refresh is "hop --refresh [folder]": it looks for repos everywhere, or in one
+// folder, and says what changed.
+func refresh(args []string) error {
+	s, err := load()
+	if err != nil {
+		return err
+	}
+	before := repoSet(s.ix, "")
+	where, under := "", ""
+	if len(args) == 0 || s.ix.Scanned == 0 {
+		if _, err := s.rescan(); err != nil {
+			return err
+		}
+	}
+	if len(args) > 0 {
+		abs, err := filepath.Abs(config.ExpandHome(args[0]))
+		if err != nil {
+			return err
+		}
+		dir := config.Real(abs) // it may be gone, which is worth finding out
+		if err := s.rescanIn(dir); err != nil {
+			return err
+		}
+		where, under = " in "+args[0], dir
+		for r := range before {
+			if !place.Within(r, dir) {
+				delete(before, r)
+			}
+		}
+	}
+	after := repoSet(s.ix, under)
+	added, removed := 0, 0
+	for r := range after {
+		if !before[r] {
+			added++
+		}
+	}
+	for r := range before {
+		if !after[r] {
+			removed++
+		}
+	}
+	fmt.Printf("%d added, %d removed, %d repos%s\n", added, removed, len(after), where)
+	return nil
+}
+
+// repoSet is the repos at or below dir, or all of them for "".
+func repoSet(ix *place.Index, dir string) map[string]bool {
+	set := map[string]bool{}
+	for _, p := range ix.Places {
+		if p.Kind == place.Repo && (dir == "" || place.Within(p.Path, dir)) {
+			set[p.Path] = true
+		}
+	}
+	return set
+}
+
+// rescanIn looks for repos in dir only. A folder outside the scanned ones is
+// remembered and scanned from now on.
+func (s *state) rescanIn(dir string) error {
+	if home, err := resolvePath("~"); err == nil && place.Within(home, dir) {
+		return errors.New("that folder is too big to look through; name one inside it, or use hop --refresh alone")
+	}
+	if root := findGitRoot(dir); root != "" {
+		dir = root
+	}
+	depth := s.cfg.ScanDepth
+	if depth <= 0 {
+		depth = config.DefaultDepth
+	}
+	found := discover.Scan([]config.Root{{Path: dir, Depth: depth}}, s.cfg.IgnoreSet())
+	for i := range found {
+		p, known := s.ix.Get(found[i].Path)
+		found[i].Learned = !known || p.Learned // a full scan may not reach this deep
+	}
+	covered := slices.ContainsFunc(s.cfg.ScanRoots(s.ix.LearnedRoots), func(r config.Root) bool { return place.Within(dir, r.Path) })
+	if len(found) > 0 && !covered && !discover.IsRepo(dir) {
+		s.ix.LearnedRoots = append(s.ix.LearnedRoots, dir)
+	}
+	_, err := s.replace(found, func(p place.Place) bool {
+		return !place.Within(p.Path, dir) || (p.Learned && exists(p))
+	}, s.ix.Scanned)
+	return err
 }
 
 // refreshInBackground starts a detached rescan.
@@ -321,7 +437,7 @@ func jump(words []string) error {
 		refreshInBackground()
 	}
 	if best, ok := s.best(words); ok {
-		return emit(best.Path)
+		return emit(best.Folder())
 	}
 	if tty, err := os.Open("/dev/tty"); err == nil {
 		tty.Close()
@@ -339,7 +455,7 @@ func (s *state) best(words []string) (place.Place, bool) {
 	}
 	cands := rank.Rank(s.ix.Places, words, opt)
 	for _, c := range cands {
-		if c.Place.Path == s.cwd {
+		if c.Place.Folder() == s.cwd {
 			continue
 		}
 		return c.Place, true
@@ -404,6 +520,7 @@ func (s *state) learn(dir string) (bool, error) {
 	if len(found) == 0 {
 		return false, nil
 	}
+	s.arrange()
 	return true, s.ix.Save(indexPath())
 }
 
@@ -505,9 +622,15 @@ func runTUI(query, scope string, open openOpts) error {
 		DirectFile:  open.directFile,
 		Note:        open.note,
 		Rescan: func() *place.Index {
-			ix, _ := s.rescan()
-			return ix
+			// Settings edited since hop started count too. This runs beside the
+			// interface, so it works on its own copy.
+			if n, err := load(); err == nil {
+				ix, _ := n.rescan()
+				return ix
+			}
+			return nil
 		},
+		Hide: func(path string) error { return config.AddHide(tilde(path, s.cfg.Links())) },
 	}
 	if cur, ok := s.current(); ok {
 		env.Current = &cur
@@ -533,7 +656,7 @@ func runTUI(query, scope string, open openOpts) error {
 	env.Pins, _ = place.LoadPins(pinsPath())
 	env.PinsPath = pinsPath()
 	env.SaveIndex = func(ix *place.Index) { _ = ix.Save(indexPath()) }
-	if roots := s.cfg.AllRoots(s.ix.LearnedRoots); len(roots) > 0 {
+	if roots := s.cfg.ScanRoots(s.ix.LearnedRoots); len(roots) > 0 {
 		env.CloneRoot = roots[0].Path
 	}
 	// Load persisted UI state (global preferences, per-project state, per-start navigation).
@@ -668,12 +791,17 @@ func record(args []string) error {
 		}
 		learnedNew := false
 		levels := config.DefaultLearnLevels
-		if cfg, err := config.Load(); err == nil {
+		cfg, cfgErr := config.Load()
+		if cfgErr == nil {
 			levels = cfg.LearnLevels
 		}
 		if lr := config.LearnedRoot(added[0].Path, levels); lr != "" && !containsRoot(ix.LearnedRoots, lr) {
 			ix.LearnedRoots = append(ix.LearnedRoots, lr)
 			learnedNew = true
+		}
+		if cfgErr == nil {
+			ix.SetLayout(cfg.Layout(ix.LearnedRoots))
+			ix.Arrange()
 		}
 		if err := ix.Save(indexPath()); err != nil {
 			return err
@@ -688,7 +816,7 @@ func record(args []string) error {
 			if len(sess.Stack) == 0 {
 				session.Prune(config.StateDir())
 			}
-			if visit = sess.Push(p.Path); visit {
+			if visit = sess.Push(p.Folder()); visit {
 				if err := sess.Save(); err != nil {
 					return err
 				}
@@ -699,7 +827,7 @@ func record(args []string) error {
 		return nil
 	}
 	usage, _ := place.LoadUsage(usagePath())
-	usage.Bump(p.Path, time.Now().Unix())
+	usage.Bump(p.Folder(), time.Now().Unix())
 	return usage.Save(usagePath())
 }
 
@@ -744,11 +872,10 @@ func complete(args []string) error {
 		opt.Here = &cur
 	}
 	cands := rank.Rank(s.ix.Places, clean, opt)
-	home, _ := os.UserHomeDir()
 	links := s.cfg.Links()
 	n := 0
 	for _, c := range cands {
-		if c.Place.Path == s.cwd {
+		if c.Place.Folder() == s.cwd {
 			continue
 		}
 		if n == 20 {
@@ -756,21 +883,27 @@ func complete(args []string) error {
 		}
 		n++
 		if bash {
-			fmt.Println(c.Place.Path)
+			fmt.Println(c.Place.Folder())
 			continue
 		}
-		where := filepath.Dir(c.Place.Path)
-		for resolved, link := range links {
-			if place.Within(where, resolved) {
-				where = link + strings.TrimPrefix(where, resolved)
-			}
-		}
-		if home != "" && place.Within(where, home) {
-			where = "~" + strings.TrimPrefix(where, home)
-		}
-		fmt.Printf("%s\t%-28s %s\n", c.Place.Path, c.Place.Name, where)
+		where := tilde(filepath.Dir(c.Place.Folder()), links)
+		fmt.Printf("%s\t%-28s %s\n", c.Place.Folder(), c.Place.Name, where)
 	}
 	return nil
+}
+
+// tilde writes path as the user would: through a symlinked root, and with ~.
+func tilde(path string, links map[string]string) string {
+	for resolved, link := range links {
+		if place.Within(path, resolved) {
+			path = link + strings.TrimPrefix(path, resolved)
+			break
+		}
+	}
+	if home, _ := os.UserHomeDir(); home != "" && place.Within(path, home) {
+		path = "~" + strings.TrimPrefix(path, home)
+	}
+	return path
 }
 
 func reindex() error {

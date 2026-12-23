@@ -60,6 +60,7 @@ type Env struct {
 	Pins       place.Pins                    // pinned places, listed first
 	PinsPath   string                        // where pins are saved
 	SaveIndex  func(*place.Index)            // persists the index after a clone
+	Hide       func(path string) error       // adds a place to the hidden ones in the settings
 	Trash      func(dir string) error        // deletes a folder; nil uses the system trash
 	CloneRoot  string                        // fallback folder for clones
 	State      *state.Store                  // persisted global, project, and navigation state
@@ -147,22 +148,24 @@ type (
 )
 
 type model struct {
-	env      Env
-	st       *state.Store
-	ix       *place.Index
-	width    int
-	sp       spacing // the empty space around and between things
-	height   int
-	flash    string
-	flashSeq int
-	rev      *review.Store
-	snapMu   map[string]*sync.Mutex
-	asked    bool // ^r was pressed: report what the scan found
-	trees    treesView
-	result   string
-	scanning bool
-	states   map[string]*repoState
-	sem      chan struct{}
+	nextSearchWS string // see searchIn
+	wsTurn       int    // see refreshWorkspaces
+	env          Env
+	st           *state.Store
+	ix           *place.Index
+	width        int
+	sp           spacing // the empty space around and between things
+	height       int
+	flash        string
+	flashSeq     int
+	rev          *review.Store
+	snapMu       map[string]*sync.Mutex
+	asked        bool // ^r was pressed: report what the scan found
+	trees        treesView
+	result       string
+	scanning     bool
+	states       map[string]*repoState
+	sem          chan struct{}
 
 	// list
 	input     textinput.Model
@@ -1120,7 +1123,7 @@ func (m *model) updateList(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.back()
 	case "enter":
 		if p, ok := m.selected(); ok {
-			return m.choose(p.Path)
+			return m.choose(p.Folder())
 		}
 		return m, nil
 	case "up":

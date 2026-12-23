@@ -68,7 +68,7 @@ func init() {
 		action{id: "view.files", cat: "View", key: "^p", on: onList,
 			when: func(c *actx) bool { return c.hasPlace },
 			name: func(c *actx) string { return "Browse files in " + c.place.Name },
-			run:  func(c *actx) tea.Cmd { return c.m.openPlaceFiles(c.place.Path) }},
+			run:  func(c *actx) tea.Cmd { return c.m.openPlaceFiles(c.place.Folder()) }},
 		action{id: "file.quick-open", cat: "Search", key: "^p", on: onRepo,
 			name: named("Quick Open file / recent files…"),
 			run:  func(c *actx) tea.Cmd { return c.m.openQuickOpen() }},
@@ -82,6 +82,10 @@ func init() {
 					return nil
 				}
 				dir, isGit := c.m.finderTarget()
+				if c.m.mode == modeList && c.repo == "" && c.hasWS {
+					c.m.searchIn(c.ws)
+					dir, isGit = c.ws.Top(), false
+				}
 				cmd := c.m.openView(dir, isGit, "search")
 				c.m.setSearchEditing(true)
 				c.m.sr.input.CursorEnd()

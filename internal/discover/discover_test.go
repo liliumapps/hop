@@ -56,7 +56,7 @@ func TestScanAndUnits(t *testing.T) {
 		got[filepath.ToSlash(rel)] = p
 	}
 	want := map[string]place.Kind{
-		".": place.Group, "prod": place.Group, "prod/app": place.Repo, "prod/site": place.Repo,
+		"prod/app": place.Repo, "prod/site": place.Repo,
 		"mono": place.Repo, "mono/svc/api": place.Unit, "mono/lib": place.Unit, "mono/tools": place.Unit,
 		"mono/web/ui": place.Unit, "js": place.Repo, "js/packages/a": place.Unit,
 		"rs": place.Repo, "rs/crates/core": place.Unit, "gr": place.Repo, "gr/app": place.Unit, "gr/core/data": place.Unit,
@@ -71,20 +71,23 @@ func TestScanAndUnits(t *testing.T) {
 			t.Errorf("unexpected place %s", rel)
 		}
 	}
-	if p := got["prod/app"]; p.Parent != filepath.Join(root, "prod") {
-		t.Errorf("repo parent = %s", p.Parent)
-	}
 	if p := got["mono/svc/api"]; p.Name != "mono/svc/api" || p.Parent != filepath.Join(root, "mono") {
 		t.Errorf("unit = %+v", p)
 	}
 
 	ix := place.NewIndex(places, 1, nil)
+	ix.SetLayout(&place.Layout{Roots: []place.LayoutRoot{{Path: root}}})
+	ix.Arrange()
 	p, added, ok := Locate(filepath.Join(root, "mono", "svc", "api", "internal"), ix)
 	if !ok || p.Path != filepath.Join(root, "mono", "svc", "api") || len(added) != 0 {
 		t.Errorf("locate unit = %+v %v %v", p, added, ok)
 	}
 	if p, _, ok := Locate(filepath.Join(root, "prod"), ix); !ok || p.Kind != place.Group {
 		t.Errorf("locate group = %+v %v", p, ok)
+	}
+	os.MkdirAll(filepath.Join(root, "prod", "notes"), 0o755)
+	if p, _, ok := Locate(filepath.Join(root, "prod", "notes"), ix); !ok || p.Name != "prod" {
+		t.Errorf("a folder in a workspace = %+v %v", p, ok)
 	}
 	if _, _, ok := Locate(filepath.Join(root, "empty", "nothing"), ix); ok {
 		t.Error("a plain folder is not a place")

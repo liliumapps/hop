@@ -178,7 +178,7 @@ func TestTemplateExamples(t *testing.T) {
 		t.Fatalf("%v\n%s", err, b.String())
 	}
 	c := loadText(t, b.String())
-	if len(c.Problems) != 0 || len(c.UnknownIDs([]string{"custom.run-tests"}, false)) != 0 || len(c.Commands) != 2 || len(c.Hooks) != 1 || len(c.Keys) != 3 {
+	if len(c.Problems) != 0 || len(c.UnknownIDs([]string{"custom.run-tests"}, false)) != 0 || len(c.Workspaces) != 2 || len(c.Commands) != 2 || len(c.Hooks) != 1 || len(c.Keys) != 3 {
 		t.Errorf("problems = %v %v\n%s", c.Problems, c.UnknownIDs([]string{"custom.run-tests"}, false), b.String())
 	}
 }

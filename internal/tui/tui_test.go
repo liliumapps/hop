@@ -81,8 +81,8 @@ func TestListAndChanges(t *testing.T) {
 	if !strings.Contains(lines[0], "›") {
 		t.Errorf("input should be the first line:\n%s", view)
 	}
-	// A repo with changes leads, under its heading.
-	if !strings.Contains(lines[2], "NEEDS ATTENTION") || !strings.Contains(lines[3], "demo") || !strings.Contains(lines[3], "demo           1 ") {
+	// The last used repo leads.
+	if !strings.Contains(lines[2], "demo           1 ") {
 		t.Errorf("best match should be on top:\n%s", view)
 	}
 	if p, _ := m.selected(); p.Path != repo {
@@ -127,19 +127,19 @@ func TestCapAndContext(t *testing.T) {
 	ix := place.NewIndex(ps, 1, nil)
 	here, _ := ix.Get("/near/here")
 	m := newModel(Env{Index: ix, Usage: place.Usage{"/far/r17": {Count: 2, Last: time.Now().Unix()}}, Current: &here})
-	if len(m.items) != len(ps) || m.total != len(ps) {
+	if len(m.items) != 31 || m.total != 31 { // near stands for its two repos
 		t.Fatalf("items %d total %d", len(m.items), m.total)
 	}
 	var got []string
-	for _, p := range m.items[:4] {
+	for _, p := range m.items[:3] {
 		got = append(got, p.Path)
 	}
-	want := "/near /near/here /near/sib /far/r17"
+	want := "/far/r17 /near /far/r00"
 	if strings.Join(got, " ") != want {
 		t.Errorf("order = %v, want %s", got, want)
 	}
-	if p, _ := m.selected(); p.Path != "/near/here" {
-		t.Errorf("the current place should be selected, got %s", p.Path)
+	if p, _ := m.selected(); p.Path != "/near" {
+		t.Errorf("the workspace of the current place should be selected, got %s", p.Path)
 	}
 }
 
@@ -182,12 +182,12 @@ func TestFullScreenPreview(t *testing.T) {
 			t.Errorf("preview missing %q:\n%s", want, view)
 		}
 	}
-	// Click the second row (under input, top rule, and heading), then double-click it to go.
-	m.Update(tea.MouseMsg{X: 3, Y: 4, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	// Click the second row (under input and top rule), then double-click it to go.
+	m.Update(tea.MouseMsg{X: 3, Y: 3, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
 	if m.cur != 1 {
 		t.Fatalf("click should select row 2, cur = %d", m.cur)
 	}
-	_, cmd = m.Update(tea.MouseMsg{X: 3, Y: 4, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	_, cmd = m.Update(tea.MouseMsg{X: 3, Y: 3, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
 	if m.result != other || cmd == nil {
 		t.Errorf("double-click should choose, got %q", m.result)
 	}
@@ -481,10 +481,9 @@ func TestWorkspaceDashboard(t *testing.T) {
 	a, b, c := mk("Alpha", true), mk("Beta", false), mk("Gamma", true)
 	ix := place.NewIndex([]place.Place{
 		{Path: ws, Name: "WS", Kind: place.Group},
-		{Path: filepath.Join(ws, "src"), Name: "src", Kind: place.Group, Parent: ws},
-		{Path: a, Name: "Alpha", Kind: place.Repo, Parent: filepath.Join(ws, "src")},
-		{Path: b, Name: "Beta", Kind: place.Repo, Parent: filepath.Join(ws, "src")},
-		{Path: c, Name: "Gamma", Kind: place.Repo, Parent: filepath.Join(ws, "src")},
+		{Path: a, Name: "Alpha", Kind: place.Repo, Parent: ws},
+		{Path: b, Name: "Beta", Kind: place.Repo, Parent: ws},
+		{Path: c, Name: "Gamma", Kind: place.Repo, Parent: ws},
 	}, 1, nil)
 	m := newModel(Env{Index: ix, Usage: place.Usage{}, Current: &place.Place{Path: ws, Name: "WS", Kind: place.Group}})
 	_, cmd := m.Update(tea.WindowSizeMsg{Width: 150, Height: 24})
@@ -494,20 +493,18 @@ func TestWorkspaceDashboard(t *testing.T) {
 			m.cur = i
 		}
 	}
-	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRight})
-	drive(m, cmd)
 	drive(m, m.badgeCmds())
-	for i, p := range m.items {
-		if p.Name == "src" {
-			m.cur = i
-		}
-	}
 	drive(m, m.previewCmd())
 	view := ansi.Strip(m.View())
-	for _, want := range []string{"src/", "Alpha", "mainline", "●1", "2 changed  ·  3 repos", "2 of 3 repos need attention", "NEEDS ATTENTION", "CLEAN", "mainline ×3", "RECENT ACTIVITY", "start Gamma"} {
+	for _, want := range []string{"WS · here", "Alpha", "mainline", "●1", "2 changed", "3 repos", "NEEDS ATTENTION", "CLEAN", "mainline ×3", "RECENT ACTIVITY", "start Gamma"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("dashboard missing %q:\n%s", want, view)
 		}
+	}
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	drive(m, cmd)
+	if v := ansi.Strip(m.View()); !strings.Contains(v, "2 of 3 repos need attention") {
+		t.Errorf("the opened workspace is not summed up:\n%s", v)
 	}
 	// Changes across repos: one view, grouped by repo.
 	runPalette(t, m, "changes across")
@@ -756,7 +753,7 @@ func TestPinsCloneRestoreHelp(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 20})
 	away, _ := ix.Get("/far/away")
 	m.togglePin(away)
-	if m.items[0].Path != "/far/away" || !strings.Contains(ansi.Strip(m.View()), "PINNED  1") {
+	if m.items[0].Path != "/far/away" || !strings.Contains(ansi.Strip(m.View()), "★away") {
 		t.Fatalf("pinned place should lead:\n%s", ansi.Strip(m.View()))
 	}
 	saved, _ := place.LoadPins(pins)
@@ -879,11 +876,7 @@ func TestCustomCommands(t *testing.T) {
 	m := newModel(Env{Index: ix, Usage: place.Usage{}, Commands: cmds})
 	_, cmd := m.Update(tea.WindowSizeMsg{Width: 140, Height: 24})
 	drive(m, cmd)
-	for i, p := range m.items {
-		if p.Path == repo {
-			m.cur = i
-		}
-	}
+	m.enterScope(m.items[0])
 	drive(m, m.badgeCmds())
 
 	// Listed under its category and found by it.
@@ -906,6 +899,7 @@ func TestCustomCommands(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
 
 	// "each" runs in every repo of the selected folder.
+	m.leaveScope()
 	for i, p := range m.items {
 		if p.Path == ws {
 			m.cur = i
@@ -1153,5 +1147,77 @@ func TestDeleteFolder(t *testing.T) {
 	press(m, "y")
 	if len(m.ix.Places) != 1 || m.ix.Places[0].Path != kept || trashed[len(trashed)-1] != ws {
 		t.Errorf("places = %+v, trashed %v", m.ix.Places, trashed)
+	}
+}
+
+func TestWorkspaceAcrossFoldersInTheList(t *testing.T) {
+	top := t.TempDir()
+	top, _ = filepath.EvalSymlinks(top)
+	var ps []place.Place
+	for _, r := range []string{"one/app", "two/app", "two/other"} {
+		d := filepath.Join(top, r)
+		if err := os.MkdirAll(filepath.Dir(d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(gitRepo(t), d); err != nil {
+			t.Fatal(err)
+		}
+		write(t, d, "note.txt", "needle in "+r+"\n")
+		ps = append(ps, place.Place{Path: d, Name: filepath.Base(d), Kind: place.Repo})
+	}
+	ix := place.NewIndex(ps, 1, nil)
+	ix.SetLayout(&place.Layout{
+		Roots:      []place.LayoutRoot{{Path: top}},
+		Workspaces: []place.Workspace{{Name: "Apps", Folders: []string{filepath.Join(top, "*", "app")}}},
+	})
+	ix.Arrange()
+	var hidden []string
+	newM := func() *model {
+		m := newModel(Env{Index: ix, Usage: place.Usage{filepath.Join(top, "one", "app"): {Count: 1, Last: 1}},
+			Hide: func(p string) error { hidden = append(hidden, p); return nil }})
+		m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+		return m
+	}
+	m := newM()
+	if len(m.items) != 2 || m.items[0].Name != "Apps" || m.items[1].Name != "other" {
+		t.Fatalf("rows = %+v", m.items)
+	}
+	// It has no folder of its own: nothing to delete or hide, and enter goes above.
+	press(m, "ctrl+k")
+	typeText(m, "delete folder")
+	if strings.Contains(screenText(m), "Delete folder Apps") {
+		t.Fatal("a workspace across folders must not be deletable")
+	}
+	press(m, "esc")
+	press(m, "enter")
+	if m.result != top {
+		t.Errorf("enter goes to %q", m.result)
+	}
+	// Inside, paths tell the repos apart.
+	m = newM()
+	press(m, "right")
+	if v := screenText(m); len(m.items) != 2 || !strings.Contains(v, "one") || !strings.Contains(v, "two") {
+		t.Errorf("inside:\n%s", v)
+	}
+	press(m, "left")
+	// Search covers its repos and no others.
+	runPalette(t, m, "search text across 2")
+	typeText(m, "needle")
+	drive(m, m.runSearchNow())
+	if len(m.sr.matches) != 2 {
+		t.Errorf("matches = %+v", m.sr.matches)
+	}
+	// Typing names the workspace; hiding takes the row away.
+	m = newM()
+	typeText(m, "app")
+	if v := screenText(m); !strings.Contains(v, "Apps") || len(m.items) != 3 {
+		t.Errorf("typed:\n%s", v)
+	}
+	m.input.SetValue("")
+	m.rebuild()
+	m.cur = 1
+	runPalette(t, m, "hide other")
+	if len(m.items) != 1 || len(hidden) != 1 || filepath.Base(hidden[0]) != "other" {
+		t.Errorf("hidden %v, rows %+v", hidden, m.items)
 	}
 }

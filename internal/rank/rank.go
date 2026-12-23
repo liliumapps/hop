@@ -80,7 +80,7 @@ func nearness(p place.Place, anchor []string, visited bool) near {
 	if anchor == nil {
 		return n
 	}
-	up, down := distance(anchor, components(p.Path))
+	up, down := distance(anchor, components(p.Folder()))
 	n.dist, n.up = up+down, up
 	switch {
 	case n.dist == 0:
@@ -164,7 +164,7 @@ func Rank(places []place.Place, words []string, opt Options) []Candidate {
 	var anchor []string
 	switch {
 	case opt.Here != nil:
-		anchor = components(opt.Here.Path)
+		anchor = components(opt.Here.Folder())
 	case opt.Cwd != "":
 		anchor = components(opt.Cwd)
 	}
@@ -174,7 +174,7 @@ func Rank(places []place.Place, words []string, opt Options) []Candidate {
 		if !ok {
 			continue
 		}
-		f := Frecency(opt.Usage[p.Path], opt.Now)
+		f := Frecency(opt.Usage[p.Folder()], opt.Now)
 		out = append(out, Candidate{Place: p, Tier: tier, Score: f, near: nearness(p, anchor, f > 0), pinned: opt.Pins[p.Path]})
 	}
 	sort.SliceStable(out, func(i, j int) bool {

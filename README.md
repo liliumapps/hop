@@ -16,7 +16,7 @@ echo 'eval "$(hop init zsh)"' >> ~/.zshrc     # or: hop init bash / hop init fis
 ```
 
 ```text
-hop              the places list: nearby repos first, then history, then the rest
+hop              the places list: workspaces and repos, last used first
 hop <file>       open a file directly in the rich previewer (Glamour MD, code, JSON, CSV…)
 hop <words>      jump to the best match (Tab completes ranked matches)
 hop . [folder]   stay here: this repo, or only the repos in this folder
@@ -39,10 +39,25 @@ Set `start = "here"` to have plain `hop` open the repo or folder you are in.
 
 ![The places list](docs/screenshots/places.png)
 
-Places are grouped: **Pinned**, then **Needs attention**, then each folder with its
-repos, nearest first. Needs attention lists up to eight repos: conflicts first, then
-new upstream commits, then changes from the last two weeks. Type to filter; `tab` shows
-only changed repos. The preview shows changes, commits, and the README's opening.
+Places has one row per workspace, a folder that holds several repos, and one per repo that is
+in none. Pinned places lead, then what you used last. `→` on a workspace lists its repos,
+however deep they are. Type to find workspaces and the repos inside them; `tab` lists only the
+changed repos. The preview shows changes, commits, and the README's opening.
+
+hop finds workspaces by itself, so new ones need no setup:
+
+```toml
+# Where to look. Each folder in a root that holds repos is a workspace.
+roots        = ["~/work", "~/code"]
+# A folder holding one of these is a workspace too, however deep it is.
+root_markers = [".workspace"]
+hide         = ["~/work/old-*"]
+
+# Repos from any folders in one list. Patterns also take in folders made later.
+[[workspace]]
+name    = "Tickets"
+folders = ["~/work/TICKET-*", "~/code/shared-ui"]
+```
 
 A dot and a number mark changed files, `↑` commits to push, `↓` commits to pull, and `≡`
 stashes. Clean repos are dimmed, a branch shows only when it is not the usual one (`main`,
@@ -56,7 +71,8 @@ stashes. Clean repos are dimmed, a branch shows only when it is not the usual on
   behind, then reports what moved and what was left alone (diverged, local changes, no upstream).
 - After any fetch (manual, `auto_fetch`, or sync), repos whose upstream got new commits show
   **`↓N new`** until you open them.
-- `^k` → Pin keeps a place at the top. `^r` scans for new repos.
+- `^k` → Pin keeps a place at the top, and Hide takes one out. `^r` scans for new repos; so does
+  `hop --refresh`, or `hop --refresh <folder>` for one folder.
 - `^k` → Delete folder moves the selected repo or folder to the system trash, after asking.
   Repos deleted outside hop leave the list on their own.
 
@@ -158,7 +174,7 @@ hop follows your terminal's background; set `theme` to `dark` or `light` to choo
 some space around and between the panes; `compact = true` uses it for content instead.
 
 All optional, in `~/.config/hop/config.toml`. `^k` → "Edit hop settings" creates a
-documented config covering: `theme`, `compact`, `agent`, extra scan roots, `learn_levels`, `root_markers`,
+documented config covering: `theme`, `compact`, `agent`, `roots`, `[[workspace]]`, `hide`, `root_markers`, `learn_levels`,
 `editor`, `opener`, `handoff`, `wide_at`, external `diff` renderer, `file_ignore`,
 `show_ignored`, `preview_wrap`, custom `[[preview]]` renderers, `auto_fetch` (fetch repos on
 screen, and every repo of an opened folder, in the background every interval; off by default),

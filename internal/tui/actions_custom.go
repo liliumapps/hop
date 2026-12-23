@@ -132,13 +132,13 @@ func escapeGlob(p string) string { return globChars.Replace(p) }
 func customDir(c *actx, cc config.Command) string {
 	switch {
 	case cc.Target == "folder":
-		return c.ws.Path
+		return c.ws.Folder()
 	case c.repo != "":
 		return c.repo
 	case c.screen != onList && c.m.viewRoot != "":
 		return c.m.viewRoot
 	case c.hasPlace:
-		return c.place.Path
+		return c.place.Folder()
 	}
 	return c.m.env.Cwd
 }
@@ -149,7 +149,7 @@ func (m *model) runCustom(c *actx, cc config.Command) tea.Cmd {
 		envs := make(map[string][]string)
 		for _, r := range m.wsRepos(c.ws.Path) {
 			ctx := m.contextFor(r)
-			ctx.Folder = c.ws.Path
+			ctx.Folder = c.ws.Folder()
 			envs[r] = shellEnv(ctx)
 		}
 		cmd := m.forAll(c.ws.Path, cc.Name, cc.Name+":", false, func(ctx context.Context, repo string) error {

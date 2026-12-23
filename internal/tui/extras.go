@@ -49,24 +49,56 @@ func (m *model) togglePin(p place.Place) (tea.Model, tea.Cmd) {
 
 // ---- clone ----
 
-// cloneDir is where "Clone repo…" puts a clone: the opened folder, else the
-// selected folder, else the folder around the current place, else the first
-// scan root.
+// cloneDir is where "Clone repo…" puts a clone: the opened workspace, else the
+// selected one, else beside the current repo, else the first scan root.
 func (m *model) cloneDir() string {
-	if sc, ok := m.scope(); ok {
-		return sc.Path
-	}
-	if p, ok := m.selected(); ok && p.Kind == place.Group {
-		return p.Path
+	if ws, ok := m.wsDir(); ok {
+		return m.repoHome(ws)
 	}
 	if c := m.env.Current; c != nil {
-		return m.ix.GroupOf(*c)
+		if r := place.RepoOf(*c); r != "" {
+			return filepath.Dir(r)
+		}
+		return m.repoHome(*c)
 	}
 	if m.env.CloneRoot != "" {
 		return m.env.CloneRoot
 	}
 	home, _ := os.UserHomeDir()
 	return home
+}
+
+// repoHome is the folder most repos of a workspace are right in, such as its
+// src folder.
+func (m *model) repoHome(ws place.Place) string {
+	count := map[string]int{}
+	best := ws.Folder()
+	for _, r := range m.wsRepos(ws.Path) {
+		d := filepath.Dir(r)
+		count[d]++
+		if count[d] > count[best] {
+			best = d
+		}
+	}
+	return best
+}
+
+// hide takes p out of Places for good; the settings can bring it back.
+func (m *model) hide(p place.Place) tea.Cmd {
+	if err := m.env.Hide(p.Path); err != nil {
+		m.flash = "could not hide " + p.Name + ": " + err.Error()
+		return nil
+	}
+	cur := m.cur
+	m.ix.Hide(p.Path)
+	if m.env.SaveIndex != nil {
+		m.env.SaveIndex(m.ix)
+	}
+	m.rebuild()
+	m.cur = max(0, min(cur, len(m.items)-1))
+	m.keepListInView()
+	m.flash = "hid " + p.Name + "; it is under hide in the settings"
+	return tea.Batch(m.badgeCmds(), m.previewCmd())
 }
 
 type cloneMsg struct {
@@ -108,6 +140,7 @@ func (m *model) finishClone(c cloneMsg) (tea.Model, tea.Cmd) {
 		u.Learned = true
 		m.ix.Upsert(u)
 	}
+	m.ix.Arrange()
 	if m.env.SaveIndex != nil {
 		m.env.SaveIndex(m.ix)
 	}

@@ -22,10 +22,10 @@ func init() {
 		// Go
 		action{id: "go.cd", cat: "Go", key: "enter", on: onList, when: hasPlace, suggest: hasPlace,
 			name: func(c *actx) string { return "Go to " + c.place.Name },
-			run:  func(c *actx) tea.Cmd { _, cmd := c.m.choose(c.place.Path); return cmd }},
+			run:  func(c *actx) tea.Cmd { _, cmd := c.m.choose(c.place.Folder()); return cmd }},
 		action{id: "go.open", cat: "Go", key: "→", on: onList, suggest: hasPlace,
 			when: func(c *actx) bool { return c.hasPlace && c.place.Kind == place.Group },
-			name: func(c *actx) string { return "Open folder " + c.place.Name },
+			name: func(c *actx) string { return "Open " + c.place.Name },
 			run:  func(c *actx) tea.Cmd { return c.m.openSelected() }},
 		action{id: "go.open", cat: "Review", key: "→", on: onList, suggest: hasPlace,
 			when: func(c *actx) bool { return c.hasPlace && c.repo != "" },
@@ -62,14 +62,20 @@ func init() {
 			name: func(c *actx) string { return "Clone repo into " + filepath.Base(c.m.cloneDir()) + "…" },
 			run:  func(c *actx) tea.Cmd { return call(c.m, (*model).clonePrompt) }},
 		action{id: "place.trash", cat: "Go", on: onList,
-			when:    func(c *actx) bool { return c.hasPlace && c.place.Kind != place.Unit },
+			when:    func(c *actx) bool { return c.hasPlace && c.place.Kind != place.Unit && c.place.Dir == "" },
 			name:    func(c *actx) string { return "Delete folder " + c.place.Name + " (move to Trash)…" },
 			confirm: func(c *actx) string { return c.m.trashQuestion(c.place) },
 			run:     func(c *actx) tea.Cmd { return c.m.trash(c.place, nil) }},
+		action{id: "place.hide", cat: "Go", on: onList,
+			when: func(c *actx) bool {
+				return c.hasPlace && c.place.Kind != place.Unit && c.place.Dir == "" && c.m.env.Hide != nil
+			},
+			name: func(c *actx) string { return "Hide " + c.place.Name + " from Places" },
+			run:  func(c *actx) tea.Cmd { return c.m.hide(c.place) }},
 		action{id: "place.changed-only", cat: "Go", key: "tab", on: onList,
 			name: func(c *actx) string {
 				if c.m.dirtyOnly {
-					return "Show all places"
+					return "Show everything again"
 				}
 				return "Show only repos with changes"
 			},
@@ -87,9 +93,9 @@ func init() {
 
 		// Open
 		action{id: "open.editor", cat: "Open", key: "^e", on: onList, when: hasPlace, name: named("Open in editor"),
-			run: func(c *actx) tea.Cmd { return c.m.edit(c.place.Path, "", 0) }},
+			run: func(c *actx) tea.Cmd { return c.m.edit(c.place.Folder(), "", 0) }},
 		action{id: "open.folder", cat: "Open", key: "^o", on: onList, when: hasPlace, name: named("Open folder in file manager"),
-			run: func(c *actx) tea.Cmd { return c.m.open(c.place.Path) }},
+			run: func(c *actx) tea.Cmd { return c.m.open(c.place.Folder()) }},
 		action{id: "open.git-tool", cat: "Open", key: "^g", on: onList, when: hasRepo, name: named("Open git tool"),
 			run: func(c *actx) tea.Cmd { return c.m.handoff(c.repo) }},
 		action{id: "open.folder", cat: "Open", key: "o", on: onDiff, name: named("Open repo folder"),
@@ -113,12 +119,12 @@ func init() {
 				if c.repo != "" {
 					return c.m.terminal(c.repo)
 				}
-				return c.m.terminal(c.place.Path)
+				return c.m.terminal(c.place.Folder())
 			}},
 
 		// Copy
 		action{id: "copy.path", cat: "Copy", on: onList, when: hasPlace, name: named("Copy path"),
-			run: func(c *actx) tea.Cmd { return c.m.copy(c.place.Path) }},
+			run: func(c *actx) tea.Cmd { return c.m.copy(c.place.Folder()) }},
 
 		// hop
 		action{id: "hop.help", cat: "hop", key: "?", name: named("Keys for this screen"),

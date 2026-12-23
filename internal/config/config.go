@@ -14,18 +14,29 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// DefaultDepth is how deep a root is scanned when its depth is unset.
+// DefaultDepth is how deep roots are scanned when scan_depth is unset.
 const DefaultDepth = 4
 
 // Root is a directory scanned for repositories.
 type Root struct {
-	Path  string `toml:"path"`
-	Depth int    `toml:"depth"`
+	Path  string
+	Depth int
+}
+
+// WorkspaceSpec is a workspace the user puts together.
+type WorkspaceSpec struct {
+	Name    string   `toml:"name"`
+	Folders []string `toml:"folders"`
 }
 
 // Config is the contents of config.toml.
 type Config struct {
-	Roots   []Root   `toml:"root"`
+	Roots     []string `toml:"roots"`      // folders to scan instead of commonRoots
+	ScanDepth int      `toml:"scan_depth"` // levels below a root to look, default DefaultDepth
+	Hide      []string `toml:"hide"`       // folders or patterns left out of Places
+	// Workspaces put repos from any folders in one list.
+	Workspaces []WorkspaceSpec `toml:"workspace"`
+
 	Ignore  []string `toml:"ignore"`  // extra directory names never descended into
 	Handoff string   `toml:"handoff"` // git tool for g: preset (lazygit, gitui, tig, fork, ...) or command with {dir}
 	Editor  string   `toml:"editor"`  // editor for e: preset (code, idea, nvim, ...) or command with {file} {line} {dir}
@@ -50,7 +61,8 @@ type Config struct {
 	// repos to index (default 2). A level is used only if it holds other repos.
 	LearnLevels int `toml:"learn_levels"`
 
-	// RootMarkers are files or folders that mark a workspace root. "hop -w"
+	// RootMarkers are files or folders that mark a workspace: Places lists its
+	// folder as one, and "hop -w"
 	// (and the --key shortcut) opens hop scoped to the nearest one.
 	RootMarkers []string `toml:"root_markers"`
 
@@ -232,8 +244,16 @@ func Load() (Config, error) {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return c, fmt.Errorf("%s: %w", File(), err)
 	}
+	old := false
 	for _, k := range md.Undecoded() {
+		if k[0] == "root" {
+			old = true
+			continue
+		}
 		c.Problems = append(c.Problems, "unknown setting "+k.String())
+	}
+	if old {
+		c.Problems = append(c.Problems, `[[root]] is now one list: roots = ["~/code", "~/work"]`)
 	}
 	if t := c.Theme; t != "" && t != "auto" && t != "dark" && t != "light" {
 		c.Problems = append(c.Problems, fmt.Sprintf("theme = %q (use auto, dark, or light)", t))
@@ -263,12 +283,16 @@ func Load() (Config, error) {
 	if c.WideAt <= 0 {
 		c.WideAt = 120
 	}
-	for i := range c.Roots {
-		c.Roots[i].Path = ExpandHome(c.Roots[i].Path)
-		if c.Roots[i].Depth <= 0 {
-			c.Roots[i].Depth = DefaultDepth
-		}
+	if c.ScanDepth <= 0 {
+		c.ScanDepth = DefaultDepth
 	}
+	for i := range c.Roots {
+		c.Roots[i] = ExpandHome(c.Roots[i])
+	}
+	c.Hide, problems = checkFolders("hide", c.Hide)
+	c.Problems = append(c.Problems, problems...)
+	c.Workspaces, problems = checkWorkspaces(c.Workspaces)
+	c.Problems = append(c.Problems, problems...)
 	return c, nil
 }
 
@@ -356,70 +380,11 @@ func (c Config) IgnoreSet() map[string]bool {
 }
 
 // commonRoots are folders people keep code in; the ones that exist are
-// scanned without any configuration.
+// scanned when roots is not set.
 var commonRoots = []string{
 	"code", "src", "dev", "projects", "Projects", "repos", "git", "github",
 	"workspace", "work", "Developer", "go/src",
 	"Documents/GitHub", "Documents/code", "Documents/projects",
-}
-
-// AllRoots returns the configured roots, the common code folders that exist,
-// and the learned roots, without duplicates.
-func (c Config) AllRoots(learned []string) []Root {
-	home, _ := os.UserHomeDir()
-	seen := map[string]bool{}
-	var out []Root
-	add := func(r Root) {
-		if r.Depth <= 0 {
-			r.Depth = DefaultDepth
-		}
-		// Index real paths so they match the (resolved) working directory.
-		if resolved, err := filepath.EvalSymlinks(r.Path); err == nil {
-			r.Path = resolved
-		}
-		if seen[r.Path] {
-			return
-		}
-		if fi, err := os.Stat(r.Path); err != nil || !fi.IsDir() {
-			return
-		}
-		seen[r.Path] = true
-		out = append(out, r)
-	}
-	for _, r := range c.Roots {
-		add(r)
-	}
-	if home != "" {
-		for _, n := range commonRoots {
-			add(Root{Path: filepath.Join(home, filepath.FromSlash(n))})
-		}
-	}
-	for _, p := range learned {
-		add(Root{Path: p, Depth: 3})
-	}
-	return out
-}
-
-// Links maps each symlinked root's real path to the path as written (with ~),
-// so the list shows the symlinked path rather than its resolved target.
-func (c Config) Links() map[string]string {
-	home, _ := os.UserHomeDir()
-	out := map[string]string{}
-	var paths []string
-	for _, r := range c.Roots {
-		paths = append(paths, r.Path)
-	}
-	if home != "" {
-		for _, n := range commonRoots {
-			paths = append(paths, filepath.Join(home, filepath.FromSlash(n)))
-		}
-	}
-	for _, p := range paths {
-		if resolved, err := filepath.EvalSymlinks(p); err == nil && resolved != p {
-			out[resolved] = p
-		}
-	}
-	return out
 }
 
 // LearnedRoot picks the folder to scan around a newly visited repo: its
@@ -489,14 +454,26 @@ const Template = `#:schema ./config.schema.json
 # hop settings. Everything is optional; the values shown are the defaults.
 # hop reports unknown keys (typos) in the status line when it starts.
 
+# Folders to look for repos in, instead of ~/code, ~/src, ~/projects, and other
+# usual ones. Each folder inside a root that holds repos is a workspace: one row
+# in Places. Name a folder here to list what is inside it separately.
+# roots = ["~/code", "~/work"]
+
+# How many levels below a root to look.
+# scan_depth = 4
+
 # Folder names never scanned.
 # ignore = ["generated"]
+
+# Folders or patterns left out of Places ("Hide" in ^k adds to this).
+# hide = ["~/code/archive", "~/work/old-*"]
 
 # How many folders above a newly visited repo hop may learn as a scan root.
 # A level is used only when it holds other repos.
 # learn_levels = 2
 
-# Files or folders that mark a workspace root. "hop -w" and the key bound with
+# Files or folders that mark a workspace. Places lists the folder holding one as
+# a workspace, however deep it is. "hop -w" and the key bound with
 # "hop init zsh --key '^G'" open hop scoped to the nearest marked folder, or
 # the global list outside one.
 # root_markers = []
@@ -653,9 +630,14 @@ const Template = `#:schema ./config.schema.json
 # A project can have its own [[view]] and [[command]] blocks in .hop.toml. hop
 # asks before it runs a command from there, and again when the file changes.
 
-# Extra folders to scan for repos, besides ~/code, ~/src, ~/projects, ...
-# Keep these last: in TOML, keys after [[root]] belong to that root.
-# [[root]]
-# path  = "~/somewhere/else"
-# depth = 4
+# Your own workspaces: repos from any folders in one list. Folders can be
+# patterns; new folders that match join by themselves. A repo listed here leaves
+# the workspace hop would have put it in.
+# [[workspace]]
+# name    = "Store"
+# folders = ["~/work/store", "~/code/shared-ui"]
+#
+# [[workspace]]
+# name    = "Tickets"
+# folders = ["~/work/TICKET-*"]
 `

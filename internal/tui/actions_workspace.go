@@ -37,7 +37,8 @@ func init() {
 		action{id: "workspace.search", cat: "Workspace", on: onList, when: hasRepos,
 			name: func(c *actx) string { return fmt.Sprintf("Search text across %d repos in %s", count(c), c.ws.Name) },
 			run: func(c *actx) tea.Cmd {
-				cmd := c.m.openView(c.ws.Path, false, "search")
+				c.m.searchIn(c.ws)
+				cmd := c.m.openView(c.ws.Top(), false, "search")
 				c.m.setSearchEditing(true)
 				c.m.sr.input.CursorEnd()
 				return cmd
@@ -78,7 +79,7 @@ func init() {
 			run: func(c *actx) tea.Cmd { return c.m.copy(strings.Join(c.m.wsRepos(c.ws.Path), "\n")) }},
 		action{id: "workspace.editor", cat: "Open", on: onList, when: hasRepos,
 			name: func(c *actx) string { return "Open " + c.ws.Name + " in editor" },
-			run:  func(c *actx) tea.Cmd { return c.m.edit(c.ws.Path, "", 0) }},
+			run:  func(c *actx) tea.Cmd { return c.m.edit(c.ws.Folder(), "", 0) }},
 	)
 }
 

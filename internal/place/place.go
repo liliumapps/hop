@@ -16,7 +16,7 @@ import (
 type Kind string
 
 const (
-	Group Kind = "group" // non-git folder holding repos
+	Group Kind = "group" // workspace: a folder, or several, holding repos
 	Repo  Kind = "repo"  // git work tree root
 	Unit  Kind = "unit"  // package or module inside a repo
 )
@@ -38,7 +38,9 @@ type Place struct {
 	Path     string `json:"path"`
 	Name     string `json:"name"`
 	Kind     Kind   `json:"kind"`
-	Parent   string `json:"parent,omitempty"`   // enclosing repo (units) or group
+	Parent   string `json:"parent,omitempty"`   // enclosing repo (units) or workspace
+	Dir      string `json:"dir,omitempty"`      // where a workspace that spans folders goes; see Folder
+	Above    string `json:"above,omitempty"`    // the folder above all repos of such a workspace
 	Detector string `json:"detector,omitempty"` // unit detector, e.g. "go.work"
 	Learned  bool   `json:"learned,omitempty"`  // added by the shell hook, not a root scan
 }
@@ -63,8 +65,17 @@ type Index struct {
 	// its sibling repos are found too.
 	LearnedRoots []string `json:"learnedRoots,omitempty"`
 
-	byPath map[string]int
+	// Config is the settings the places were scanned with; other settings
+	// mean a new scan.
+	Config string `json:"config,omitempty"`
+
+	byPath  map[string]int
+	layout  *Layout
+	members map[string][]string // workspace → its repos, once arranged
 }
+
+// indexVersion changes when an older index cannot be used as it is.
+const indexVersion = 2
 
 func (ix *Index) reindex() {
 	ix.byPath = make(map[string]int, len(ix.Places))
@@ -75,7 +86,7 @@ func (ix *Index) reindex() {
 
 // NewIndex builds an index from places.
 func NewIndex(places []Place, scanned int64, learnedRoots []string) *Index {
-	ix := &Index{Version: 1, Scanned: scanned, Places: places, LearnedRoots: learnedRoots}
+	ix := &Index{Version: indexVersion, Scanned: scanned, Places: places, LearnedRoots: learnedRoots}
 	ix.sort()
 	return ix
 }
@@ -132,7 +143,10 @@ func (ix *Index) WithoutRepo(path string) (*Index, bool) {
 		}
 		keep = append(keep, p)
 	}
-	return NewIndex(keep, ix.Scanned, ix.LearnedRoots), true
+	out := NewIndex(keep, ix.Scanned, ix.LearnedRoots)
+	out.Config, out.layout = ix.Config, ix.layout
+	out.Arrange()
+	return out, true
 }
 
 // Units returns the units of the repo at path.
@@ -146,9 +160,18 @@ func (ix *Index) Units(repo string) []Place {
 	return out
 }
 
-// ReposUnder returns every repo at or below dir, sorted by path.
+// ReposUnder returns the repos of the workspace dir, or for any other folder
+// every repo at or below it, sorted by path.
 func (ix *Index) ReposUnder(dir string) []Place {
 	var out []Place
+	if ms := ix.members[dir]; ms != nil {
+		for _, r := range ms {
+			if p, ok := ix.Get(r); ok {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
 	for _, p := range ix.Places {
 		if p.Kind == Repo && Within(p.Path, dir) {
 			out = append(out, p)
@@ -180,29 +203,14 @@ func RepoOf(p Place) string {
 	return ""
 }
 
-// GroupOf returns the group folder a place sits in: a group is its own group,
-// a repo's group is its parent group (or its parent folder when it has none).
-func (ix *Index) GroupOf(p Place) string {
-	switch p.Kind {
-	case Group:
-		return p.Path
-	case Unit:
-		if r, ok := ix.Get(p.Parent); ok {
-			return ix.GroupOf(r)
-		}
-		return filepath.Dir(p.Parent)
-	}
-	if p.Parent != "" {
-		return p.Parent
-	}
-	return filepath.Dir(p.Path)
-}
-
 // LoadIndex reads the index; a missing file is an empty index.
 func LoadIndex(path string) (*Index, error) {
-	ix := &Index{Version: 1}
+	ix := &Index{Version: indexVersion}
 	if err := readJSON(path, ix); err != nil {
 		return NewIndex(nil, 0, nil), err
+	}
+	if ix.Version != indexVersion {
+		ix.Version, ix.Scanned = indexVersion, 0 // scan again
 	}
 	ix.sort()
 	return ix, nil

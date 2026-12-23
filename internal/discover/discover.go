@@ -1,4 +1,4 @@
-// Package discover finds groups, repos, and monorepo units on disk.
+// Package discover finds repos and monorepo units on disk.
 package discover
 
 import (
@@ -25,13 +25,13 @@ func Gone(dir string) bool {
 	return errors.Is(err, fs.ErrNotExist)
 }
 
-// Scan walks every root and returns the groups, repos, and units under it.
+// Scan walks every root and returns the repos and units under it. The index
+// puts them in workspaces.
 func Scan(roots []config.Root, ignore map[string]bool) []place.Place {
 	seen := map[string]bool{}
 	var out []place.Place
 	for _, r := range roots {
-		_, ps := walk(r.Path, r.Depth, "", ignore)
-		for _, p := range ps {
+		for _, p := range walk(r.Path, r.Depth, ignore) {
 			if !seen[p.Path] {
 				seen[p.Path] = true
 				out = append(out, p)
@@ -41,19 +41,17 @@ func Scan(roots []config.Root, ignore map[string]bool) []place.Place {
 	return out
 }
 
-// walk returns whether dir holds a repo and the places found in it. parent is
-// the enclosing group, if any.
-func walk(dir string, depth int, parent string, ignore map[string]bool) (bool, []place.Place) {
+func walk(dir string, depth int, ignore map[string]bool) []place.Place {
 	if IsRepo(dir) {
-		repo := place.Place{Path: dir, Name: filepath.Base(dir), Kind: place.Repo, Parent: parent}
-		return true, append([]place.Place{repo}, Units(dir)...)
+		repo := place.Place{Path: dir, Name: filepath.Base(dir), Kind: place.Repo}
+		return append([]place.Place{repo}, Units(dir)...)
 	}
 	if depth <= 0 {
-		return false, nil
+		return nil
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return false, nil
+		return nil
 	}
 	var found []place.Place
 	for _, e := range entries {
@@ -61,20 +59,13 @@ func walk(dir string, depth int, parent string, ignore map[string]bool) (bool, [
 		if !e.IsDir() || strings.HasPrefix(name, ".") || ignore[name] {
 			continue
 		}
-		if ok, ps := walk(filepath.Join(dir, name), depth-1, dir, ignore); ok {
-			found = append(found, ps...)
-		}
+		found = append(found, walk(filepath.Join(dir, name), depth-1, ignore)...)
 	}
-	if len(found) == 0 {
-		return false, nil
-	}
-	group := place.Place{Path: dir, Name: filepath.Base(dir), Kind: place.Group, Parent: parent}
-	return true, append([]place.Place{group}, found...)
+	return found
 }
 
 // Locate maps a directory to the place it belongs to: the deepest unit or the
-// repo containing it, or a group when dir is exactly an indexed group. It
-// returns places that should be added to the index (a newly seen repo and its
+// repo containing it, or the workspace dir is in. It returns places that should be added to the index (a newly seen repo and its
 // units) and false when dir is in no place.
 func Locate(dir string, ix *place.Index) (found place.Place, newPlaces []place.Place, ok bool) {
 	root := ""
@@ -89,6 +80,12 @@ func Locate(dir string, ix *place.Index) (found place.Place, newPlaces []place.P
 	}
 	if root == "" {
 		if p, ok := ix.Get(dir); ok && p.Kind == place.Group {
+			return p, nil, true
+		}
+		if p, ok := ix.OpensAt(dir); ok {
+			return p, nil, true
+		}
+		if p, ok := ix.GroupAbove(dir); ok {
 			return p, nil, true
 		}
 		return place.Place{}, nil, false

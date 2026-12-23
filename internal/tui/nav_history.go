@@ -697,6 +697,7 @@ func (m *model) indexWorktree(dest string) {
 		u.Learned = true
 		m.ix.Upsert(u)
 	}
+	m.ix.Arrange()
 	if m.env.SaveIndex != nil {
 		m.env.SaveIndex(m.ix)
 	}
