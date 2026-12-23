@@ -6,7 +6,11 @@ built for terminal-first, agentic workflows. Runs on macOS and Linux.
 
 ![Reviewing changes in hop](docs/screenshots/changes.png)
 
+It needs `git`, and [Go](https://go.dev/dl/) 1.25 or later to build.
+
 ```sh
+git clone https://github.com/liliumapps/hop
+cd hop
 make install                                  # builds hop into ~/.local/bin
 echo 'eval "$(hop init zsh)"' >> ~/.zshrc     # or: hop init bash / hop init fish
 ```
@@ -252,3 +256,7 @@ export default (hop) => {
 A repo can carry `[[command]]` and `[[view]]` blocks in `.hop.toml`. Their ids start with
 `project.`, and they never take a key that hop or you already use. hop asks before it runs one, and
 asks again when the file changes. Trust covers `.hop.toml` itself, not the scripts it calls.
+
+## License
+
+[MIT](LICENSE), by [Lilium Apps](https://liliumapps.com).
