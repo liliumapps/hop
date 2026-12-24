@@ -18,11 +18,21 @@ Needs Herdr 0.9 or later on macOS or Linux, and `hop` on the `PATH` Herdr was st
 
 ## Install
 
-From a checkout of this repository:
+The plugin runs the `hop` program, so install that first:
 
 ```bash
-make herdr   # installs hop and links the plugin
+brew install --cask liliumapps/tap/hop   # macOS
+# or, on macOS and Linux:
+curl -fsSL https://raw.githubusercontent.com/liliumapps/hop/main/install.sh | sh
 ```
+
+Then add the plugin:
+
+```bash
+herdr plugin install liliumapps/hop/herdr
+```
+
+Or do both from a checkout of this repository with `make herdr`.
 
 Then pick keys in `~/.config/herdr/config.toml`, and run `herdr server reload-config`:
 
@@ -59,7 +69,8 @@ description = "hop: review changes in a tab"
 ```
 
 If a key does nothing, `herdr plugin log list --plugin liliumapps.hop` says why.
-`make herdr-remove` removes the plugin (while Herdr is running).
+To remove the plugin, run `herdr plugin uninstall liliumapps.hop`, or `make herdr-remove` if
+you used `make herdr` (while Herdr is running).
 
 ## Good to know
 
