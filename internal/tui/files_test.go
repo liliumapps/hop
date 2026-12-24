@@ -718,8 +718,8 @@ func TestNewFeaturesTrayHistoryLogFilterDiffPeekSearchWorktreesResizeAndFileOps(
 	// 3) AI Review / Context Tray (A with note + A with empty note + top-bar badge)
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("A")})
 	drive(m, cmd)
-	if !m.prompt.active || !m.prompt.allowEmpty {
-		t.Fatal("A should open optional note prompt for AI tray")
+	if !m.comp.active {
+		t.Fatal("A should open a comment")
 	}
 	typeText(m, "check return value")
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -727,9 +727,10 @@ func TestNewFeaturesTrayHistoryLogFilterDiffPeekSearchWorktreesResizeAndFileOps(
 	if len(m.rev.Notes()) != 1 || m.rev.Notes()[0].Note != "check return value" {
 		t.Fatalf("tray after 1st add = %+v", m.rev.Notes())
 	}
-	// Switch to Changes (1) and add hunk with blank note.
+	// Switch to Changes (1) and add a line of the diff with a blank note.
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
 	drive(m, cmd)
+	press(m, "enter")
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("A")})
 	drive(m, cmd)
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter}) // blank note allowed!
@@ -852,11 +853,16 @@ func TestNewFeaturesTrayHistoryLogFilterDiffPeekSearchWorktreesResizeAndFileOps(
 		t.Fatalf("renamed file missing: %v", err)
 	}
 	drive(m, m.selectFileInTree("notes/done.txt", 1, false))
+	var trashed string
+	m.env.Trash = func(p string) error { trashed = p; return os.Remove(p) }
 	drive(m, m.deleteFileConfirm())
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
 	drive(m, cmd)
 	if _, err := os.Stat(filepath.Join(repo, "notes", "done.txt")); !os.IsNotExist(err) {
 		t.Fatalf("deleted file still exists: %v", err)
+	}
+	if filepath.Base(trashed) != "done.txt" {
+		t.Fatalf("it should go to the Trash, got %q", trashed)
 	}
 
 	// 8) Git Worktrees (create, list/switch picker, remove)

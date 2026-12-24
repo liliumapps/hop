@@ -19,6 +19,7 @@ func init() {
 	register(resolveActions()...)
 	register(commitRowActions()...)
 	register(worktreeActions()...)
+	register(markActions()...) // before the single-file variants
 	register(stageActions()...)
 	register(stashActions()...)
 	register(historyActions()...)
@@ -143,7 +144,7 @@ func syncActions() []action {
 			run: func(c *actx) tea.Cmd { return c.m.fetch(c.repo) }},
 		{id: "git.fetch", cat: "Sync", key: "f", on: onRepo, when: hasRepo, name: named("Fetch"),
 			run: func(c *actx) tea.Cmd { return c.m.fetch(c.repo) }},
-		{id: "git.pull", cat: "Sync", key: "U", when: hasRepo,
+		{id: "git.pull", cat: "Sync", key: "U", when: func(c *actx) bool { return hasRepo(c) && !diverged(c) },
 			suggest: func(c *actx) bool { return behind(c) > 0 && ahead(c) == 0 },
 			name: func(c *actx) string {
 				if b := behind(c); b > 0 {
@@ -152,8 +153,16 @@ func syncActions() []action {
 				return "Pull (fast-forward only)"
 			},
 			run: gitOp("pulled", git.Pull)},
-		{id: "git.pull-rebase", cat: "Sync", when: hasRepo,
-			suggest: func(c *actx) bool { return diverged(c) }, // a fast-forward fails
+		// With new commits on both sides a fast-forward fails, so U rebases.
+		{id: "git.pull-rebase", cat: "Sync", key: "U", when: diverged, suggest: diverged,
+			name: func(c *actx) string {
+				return fmt.Sprintf("Pull %d commit%s with rebase…", behind(c), plural(behind(c)))
+			},
+			confirm: func(c *actx) string {
+				return fmt.Sprintf("Both sides have new commits. Pull %d and put your %d on top? On conflicts nothing changes.", behind(c), ahead(c))
+			},
+			run: gitOp("rebased", git.PullRebase)},
+		{id: "git.pull-rebase", cat: "Sync", when: func(c *actx) bool { return hasRepo(c) && !diverged(c) },
 			name: func(c *actx) string {
 				if b := behind(c); b > 0 {
 					return fmt.Sprintf("Pull %d commit%s with rebase", b, plural(b))
@@ -194,6 +203,9 @@ func syncActions() []action {
 func resolveActions() []action {
 	inOp := func(c *actx) bool { return hasRepo(c) && c.inProgress() != "" }
 	return []action{
+		{id: "resolve.take", cat: "Resolve", key: "t", on: onChanges, when: onConflict, suggest: onConflict,
+			name: named("Keep ours, theirs, or both…"),
+			run:  func(c *actx) tea.Cmd { c.m.openSides(c); return nil }},
 		{id: "resolve.abort", cat: "Resolve", on: onRepo, when: inOp, suggest: inOp,
 			name:    func(c *actx) string { return "Abort " + c.inProgress() + "…" },
 			confirm: func(c *actx) string { return "Abort the " + c.inProgress() + " and go back to where you were?" },
@@ -213,7 +225,6 @@ func resolveActions() []action {
 
 // commitRowActions work on the commit selected in Log.
 func commitRowActions() []action {
-	onCommit := func(c *actx) bool { return c.hasRow && c.row.sec == secHistory && !c.row.base && !c.row.more }
 	hash := func(c *actx) string { return c.row.commit.Hash }
 	return []action{
 		{id: "commit.revert", cat: "Commit", on: onLog, when: onCommit,
@@ -252,7 +263,8 @@ func commitRowActions() []action {
 }
 
 func stageActions() []action {
-	unstagedFile := func(c *actx) bool { return c.file() && c.row.sec != secStaged }
+	unstagedFile := func(c *actx) bool { return c.file() && canStage(c.row) }
+	discardable := func(c *actx) bool { return c.file() && canDiscard(c.row) && !anyMarked(c) }
 	fileName := func(c *actx) string { return filepath.Base(c.row.file.Path) }
 	modified := func(c *actx) int { _, mo, _, _, _ := c.counts(); return mo }
 	untracked := func(c *actx) int { _, _, u, _, _ := c.counts(); return u }
@@ -262,6 +274,9 @@ func stageActions() []action {
 			name: func(c *actx) string {
 				if c.row.sec == secStaged {
 					return "Unstage file  " + fileName(c)
+				}
+				if c.row.sec == secConflict {
+					return "Mark as resolved  " + fileName(c)
 				}
 				return "Stage file  " + fileName(c)
 			},
@@ -280,22 +295,14 @@ func stageActions() []action {
 			when: func(c *actx) bool { return c.file() && c.row.sec == secStaged && hunkable(c) },
 			name: func(c *actx) string { return "Unstage " + c.m.partName() }, run: hunkAction("unstaged", true, true)},
 		{id: "stage.discard", cat: "Stage", key: "D", on: onChanges,
-			when:    func(c *actx) bool { return unstagedFile(c) && hunkable(c) },
+			when:    func(c *actx) bool { return discardable(c) && hunkable(c) },
 			name:    func(c *actx) string { return "Discard " + c.m.partName() + "…" },
 			confirm: func(c *actx) string { return "Discard the " + c.m.partName() + " in " + fileName(c) + "? z undoes it." },
 			run:     hunkAction("discarded", false, true)},
-		{id: "stage.discard", cat: "Stage", key: "D", on: onChanges, when: unstagedFile, name: named("Discard changes in file…"),
-			confirm: func(c *actx) string {
-				if c.row.file.Untrack {
-					return "Delete untracked " + fileName(c) + "? z undoes it."
-				}
-				return "Discard changes in " + fileName(c) + "? z undoes it."
-			},
-			run: func(c *actx) tea.Cmd {
-				repo, f := c.repo, c.row.file
-				return c.m.discardOp(repo, "discarded "+fileName(c), func(ctx context.Context) error { return git.Discard(ctx, repo, f) })
-			}},
-		{id: "stage.undo-discard", cat: "Stage", key: "z", on: onChanges | onFiles,
+		{id: "stage.discard", cat: "Stage", key: "D", on: onChanges, when: discardable, name: named("Discard changes in file…"),
+			confirm: func(c *actx) string { return discardQuestion([]fileRow{c.row}) },
+			run:     func(c *actx) tea.Cmd { return c.m.discardRows([]fileRow{c.row}) }},
+		{id: "stage.undo-discard", cat: "Stage", key: "z", on: onChanges | onLog | onFiles,
 			when: func(c *actx) bool { _, ok := c.m.rev.LastUndo(c.repo); return hasRepo(c) && ok },
 			name: func(c *actx) string {
 				u, _ := c.m.rev.LastUndo(c.repo)
@@ -351,8 +358,8 @@ func stageActions() []action {
 				repo := c.repo
 				return c.m.discardOp(repo, "discarded "+filepath.Base(f.Path), func(ctx context.Context) error { return git.Discard(ctx, repo, f) })
 			}},
-		{id: "stage.all", cat: "Stage", on: onRepo, when: hasRepo, name: named("Stage all changes"), run: gitOp("staged all", git.StageAll)},
-		{id: "stage.unstage-all", cat: "Stage", on: onRepo, when: hasRepo, name: named("Unstage all"), run: gitOp("unstaged all", git.UnstageAll)},
+		{id: "stage.all", cat: "Stage", on: onRepo, when: func(c *actx) bool { return hasRepo(c) && (c.st == nil || modified(c)+untracked(c) > 0) }, name: named("Stage all changes"), run: gitOp("staged all", git.StageAll)},
+		{id: "stage.unstage-all", cat: "Stage", on: onRepo, when: func(c *actx) bool { s, _, _, _, _ := c.counts(); return hasRepo(c) && (c.st == nil || s > 0) }, name: named("Unstage all"), run: gitOp("unstaged all", git.UnstageAll)},
 		{id: "stage.discard-all", cat: "Stage", when: func(c *actx) bool { return c.st != nil && modified(c) > 0 },
 			name: named("Discard all unstaged changes…"),
 			confirm: func(c *actx) string {
@@ -372,7 +379,7 @@ func stageActions() []action {
 
 // hunkable: the diff has focus on a file with hunks (not a new file or preview mode).
 func hunkable(c *actx) bool {
-	return !c.m.changesPreview && c.m.focusDiff && c.file() && !c.row.file.Untrack && c.m.dd != nil && c.m.dv != nil
+	return !c.m.changesPreview && c.m.focusDiff && c.file() && c.row.sec != secConflict && !c.row.file.Untrack && c.m.dd != nil && c.m.dv != nil
 }
 
 func discardAll(done string, untracked bool) func(*actx) tea.Cmd {
@@ -440,11 +447,11 @@ func stashActions() []action {
 
 func historyActions() []action {
 	return []action{
-		{id: "history.file", cat: "History", on: onChanges, when: func(c *actx) bool { return c.file() },
-			name: func(c *actx) string { return "File history  " + filepath.Base(c.row.file.Path) },
+		{id: "history.file", cat: "History", on: onDiff, when: func(c *actx) bool { return c.m.cursorPath() != "" },
+			name: func(c *actx) string { return "File history  " + filepath.Base(c.m.cursorPath()) },
 			run: func(c *actx) tea.Cmd {
 				gi := c.m.gitInfo(c.repo)
-				gi.path, gi.n = c.row.file.Path, historyPage
+				gi.path, gi.n = c.m.cursorPath(), historyPage
 				c.m.selKey = ""
 				return c.m.openView(c.repo, true, "log")
 			}},

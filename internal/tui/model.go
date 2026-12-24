@@ -281,6 +281,9 @@ type model struct {
 	shownFP   string // contents of its file when it was read
 	hunkKeys  []string
 	prompt    prompt
+	comp      composer
+	marks     map[string]string // files selected in Changes: rowKey to contents when selected
+	land      landing
 	blameSeq  int
 	blameFor  string
 	blameText string
@@ -351,6 +354,7 @@ func newModel(env Env) *model {
 		navIdx:      -1,
 		dsel:        -1,
 	}
+	m.pv.cards = m.previewCards
 	if m.trust == nil {
 		m.trust = config.LoadTrust("")
 	}
@@ -738,7 +742,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		msg = m.inFrame(msg)
 		// Modals and prompts capture mouse input so clicks/scroll never leak underneath.
-		if m.prompt.active {
+		if m.prompt.active || m.comp.active {
 			return m, nil
 		}
 		if m.helpOpen {
@@ -897,6 +901,8 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.onScan = nil
 		return m, m.badgeCmds()
 
+	case asyncMsg:
+		return m, msg(m)
 	case opMsg:
 		m.state(msg.dir).busy = ""
 		m.noteNew(msg.dir, msg.newUp)
@@ -977,6 +983,9 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.flash = ""
 		if m.prompt.active {
 			return m.updatePrompt(msg)
+		}
+		if m.comp.active {
+			return m.updateComposer(msg)
 		}
 		if m.bp.open {
 			return m.updateBranchPopup(msg)

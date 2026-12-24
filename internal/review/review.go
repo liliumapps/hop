@@ -10,6 +10,8 @@ import (
 	"io/fs"
 	"os"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/liliumapps/hop/internal/place"
@@ -53,6 +55,40 @@ type Note struct {
 	Lang string `json:"lang,omitempty"`
 	Body string `json:"body"`
 	Note string `json:"note,omitempty"`
+
+	// Where to show it: the last line it is about (0 for the whole file), and
+	// that line's text, to find it again after edits.
+	Path string `json:"path,omitempty"`
+	Line int    `json:"line,omitempty"`
+	Old  bool   `json:"old,omitempty"` // Line is in the old version: it was removed
+	Code string `json:"code,omitempty"`
+}
+
+// Place is the file and line a note is shown at. Notes saved by older versions
+// only have them in Ref.
+func (n Note) Place() (path string, line int) {
+	if n.Path != "" {
+		return n.Path, n.Line
+	}
+	i := strings.LastIndex(n.Ref, ":")
+	if i < 0 {
+		return n.Ref, 0
+	}
+	last := n.Ref[i+1:]
+	if j := strings.LastIndex(last, "-"); j >= 0 {
+		last = last[j+1:]
+	}
+	line, err := strconv.Atoi(last)
+	if err != nil {
+		return n.Ref, 0
+	}
+	return n.Ref[:i], line
+}
+
+// WholeFile is whether the note is about a file and no part of it.
+func (n Note) WholeFile() bool {
+	_, line := n.Place()
+	return line == 0 && n.Body == ""
 }
 
 type data struct {
@@ -248,6 +284,18 @@ func (s *Store) Notes() []Note { return s.d.Notes }
 // AddNote appends feedback.
 func (s *Store) AddNote(n Note) error {
 	return s.update(func(d *data) { d.Notes = append(d.Notes, n) })
+}
+
+// ReplaceNote changes a note in its place; it is added when old is gone.
+func (s *Store) ReplaceNote(old, n Note) error {
+	return s.update(func(d *data) {
+		d.Notes = slices.Clone(d.Notes)
+		if i := slices.Index(d.Notes, old); i >= 0 {
+			d.Notes[i] = n
+			return
+		}
+		d.Notes = append(d.Notes, n)
+	})
 }
 
 // RemoveNotes drops the given notes, keeping any added meanwhile.

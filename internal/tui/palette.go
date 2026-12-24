@@ -28,6 +28,7 @@ type command struct {
 	name    string
 	key     string // shown as a hint; "" for palette-only actions
 	warn    bool   // asks before running
+	minor   bool   // listed only once something is typed
 	suggest bool   // fits the current state; listed first
 	run     func(m *model) (tea.Model, tea.Cmd)
 }
@@ -41,6 +42,7 @@ type palette struct {
 	cur   int
 	off   int
 
+	more    int  // commands left out until something is typed
 	grouped bool // ordered by category while nothing is typed
 
 	onCancel func(m *model) (tea.Model, tea.Cmd) // esc, when set (pickers)
@@ -317,7 +319,12 @@ func (m *model) filterPalette() {
 		s int
 	}
 	var list []scored
+	m.pal.more = 0
 	for _, c := range m.pal.all {
+		if len(words) == 0 && m.pal.grouped && c.minor && !c.suggest {
+			m.pal.more++
+			continue
+		}
 		if s := paletteScore(c, words); s >= 0 {
 			list = append(list, scored{c, s})
 		}
@@ -507,6 +514,9 @@ func (m *model) paletteBox(w, maxH int) []string {
 	}
 	out = append(out, sepLine)
 	hint := fmt.Sprintf("  %d item%s  ·  ↑↓ move  ·  enter select  ·  esc close", n, plural(n))
+	if m.pal.more > 0 {
+		hint = fmt.Sprintf("  %d items, type to search %d more  ·  ↑↓ move  ·  enter select  ·  esc close", n, m.pal.more)
+	}
 	out = append(out, side+fit(sDim.Render(hint), inner)+side)
 	out = append(out, border.Render("╰"+strings.Repeat("─", inner)+"╯"))
 	return out

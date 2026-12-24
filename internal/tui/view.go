@@ -191,6 +191,7 @@ func (m *model) View() string {
 	if m.quitting || m.width == 0 {
 		return ""
 	}
+	m.comp.shown = false
 	return m.withMargins(m.withHelp(m.withBranchPopup(m.withFinder(m.withPalette(m.withPrompt(m.frame()))))))
 }
 

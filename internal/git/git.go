@@ -233,6 +233,11 @@ func Diff(ctx context.Context, dir string, f File, staged bool, opt DiffOptions)
 			paths = append(paths, f.Orig)
 		}
 		paths = append(paths, f.Path)
+	case f.Conflict:
+		// Against HEAD, for the usual two sides: git's own three-way format
+		// has two columns of signs and no usable line numbers.
+		args = append(args, "HEAD")
+		paths = []string{f.Path}
 	default:
 		paths = []string{f.Path}
 	}
@@ -373,7 +378,7 @@ type Commit struct {
 func Log(ctx context.Context, dir string, n int, path string) ([]Commit, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	args := []string{"log", "-n", strconv.Itoa(n), "--format=%h%x00%s%x00%cr%x00%an", "--no-color"}
+	args := []string{"log", "-n", strconv.Itoa(n), logFormat, "--no-color"}
 	if path != "" {
 		args = append(args, "--", path)
 	}
@@ -384,14 +389,7 @@ func Log(ctx context.Context, dir string, n int, path string) ([]Commit, error) 
 		}
 		return nil, err
 	}
-	var cs []Commit
-	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		f := strings.Split(l, "\x00")
-		if len(f) == 4 {
-			cs = append(cs, Commit{Hash: f[0], Subject: f[1], When: f[2], Author: f[3]})
-		}
-	}
-	return cs, nil
+	return parseLog(out), nil
 }
 
 // StageAll stages every change in the repo, including untracked files.

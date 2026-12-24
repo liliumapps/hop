@@ -737,7 +737,7 @@ func (m *model) updateFiles(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 					m.dsel = -1
 				} else {
 					m.dsel = m.dcur
-					m.flash = "visual select: j/k extend · A tray · y copy · Y ref · C snippet · esc clear"
+					m.flash = "visual select: j/k extend · A comment · y copy · Y ref · C snippet · esc clear"
 				}
 			case "/":
 				m.openDiffSearch()
@@ -896,9 +896,9 @@ func (m *model) filesMouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.fs.focusPreview = true
 			if row := e.Y - 3; row >= 0 { // topBar + topRule + preview header
 				if m.filesDiff {
-					m.moveCursor(m.dscroll + row)
+					m.moveCursor(m.diffCards().rowAt(m.dscroll, row, m.diffLen()))
 				} else {
-					m.pv.moveCursor(m.pv.scroll+row, h)
+					m.pv.moveCursor(m.previewCards().rowAt(m.pv.scroll, row, m.pv.len()), h)
 				}
 			}
 			return m, m.blameLater()

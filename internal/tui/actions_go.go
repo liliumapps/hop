@@ -98,7 +98,7 @@ func init() {
 			run: func(c *actx) tea.Cmd { return c.m.open(c.place.Folder()) }},
 		action{id: "open.git-tool", cat: "Open", key: "^g", on: onList, when: hasRepo, name: named("Open git tool"),
 			run: func(c *actx) tea.Cmd { return c.m.handoff(c.repo) }},
-		action{id: "open.folder", cat: "Open", key: "o", on: onDiff, name: named("Open repo folder"),
+		action{id: "open.folder", cat: "Open", on: onDiff, name: named("Open repo folder"),
 			run: func(c *actx) tea.Cmd { return c.m.open(c.repo) }},
 		action{id: "open.git-tool", cat: "Open", key: "g", on: onDiff, name: named("Open git tool"),
 			run: func(c *actx) tea.Cmd { return c.m.handoff(c.repo) }},

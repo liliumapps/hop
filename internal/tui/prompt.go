@@ -10,15 +10,14 @@ import (
 // prompt asks for a line of text (commit message, branch name) or a yes/no
 // confirmation in the two bottom lines.
 type prompt struct {
-	active     bool
-	title      string
-	hint       string
-	confirm    bool // y/N instead of text
-	allowEmpty bool // Enter submits even when empty (optional note)
-	input      textinput.Model
-	submit     func(m *model, value string) (tea.Model, tea.Cmd)
-	editor     func(m *model, value string) (tea.Model, tea.Cmd) // ctrl+e, when set
-	cancel     func(m *model) (tea.Model, tea.Cmd)               // esc or "no", when set
+	active  bool
+	title   string
+	hint    string
+	confirm bool // y/N instead of text
+	input   textinput.Model
+	submit  func(m *model, value string) (tea.Model, tea.Cmd)
+	editor  func(m *model, value string) (tea.Model, tea.Cmd) // ctrl+e, when set
+	cancel  func(m *model) (tea.Model, tea.Cmd)               // esc or "no", when set
 }
 
 // ask opens a text prompt (requires non-empty input).
@@ -30,12 +29,6 @@ func (m *model) ask(title, hint, initial string, submit func(m *model, value str
 	ti.CursorEnd()
 	ti.Focus()
 	m.prompt = prompt{active: true, title: title, hint: hint, input: ti, submit: submit}
-}
-
-// askOptional opens a text prompt where pressing Enter with empty input is allowed.
-func (m *model) askOptional(title, hint, initial string, submit func(m *model, value string) (tea.Model, tea.Cmd)) {
-	m.ask(title, hint, initial, submit)
-	m.prompt.allowEmpty = true
 }
 
 // confirm asks a yes/no question; yes runs do.
@@ -71,7 +64,7 @@ func (m *model) updatePrompt(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "enter":
 		v := strings.TrimSpace(m.prompt.input.Value())
-		if v == "" && !p.allowEmpty {
+		if v == "" {
 			return m, nil
 		}
 		m.prompt.active = false

@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -85,23 +84,42 @@ func (m *model) diffLen() int {
 }
 
 func (m *model) scrollTo(n int) {
-	m.dscroll = max(0, min(n, m.diffLen()-m.diffRows()))
+	m.dscroll = max(0, min(n, m.diffCards().maxScroll(m.diffLen(), m.diffRows())))
 }
 
-// moveCursor puts the diff cursor on row n and scrolls it into view.
+// moveCursor puts the diff cursor on row n and scrolls it into view, with the
+// comments under it.
 func (m *model) moveCursor(n int) {
 	m.dcur = max(0, min(n, m.diffLen()-1))
-	if m.dcur < m.dscroll {
-		m.scrollTo(m.dcur)
-	}
-	if h := m.diffRows(); m.dcur >= m.dscroll+h {
-		m.scrollTo(m.dcur - h + 1)
-	}
+	m.dscroll = m.diffCards().reveal(m.dcur, m.dscroll, m.diffLen(), m.diffRows())
 }
 
 // keepCursorInView moves the cursor after the view scrolled under it.
 func (m *model) keepCursorInView() {
-	m.dcur = max(m.dscroll, min(m.dcur, m.dscroll+m.diffRows()-1, m.diffLen()-1))
+	last := m.diffCards().lastVisible(m.dscroll, m.diffLen(), m.diffRows())
+	m.dcur = max(m.dscroll, min(m.dcur, last))
+}
+
+// drawDiff adds the diff's rows and comments to a pane with a header line.
+func (m *model) drawDiff(out []string, w, h int, focused bool) []string {
+	if m.dv != nil {
+		m.dv.Cursor, m.dv.SelStart, m.dv.SelEnd = -1, -1, -1
+		if focused {
+			m.dv.Cursor = m.dcur
+			if lo, hi, ok := m.diffSelRange(); ok {
+				m.dv.SelStart, m.dv.SelEnd = lo, hi
+			}
+		}
+	}
+	return m.drawRows(out, w, max(1, h-1), m.dscroll, m.diffLen(), m.diffCards(), func(i, cw int) string {
+		switch {
+		case m.dv != nil:
+			return m.dv.Render(i, cw, m.dx)
+		case focused && i == m.dcur:
+			return sAccent.Render("▌") + ansi.Cut(m.diff[i], m.dx+1, m.dx+cw) + "\x1b[0m"
+		}
+		return ansi.Cut(m.diff[i], m.dx, m.dx+cw) + "\x1b[0m"
+	})
 }
 
 // jumpHunk moves the cursor to the next or previous hunk and shows it on top.
@@ -360,11 +378,20 @@ func (m *model) nextMatchOrHunk(dir int) tea.Cmd {
 		m.flash = fmt.Sprintf("match %d/%d", len(m.dhits), len(m.dhits))
 		return m.blameLater()
 	}
+	if r, ok := m.currentRow(); ok && r.sec == secConflict && m.dv != nil {
+		return m.jumpConflict(dir)
+	}
 	m.jumpHunk(dir)
 	return m.blameLater()
 }
 
 func (m *model) setDiff(r diffMsg) {
+	defer func() {
+		if l := m.land; l.do != nil && r.row == l.row {
+			m.land = landing{}
+			l.do(m)
+		}
+	}()
 	sameRow := r.row == m.shownRow
 	if sameRow && r.auto && r.err == nil && r.res.Raw == m.raw && r.res.Text == m.shownText {
 		m.shownFP = r.print // nothing moved
@@ -470,6 +497,10 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.focusDiff = false
 			return m, nil
 		}
+		if len(m.marked()) > 0 {
+			m.marks = nil
+			return m, nil
+		}
 		if m.mode == modeLog {
 			if strings.TrimSpace(m.logFilter.Value()) != "" {
 				m.logFilter.SetValue("")
@@ -539,6 +570,10 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.focusDiff = true
 				return m, blame
 			}
+			return m, nil
+		}
+		if m.currentFile() != "" {
+			return m, m.showInFiles()
 		}
 		return m, nil
 	case "up", "k":
@@ -615,6 +650,7 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		return m, m.markRow() // V always selects, so it is not a key to rebind
 	}
 	return m, blame
 }
@@ -632,17 +668,10 @@ func (m *model) toggleStage(stage bool) tea.Cmd {
 	if !ok || !r.isFile() || stage == (r.sec == secStaged) {
 		return nil
 	}
-	dir, f := r.repo, r.file
 	if stage {
-		seen, known := m.shownPrint(r)
-		return m.op(dir, "staged "+filepath.Base(f.Path), func(ctx context.Context) error {
-			if known && git.Fingerprint(dir, f.Path) != seen {
-				return errors.New("it changed after you saw it. Check the updated diff, then stage again")
-			}
-			return git.Stage(ctx, dir, f.Path)
-		})
+		return m.stageRows([]fileRow{r})
 	}
-	return m.op(dir, "unstaged "+filepath.Base(f.Path), func(ctx context.Context) error { return git.Unstage(ctx, dir, f) })
+	return m.unstageRows([]fileRow{r})
 }
 
 // editHere opens the editor at the cursor's file and line, or the repo.
@@ -725,9 +754,9 @@ func (m *model) mouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.focusDiff = true
 			if row := e.Y - 3; row >= 0 { // top bar, top rule, diff header
 				if m.changesPreview {
-					m.pv.moveCursor(m.pv.scroll+row, m.diffRows())
+					m.pv.moveCursor(m.previewCards().rowAt(m.pv.scroll, row, m.pv.len()), m.diffRows())
 				} else {
-					m.moveCursor(m.dscroll + row)
+					m.moveCursor(m.diffCards().rowAt(m.dscroll, row, m.diffLen()))
 				}
 			}
 			return m, m.blameLater()
@@ -1126,6 +1155,9 @@ func (m *model) fileList(w, h int) []string {
 		}
 		sel := i == m.ccur
 		cursor := rowCursor(sel, sideFocused)
+		if m.isMarked(r) {
+			cursor = seg{"● ", sAccent}
+		}
 		var segs []seg
 		switch {
 		case r.isFile():
@@ -1280,44 +1312,5 @@ func (m *model) diffPane(w, h int) []string {
 	}
 	right := strings.Join(rightParts, sDimmer.Render(" · "))
 	out := []string{joinEnds(left, right, w)}
-
-	viewH := max(1, h-1)
-	total := m.diffLen()
-	hasBar := total > viewH && w > 12
-	cw := w
-	if hasBar {
-		cw = w - 2
-	}
-	for i := 0; i < viewH; i++ {
-		j := m.dscroll + i
-		var rowStr string
-		switch {
-		case m.dv != nil:
-			if j >= m.dv.Len() {
-				return out
-			}
-			m.dv.Cursor = -1
-			m.dv.SelStart, m.dv.SelEnd = -1, -1
-			if m.focusDiff {
-				m.dv.Cursor = m.dcur
-				if lo, hi, ok := m.diffSelRange(); ok {
-					m.dv.SelStart, m.dv.SelEnd = lo, hi
-				}
-			}
-			rowStr = m.dv.Render(j, cw, m.dx)
-		case j < len(m.diff):
-			if m.focusDiff && j == m.dcur {
-				rowStr = sAccent.Render("▌") + ansi.Cut(m.diff[j], m.dx+1, m.dx+cw) + "\x1b[0m"
-			} else {
-				rowStr = ansi.Cut(m.diff[j], m.dx, m.dx+cw) + "\x1b[0m"
-			}
-		default:
-			return out
-		}
-		if hasBar {
-			rowStr += " " + scrollThumbCell(i, viewH, m.dscroll, total)
-		}
-		out = append(out, rowStr)
-	}
-	return out
+	return m.drawDiff(out, w, h, m.focusDiff)
 }

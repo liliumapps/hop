@@ -346,6 +346,51 @@ func (d *Document) RowForLine(line int) int {
 	return max(0, len(d.Lines)-1)
 }
 
+// RowFor finds the display row of a source line, by its text first since edits
+// move lines: the nearest row to line that reads code. It is -1, above the
+// document, when there is no such place.
+func (d *Document) RowFor(line int, code string) int {
+	code = strings.TrimSpace(code)
+	same, at, best := -1, -1, 0
+	for i, l := range d.Lines {
+		if l.LineNo > 0 && l.LineNo <= line {
+			at = i
+		}
+		dist := 0
+		if l.LineNo > 0 && line > 0 {
+			dist = max(l.LineNo-line, line-l.LineNo)
+		}
+		text := strings.TrimSpace(l.Plain)
+		reads := text == code || (text != "" && d.wrapped(i+1) && strings.HasPrefix(code, text))
+		if code != "" && reads && dist <= 50 && (same < 0 || dist < best) {
+			same, best = i, dist
+		}
+	}
+	if same < 0 {
+		same = at
+	}
+	for same >= 0 && d.wrapped(same+1) {
+		same++
+	}
+	return same
+}
+
+// wrapped is whether row i continues the source line above it.
+func (d *Document) wrapped(i int) bool {
+	return d.NumWidth > 0 && i > 0 && i < len(d.Lines) && d.Lines[i].LineNo == 0
+}
+
+// SourceRows widens rows lo..hi to whole source lines.
+func (d *Document) SourceRows(lo, hi int) (first, last int) {
+	for d.wrapped(lo) {
+		lo--
+	}
+	for d.wrapped(hi + 1) {
+		hi++
+	}
+	return lo, hi
+}
+
 // LinkAt returns the local link associated with row i, if any.
 func (d *Document) LinkAt(i int) (Link, bool) {
 	if d == nil {

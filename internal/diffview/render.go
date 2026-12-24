@@ -722,3 +722,91 @@ func abs(n int) int {
 	}
 	return n
 }
+
+// Where RowFor puts what has no row of its own.
+const (
+	Above    = -1 // before the first row
+	NotShown = -2
+)
+
+// movedBy is how far from its old line number a line is still recognized.
+const movedBy = 50
+
+// RowFor finds the row of a line of path, by its text first since edits move
+// lines: the row nearest to line (in the old file when old) that reads code.
+// Line 0 without code is the file itself. A line that a single-file view leaves
+// out goes where it would be; a view of several files doesn't show it.
+func (v *View) RowFor(path string, line int, old bool, code string) int {
+	first, end, top := 0, len(v.rows), Above
+	if len(v.paths) > 0 {
+		first = -1
+		for i, f := range v.fileRows {
+			if f.Path != path {
+				continue
+			}
+			first, top = f.Row, f.Row
+			if i+1 < len(v.fileRows) {
+				end = v.fileRows[i+1].Row
+			}
+			break
+		}
+		if first < 0 {
+			return NotShown
+		}
+	}
+	code = strings.TrimSpace(code)
+	if line == 0 && code == "" {
+		return top
+	}
+	same, at, before := NotShown, NotShown, top
+	best := 0
+	for i := first; i < end; i++ {
+		r := v.rows[i]
+		if r.kind != rowLine {
+			continue
+		}
+		for _, l := range []*Line{r.left, r.right} {
+			if l == nil {
+				continue
+			}
+			n := l.New
+			if old {
+				n = l.Old
+			}
+			if n == 0 {
+				continue
+			}
+			d := abs(n - line)
+			if code != "" && strings.TrimSpace(l.raw) == code && (d <= movedBy || line == 0) && (same < 0 || d < best) {
+				same, best = i, d
+			}
+			if n == line {
+				at = i
+			}
+			if n < line {
+				before = i
+			}
+		}
+	}
+	switch {
+	case same >= 0:
+		return same
+	case len(v.paths) > 0 && (code != "" || at < 0):
+		return NotShown // another version of the file
+	case at >= 0:
+		return at
+	}
+	return before
+}
+
+// HunkRows is the first and last line of the hunk whose header is row i.
+func (v *View) HunkRows(i int) (first, last int, ok bool) {
+	if i < 0 || i >= len(v.rows) || v.rows[i].kind != rowHunk {
+		return 0, 0, false
+	}
+	last = i
+	for last+1 < len(v.rows) && v.rows[last+1].kind == rowLine {
+		last++
+	}
+	return i + 1, last, last > i
+}

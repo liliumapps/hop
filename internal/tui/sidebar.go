@@ -224,6 +224,7 @@ func (m *model) buildRows() {
 	for _, repo := range m.repos {
 		m.appendRepoRows(repo)
 	}
+	m.pruneMarks()
 	// Keep the selection: same row, else the same file in another section.
 	idx := -1
 	for i, r := range m.rows {
@@ -440,6 +441,7 @@ func (m *model) jumpSection(dir int) tea.Cmd {
 func (m *model) selectionChanged() tea.Cmd {
 	m.dx = 0
 	m.dsel = -1
+	m.land = landing{}
 	r, ok := m.currentRow()
 	if !ok {
 		return nil

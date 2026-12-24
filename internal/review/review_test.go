@@ -44,3 +44,21 @@ func TestMarksNotesAndUndoPersist(t *testing.T) {
 		t.Error("notes should be gone")
 	}
 }
+
+func TestNotePlace(t *testing.T) {
+	for _, c := range []struct {
+		n    Note
+		path string
+		line int
+	}{
+		{Note{Ref: "a/b.go:3-9"}, "a/b.go", 9}, // saved by an older hop
+		{Note{Ref: "a/b.go:4"}, "a/b.go", 4},
+		{Note{Ref: "a/b.go"}, "a/b.go", 0},
+		{Note{Ref: "odd:name"}, "odd:name", 0},
+		{Note{Ref: "x:1", Path: "x", Line: 2}, "x", 2},
+	} {
+		if p, l := c.n.Place(); p != c.path || l != c.line {
+			t.Errorf("%+v: %q %d", c.n, p, l)
+		}
+	}
+}

@@ -167,8 +167,8 @@ func TestResolveActionsDuringMerge(t *testing.T) {
 			names = append(names, c.name)
 		}
 	}
-	// Conflicts remain, so only Abort is offered.
-	if strings.Join(names, ",") != "Abort merge…" {
+	// Conflicts remain, so Continue is not offered.
+	if strings.Join(names, ",") != "Keep ours, theirs, or both…,Abort merge…" {
 		t.Fatalf("resolve actions = %v", names)
 	}
 }

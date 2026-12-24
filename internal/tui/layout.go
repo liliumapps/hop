@@ -91,6 +91,8 @@ func (m *model) screen(top string, left, right []string, leftW int) string {
 	bottom := [2]string{hRule(m.width, split, "┴"), m.footer()}
 	if m.prompt.active && (m.mode != modeList || m.trees.open) {
 		bottom = m.promptLines()
+	} else if m.comp.active && !m.comp.shown {
+		bottom = m.draftLines()
 	}
 	h := m.bodyHeight()
 	lines := make([]string, 0, m.height)

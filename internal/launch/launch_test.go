@@ -92,3 +92,18 @@ func TestOpenerAndHandoff(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenFileAndReveal(t *testing.T) {
+	for _, c := range []struct{ goos, open, reveal string }{
+		{"darwin", "open /r/a b.md", "open -R /r/a b.md"},
+		{"linux", "xdg-open /r/a b.md", "xdg-open /r"},
+		{"windows", "explorer /r/a b.md", "explorer /select,/r/a b.md"},
+	} {
+		if got := args(openFile(c.goos, "/r/a b.md")); got != c.open {
+			t.Errorf("%s: open %q", c.goos, got)
+		}
+		if got := args(reveal(c.goos, "/r/a b.md")); got != c.reveal {
+			t.Errorf("%s: reveal %q", c.goos, got)
+		}
+	}
+}

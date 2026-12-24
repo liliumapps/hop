@@ -238,3 +238,30 @@ func Handoff(setting, dir string) (Command, error) {
 	}
 	return Command{strings.Fields(setting), term}, nil
 }
+
+// OpenFile opens a file in the program the system uses for its type.
+func OpenFile(path string) Command { return openFile(runtime.GOOS, path) }
+
+func openFile(goos, path string) Command {
+	switch goos {
+	case "darwin":
+		return Command{Args: []string{"open", path}}
+	case "windows":
+		return Command{Args: []string{"explorer", path}}
+	}
+	return Command{Args: []string{"xdg-open", path}}
+}
+
+// Reveal shows a file in the system's file manager: selected where that is
+// possible, else its folder.
+func Reveal(path string) Command { return reveal(runtime.GOOS, path) }
+
+func reveal(goos, path string) Command {
+	switch goos {
+	case "darwin":
+		return Command{Args: []string{"open", "-R", path}}
+	case "windows":
+		return Command{Args: []string{"explorer", "/select," + path}}
+	}
+	return Command{Args: []string{"xdg-open", filepath.Dir(path)}}
+}

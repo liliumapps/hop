@@ -224,6 +224,8 @@ func progressive(done string) string {
 		"staged": "Staging", "unstaged": "Unstaging", "committed": "Committing", "amended": "Amending",
 		"stashed": "Stashing", "popped": "Popping", "applied": "Applying", "dropped": "Dropping",
 		"switched": "Switching", "discarded": "Discarding", "undid": "Undoing", "deleted": "Deleting",
+		"took": "Taking", "restored": "Restoring", "cherry-picked": "Cherry-picking", "ignored": "Ignoring",
+		"added": "Adding", "folded": "Folding", "merged": "Merging",
 	}
 	f := strings.Fields(done)
 	if len(f) > 0 {

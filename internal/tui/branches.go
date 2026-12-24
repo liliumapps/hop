@@ -53,7 +53,7 @@ func (m *model) finishBranchList(msg branchListMsg) tea.Cmd {
 		return nil
 	}
 	m.gitInfo(msg.repo).branches = msg.branches
-	if w != nil && w.repo == msg.repo && !m.pal.open && !m.prompt.active {
+	if w != nil && w.repo == msg.repo && !m.pal.open && !m.prompt.active && !m.comp.active {
 		m.flash = ""
 		w.open(m, msg.branches)
 	}

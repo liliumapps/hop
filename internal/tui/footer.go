@@ -19,6 +19,9 @@ type hints = [][2]string
 
 func (m *model) footer() string {
 	m.branchHit = tabHit{}
+	if m.comp.active {
+		return fit("  "+sDim.Render("writing a comment  ·  "+m.draftHints()), m.width)
+	}
 	if jl := m.jobLine(); jl != "" {
 		return fit("  "+jl, m.width)
 	}
@@ -78,7 +81,7 @@ func (m *model) hints() hints {
 			if m.dsel >= 0 {
 				return selectionHints()
 			}
-			return hints{{"n", "next hunk"}, {"O", "files"}, {"V", "select"}, {"esc", "back"}}
+			return hints{{"n", "next hunk"}, {"enter", "open file"}, {"O", "files"}, {"V", "select"}, {"esc", "back"}}
 		}
 		back := m.backHint()
 		if g := m.gits[m.rowRepo()]; g != nil && g.path != "" {
@@ -86,7 +89,7 @@ func (m *model) hints() hints {
 		} else if strings.TrimSpace(m.logFilter.Value()) != "" {
 			back = [2]string{"esc", "clear filter"}
 		}
-		return hints{{"enter", "diff"}, {"/", "filter"}, back}
+		return hints{{"enter", "diff"}, {"o", "actions"}, {"/", "filter"}, back}
 	case modeFiles:
 		return m.filesHints()
 	case modeSearch:
@@ -111,7 +114,7 @@ func (m *model) hints() hints {
 }
 
 func selectionHints() hints {
-	return hints{{"A", "add to prompt"}, {"C", "copy for AI"}, {"Y", "copy path:line"}, {"esc", "clear"}}
+	return hints{{"A", "comment"}, {"C", "copy for AI"}, {"Y", "copy path:line"}, {"esc", "clear"}}
 }
 
 func (m *model) changesHints() hints {
@@ -122,6 +125,20 @@ func (m *model) changesHints() hints {
 	}
 	commit := [2]string{"c", fmt.Sprintf("commit %d staged", staged)}
 	onFile := ok && r.isFile()
+	if n := len(m.marked()); n > 0 {
+		stage := "stage "
+		if len(pick(m.marked(), canStage)) == 0 {
+			stage = "unstage "
+		}
+		out := hints{{"space", stage + countFiles(n)}}
+		if len(pick(m.marked(), canDiscard)) > 0 {
+			out = append(out, [2]string{"D", "discard"})
+		}
+		return append(out, [2]string{"A", "comment"}, [2]string{"esc", "clear"})
+	}
+	if onFile && r.sec == secConflict && m.dsel < 0 && !m.changesPreview {
+		return hints{{"n", "next conflict"}, {"t", "take a side"}, {"space", "resolved"}, {"e", "edit"}}
+	}
 	if m.focusDiff {
 		switch {
 		case m.changesPreview && m.pv.selStart >= 0:
@@ -130,9 +147,9 @@ func (m *model) changesHints() hints {
 			return hints{{"p", "diff"}, {"x", "reviewed"}, {"V", "select"}, {"esc", "files"}}
 		case m.dsel >= 0 && onFile && !r.file.Untrack && m.dd != nil:
 			if r.sec == secStaged {
-				return hints{{"u", "unstage lines"}, {"A", "add to prompt"}, {"C", "copy for AI"}, {"esc", "clear"}}
+				return hints{{"u", "unstage lines"}, {"A", "comment"}, {"C", "copy for AI"}, {"esc", "clear"}}
 			}
-			return hints{{"s", "stage lines"}, {"D", "discard lines"}, {"A", "add to prompt"}, {"esc", "clear"}}
+			return hints{{"s", "stage lines"}, {"D", "discard lines"}, {"A", "comment"}, {"esc", "clear"}}
 		case m.dsel >= 0:
 			return selectionHints()
 		case onFile:
@@ -148,11 +165,11 @@ func (m *model) changesHints() hints {
 			if staged > 0 {
 				out = append(out, commit)
 			} else {
-				out = append(out, [2]string{"A", "add to prompt"})
+				out = append(out, [2]string{"A", "comment"})
 			}
-			return append(out, [2]string{"V", "select"})
+			return append(out, [2]string{"enter", "open file"}, [2]string{"V", "select"})
 		}
-		return hints{{"n", "next hunk"}, {"O", "files"}, {"V", "select"}, {"esc", "back"}}
+		return hints{{"n", "next hunk"}, {"enter", "open file"}, {"O", "files"}, {"V", "select"}, {"esc", "back"}}
 	}
 	if !ok {
 		out := hints{}

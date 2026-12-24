@@ -445,7 +445,9 @@ func TestScreensFitEverySize(t *testing.T) {
 func TestPromptShowsTheHunkAsADiff(t *testing.T) {
 	m, _ := reviewModel(t)
 	selectFile(t, m, "big.txt")
-	it, ok := m.buildTrayItem()
+	press(m, "enter")
+	m.moveCursor(m.dv.Hunks()[0])
+	it, ok := m.noteHere()
 	if !ok || it.Lang != "diff" || it.Ref != "big.txt:2-8" {
 		t.Fatalf("ok=%v lang=%q ref=%q", ok, it.Lang, it.Ref)
 	}

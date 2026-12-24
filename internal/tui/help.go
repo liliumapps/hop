@@ -34,7 +34,7 @@ func (m *model) helpKeys() (string, []keyGroup) {
 	}}
 	copyKeys := keyGroup{"Copy and AI", []keyHelp{
 		{"V", "select lines"}, {"y", "copy text"}, {"Y", "copy path:line"}, {"C", "copy for AI"},
-		{"A", "add to prompt"}, {"a", "send to agent"}, {"^y", "copy the prompt"},
+		{"A", "comment, or edit one"}, {"X", "delete the comment"}, {"( )", "previous / next comment"}, {"a", "send to agent"}, {"^y", "copy all comments"},
 	}}
 	switch {
 	case m.trees.open:
@@ -46,36 +46,37 @@ func (m *model) helpKeys() (string, []keyGroup) {
 		return "File", []keyGroup{
 			{"Move", []keyHelp{{"↑↓  j k", "move"}, {"J K", "half a page"}, {"home  G", "top / bottom"}, {"[ ]", "previous / next file"},
 				{"O", "headings and symbols"}, {"/  n N", "find in file"}, {"alt+← →", "file history"}, {"esc", "back to the tree"}}},
-			{"Show", []keyHelp{{"p", "diff / preview"}, {"m", "raw / rendered"}, {"w", "wrap lines"}, {"F", "follow the end"}, {"enter", "follow a link"}, {"e", "edit here"}}},
+			{"Show", []keyHelp{{"p", "diff / preview"}, {"m", "raw / rendered"}, {"w", "wrap lines"}, {"F", "follow the end"}, {"enter", "follow a link"}, {"e", "edit here"}, {"o", "open with…"}}},
 			copyKeys, git, views,
 		}
 	case m.mode == modeFiles:
 		return "Files", []keyGroup{
 			{"Move", []keyHelp{{"↑↓  j k", "select"}, {"enter →", "open"}, {"←", "close folder / back"}, {"/", "filter files"}, {"tab", "to the preview"}, {"alt+← →", "file history"}}},
-			{"Show", []keyHelp{{"t", "tree / recent / docs"}, {"d", "docs only"}, {".", "ignored files"}, {"p", "diff / preview"}, {"e", "edit"}, {"o", "file manager"}, {"r", "refresh"}}},
+			{"Show", []keyHelp{{"t", "tree / recent / docs"}, {"d", "docs only"}, {".", "ignored files"}, {"p", "diff / preview"}, {"e", "edit"}, {"o", "open with…"}, {"r", "refresh"}}},
 			git, views,
 		}
 	case m.mode == modeSearch:
 		return "Search", []keyGroup{
 			{"Search", []keyHelp{{"/  i", "edit the query"}, {"text -- *.go", "only these files"}, {"R", "regular expression"}, {"I", "match case"}}},
-			{"Move", []keyHelp{{"↑↓  j k", "select a match"}, {"enter", "to the preview"}, {"[ ]", "previous / next match"}, {"e", "edit here"}, {"esc", "back"}}},
+			{"Move", []keyHelp{{"↑↓  j k", "select a match"}, {"enter", "to the preview"}, {"[ ]", "previous / next match"}, {"e", "edit here"}, {"o", "open with…"}, {"esc", "back"}}},
 			copyKeys, git, views,
 		}
 	case m.mode == modeLog:
 		return "Log", []keyGroup{
-			{"Move", []keyHelp{{"↑↓  j k", "select a commit"}, {"enter", "to the diff"}, {"/", "filter commits, find in diff"}, {"n N", "next / previous hunk"},
+			{"Move", []keyHelp{{"↑↓  j k", "select a commit"}, {"enter", "to the diff"}, {"o", "what to do with a commit"}, {"/", "filter commits, find in diff"}, {"n N", "next / previous hunk"},
 				{"{ }", "previous / next file"}, {"O", "files in the diff"}, {"esc", "back"}}},
-			{"Show", []keyHelp{{"v", "layout"}, {"w", "whole file"}, {"e", "edit here"}, {"r", "refresh"}}},
+			{"Show", []keyHelp{{"v", "layout"}, {"w", "whole file"}, {"e", "edit here"}, {"o", "open with…"}, {"r", "refresh"}}},
 			copyKeys, git, views,
 		}
 	case m.mode == modeChanges:
 		return "Changes", []keyGroup{
-			{"Move", []keyHelp{{"↑↓  j k", "move"}, {"J K", "half a page"}, {"enter tab", "to the diff / files"}, {"[ ]", "previous / next file"},
-				{"n N", "next / previous hunk"}, {"{ }", "previous / next section"}, {"/", "find in diff"}, {"esc", "back"}}},
+			{"Move", []keyHelp{{"↑↓  j k", "move"}, {"J K", "half a page"}, {"enter", "to the diff, then to the file"}, {"tab", "files / diff"}, {"[ ]", "previous / next file"},
+				{"n N", "next / previous hunk, conflict"}, {"{ }", "previous / next section"}, {"/", "find in diff"}, {"esc", "back"}}},
 			{"Review", []keyHelp{{"x", "mark reviewed, next"}, {"L", "since your last look"}, {"M", "mark all as seen"},
-				{"p", "diff / preview"}, {"v", "layout"}, {"w", "whole file"}, {"e", "edit here"}}},
+				{"p", "diff / preview"}, {"v", "layout"}, {"w", "whole file"}, {"e", "edit here"}, {"o", "open with…"}}},
 			{"Stage", []keyHelp{{"space", "stage / unstage file"}, {"s  u", "stage / unstage hunk"}, {"V then s u", "only those lines"},
-				{"D", "discard file, hunk, lines"}, {"z", "undo a discard"}}},
+				{"D", "discard file, hunk, lines"}, {"z", "undo a discard"},
+				{"V", "select several files"}, {"i", "add to .gitignore"}, {"t", "take a side of a conflict"}}},
 			git, copyKeys, views,
 		}
 	}

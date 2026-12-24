@@ -293,7 +293,7 @@ func (m *model) handleJSCall(c plugins.Call) tea.Cmd {
 	}
 	_ = json.Unmarshal(c.Params, &p)
 	needsUI := slices.Contains([]string{"ask", "confirm", "pick", "run", "trash"}, c.Method)
-	if needsUI && (m.prompt.active || m.pal.open) {
+	if needsUI && (m.prompt.active || m.comp.active || m.pal.open) {
 		m.jsQueue = append(m.jsQueue, c)
 		return nil
 	}
@@ -503,7 +503,7 @@ func (m *model) placeList() []map[string]any {
 
 // nextJSCall handles a call that waited for the prompt or palette.
 func (m *model) nextJSCall() tea.Cmd {
-	if len(m.jsQueue) == 0 || m.prompt.active || m.pal.open {
+	if len(m.jsQueue) == 0 || m.prompt.active || m.comp.active || m.pal.open {
 		return nil
 	}
 	c := m.jsQueue[0]

@@ -40,11 +40,11 @@ func init() {
 			run:  func(c *actx) tea.Cmd { c.m.openViewSwitcher(); return nil }},
 		action{id: "views.configure-project", cat: "View", on: onRepo,
 			when: func(c *actx) bool { return c.m.viewRoot != "" },
-			name: named("Configure top bar views (this project)…"),
+			name: named("Choose the tabs for this project…"),
 			run:  func(c *actx) tea.Cmd { c.m.openTopBarConfigurator(true); return nil }},
 		action{id: "views.configure-global", cat: "View", on: onRepo,
 			when: func(c *actx) bool { return c.m.viewRoot != "" },
-			name: named("Configure top bar views (global)…"),
+			name: named("Choose the tabs for every project…"),
 			run:  func(c *actx) tea.Cmd { c.m.openTopBarConfigurator(false); return nil }},
 		action{id: "views.pin-project", cat: "View", on: onRepo,
 			when: func(c *actx) bool { return c.m.activeView.ID != "" && c.m.viewRoot != "" },
@@ -141,9 +141,25 @@ func init() {
 
 		// Feedback for a coding agent
 		action{id: "agent.add", cat: "Agent", key: "A", on: onRepo,
-			when: func(c *actx) bool { return c.m.canAddToTray() },
-			name: named("Add to prompt…"),
-			run:  func(c *actx) tea.Cmd { return c.m.addToTrayPrompt() }},
+			when: func(c *actx) bool { return c.m.currentFile() != "" },
+			name: func(c *actx) string {
+				if n := len(c.marked()); n > 0 {
+					return "Comment on " + countFiles(n) + "…"
+				}
+				if _, ok := c.m.noteAtCursor(); ok {
+					return "Edit the comment…"
+				}
+				return "Comment for an agent…"
+			},
+			run: func(c *actx) tea.Cmd { return c.m.comment() }},
+		action{id: "agent.delete", cat: "Agent", key: "X", on: onRepo,
+			when: func(c *actx) bool { _, ok := c.m.noteAtCursor(); return ok },
+			name: named("Delete the comment"),
+			run:  func(c *actx) tea.Cmd { return c.m.deleteComment() }},
+		action{id: "agent.next", cat: "Agent", key: ")", on: onRepo, when: func(c *actx) bool { return len(c.m.rev.Notes()) > 0 },
+			name: named("Next comment"), run: func(c *actx) tea.Cmd { return c.m.jumpComment(1) }},
+		action{id: "agent.previous", cat: "Agent", key: "(", on: onRepo, when: func(c *actx) bool { return len(c.m.rev.Notes()) > 0 },
+			name: named("Previous comment"), run: func(c *actx) tea.Cmd { return c.m.jumpComment(-1) }},
 		action{id: "agent.copy", cat: "Agent", key: "^y", on: onRepo,
 			when:    func(c *actx) bool { return len(c.m.rev.Notes()) > 0 },
 			suggest: func(c *actx) bool { return len(c.m.rev.Notes()) > 0 },
@@ -177,7 +193,7 @@ func init() {
 			run:  func(c *actx) tea.Cmd { return c.m.duplicateFilePrompt() }},
 		action{id: "file.delete", cat: "Files", on: onFiles, warn: true,
 			when: func(c *actx) bool { _, ok := c.m.selectedFilePath(); return ok },
-			name: named("Delete file…"),
+			name: named("Move file to the Trash…"),
 			run:  func(c *actx) tea.Cmd { return c.m.deleteFileConfirm() }},
 
 		// Search view helpers
@@ -441,7 +457,7 @@ func init() {
 				}
 				return c.m.edit(root, "", 0)
 			}},
-		action{id: "open.folder", cat: "Open", key: "o", on: onFiles | onSearch, name: named("Open folder in file manager"),
+		action{id: "open.folder", cat: "Open", on: onFiles | onSearch, name: named("Open folder in file manager"),
 			run: func(c *actx) tea.Cmd { return c.m.open(c.m.viewRoot) }},
 		action{id: "open.git-tool", cat: "Open", key: "g", on: onFiles | onSearch, when: hasRepo, name: named("Open git tool"),
 			run: func(c *actx) tea.Cmd { return c.m.handoff(c.repo) }},

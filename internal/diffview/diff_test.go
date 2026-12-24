@@ -152,3 +152,33 @@ func TestParseFiles(t *testing.T) {
 		t.Errorf("last row file %q hunk %d", v.FileAt(last), v.HunkAt(last))
 	}
 }
+
+func TestRowForFindsLines(t *testing.T) {
+	raw := "diff --git a/f.go b/f.go\n--- a/f.go\n+++ b/f.go\n@@ -10,3 +10,3 @@\n one\n-two\n+TWO\n three\n@@ -80,2 +80,3 @@\n far\n+near\n end\n"
+	for _, mode := range []Mode{Inline, Split} {
+		v := Parse(raw).Layout(mode)
+		text := func(i int) string { s, _ := v.TextAt(i); return s }
+		if i := v.RowFor("f.go", 11, false, "TWO"); text(i) != "TWO" {
+			t.Errorf("mode %d: by line: row %d %q", mode, i, text(i))
+		}
+		if i := v.RowFor("f.go", 75, false, "near"); text(i) != "near" {
+			t.Errorf("mode %d: a moved line: row %d %q", mode, i, text(i))
+		}
+		if i := v.RowFor("f.go", 40, false, "hidden"); text(i) != "three" {
+			t.Errorf("mode %d: a line left out goes between the hunks: row %d %q", mode, i, text(i))
+		}
+		if i := v.RowFor("f.go", 0, false, ""); i != Above {
+			t.Errorf("mode %d: the file: %d", mode, i)
+		}
+		m := LayoutFiles(ParseFiles(raw+strings.ReplaceAll(raw, "f.go", "g.go")), mode, []string{"subject"})
+		if i := m.RowFor("g.go", 0, false, ""); m.FileAt(i) != "g.go" || i != m.FileRows()[1].Row {
+			t.Errorf("mode %d: the second file: %d", mode, i)
+		}
+		if i := m.RowFor("g.go", 81, false, "near"); m.FileAt(i) != "g.go" {
+			t.Errorf("mode %d: a line of the second file: %d", mode, i)
+		}
+		if m.RowFor("g.go", 40, false, "hidden") != NotShown || m.RowFor("h.go", 1, false, "x") != NotShown {
+			t.Errorf("mode %d: a commit doesn't show comments on other code", mode)
+		}
+	}
+}

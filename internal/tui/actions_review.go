@@ -15,7 +15,7 @@ import (
 
 func init() {
 	setLayout := func(l layout) action {
-		return action{id: "review.layout-" + layoutIDs[l], cat: "Review", on: onDiff,
+		return action{id: "review.layout-" + layoutIDs[l], hidden: true, cat: "Review", on: onDiff,
 			name: func(c *actx) string {
 				if c.m.layout == l {
 					return "Layout: " + layoutNames[l] + "  •"
@@ -40,6 +40,9 @@ func init() {
 				if !c.m.changesPreview && c.m.dsearch != "" {
 					return "Next match"
 				}
+				if onConflict(c) {
+					return "Next conflict"
+				}
 				return "Next hunk"
 			},
 			run: func(c *actx) tea.Cmd { return c.m.nextMatchOrHunk(1) }},
@@ -50,6 +53,9 @@ func init() {
 				}
 				if !c.m.changesPreview && c.m.dsearch != "" {
 					return "Previous match"
+				}
+				if onConflict(c) {
+					return "Previous conflict"
 				}
 				return "Previous hunk"
 			},
@@ -86,12 +92,19 @@ func init() {
 			when: func(c *actx) bool { return !c.m.changesPreview && c.m.dv != nil && len(c.m.dv.FileRows()) > 0 },
 			name: named("Jump to file in diff…"),
 			run:  func(c *actx) tea.Cmd { c.m.openCommitFilesPicker(); return nil }},
-		action{id: "review.layout", cat: "Review", key: "v", on: onDiff, when: inDiff, hidden: true, name: named("Next layout"), run: func(c *actx) tea.Cmd { c.m.cycleLayout(); return nil }},
+		action{id: "review.layout", cat: "Review", key: "v", on: onDiff, when: inDiff,
+			name: func(c *actx) string {
+				return "Layout: " + layoutNames[c.m.layout] + ", change to " + layoutNames[(c.m.layout+1)%3]
+			},
+			run: func(c *actx) tea.Cmd { c.m.cycleLayout(); return nil }},
 		setLayout(layoutAuto), setLayout(layoutInline), setLayout(layoutSplit),
 		action{id: "go.line", cat: "Review", on: onDiff, name: named("Go to line…"), run: goToLine},
 		action{id: "review.mark", cat: "Review", key: "x", on: onChanges, when: func(c *actx) bool { return c.file() },
 			suggest: func(c *actx) bool { return c.file() },
 			name: func(c *actx) string {
+				if n := len(c.marked()); n > 0 {
+					return "Mark " + countFiles(n) + " reviewed"
+				}
 				if c.m.fileReviewed(c.repo, c.row.file.Path) {
 					return "Mark as not reviewed"
 				}

@@ -9,11 +9,11 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/x/ansi"
 
 	"github.com/liliumapps/hop/internal/diffview"
 	"github.com/liliumapps/hop/internal/discover"
 	"github.com/liliumapps/hop/internal/git"
+	"github.com/liliumapps/hop/internal/launch"
 	"github.com/liliumapps/hop/internal/place"
 )
 
@@ -313,46 +313,7 @@ func (m *model) renderFilesDiffPane(w, h int) []string {
 	}
 	right := strings.Join(rightParts, sDimmer.Render(" · "))
 	out := []string{joinEnds(left, right, w)}
-
-	viewH := max(1, h-1)
-	total := m.diffLen()
-	hasBar := total > viewH && w > 12
-	cw := w
-	if hasBar {
-		cw = w - 2
-	}
-	for i := 0; i < viewH; i++ {
-		j := m.dscroll + i
-		var rowStr string
-		switch {
-		case m.dv != nil:
-			if j >= m.dv.Len() {
-				return out
-			}
-			m.dv.Cursor = -1
-			m.dv.SelStart, m.dv.SelEnd = -1, -1
-			if focused {
-				m.dv.Cursor = m.dcur
-				if lo, hi, ok := m.diffSelRange(); ok {
-					m.dv.SelStart, m.dv.SelEnd = lo, hi
-				}
-			}
-			rowStr = m.dv.Render(j, cw, m.dx)
-		case j < len(m.diff):
-			if focused && j == m.dcur {
-				rowStr = sAccent.Render("▌") + ansi.Cut(m.diff[j], m.dx+1, m.dx+cw) + "\x1b[0m"
-			} else {
-				rowStr = ansi.Cut(m.diff[j], m.dx, m.dx+cw) + "\x1b[0m"
-			}
-		default:
-			return out
-		}
-		if hasBar {
-			rowStr += " " + scrollThumbCell(i, viewH, m.dscroll, total)
-		}
-		out = append(out, rowStr)
-	}
-	return out
+	return m.drawDiff(out, w, h, focused)
 }
 
 // ---- Basic File Operations in Files View (Palette-first) ----
@@ -528,24 +489,37 @@ func (m *model) deleteFileConfirm() tea.Cmd {
 	}
 	root, isGit := m.fs.root, m.fs.isGit
 	abs := filepath.Join(root, filepath.FromSlash(rel))
-	m.confirm(fmt.Sprintf("Delete %s? This cannot be undone.", rel), func(m *model) (tea.Model, tea.Cmd) {
-		if err := os.Remove(abs); err != nil {
-			m.flash = err.Error()
-			return m, nil
-		}
+	fn := m.env.Trash
+	if fn == nil {
+		fn = launch.Trash
+	}
+	m.confirm(fmt.Sprintf("Move %s to the Trash?", rel), func(m *model) (tea.Model, tea.Cmd) {
+		j, spin := m.startJob("Deleting  "+rel, 1)
+		return m, tea.Batch(spin, func() tea.Msg {
+			err := fn(abs)
+			return asyncMsg(func(m *model) tea.Cmd { return m.finishDelete(j.id, root, isGit, rel, err) })
+		})
+	})
+	return nil
+}
+
+func (m *model) finishDelete(job int, root string, isGit bool, rel string, err error) tea.Cmd {
+	if err != nil {
+		return m.endJob(job, "delete failed: "+err.Error(), true)
+	}
+	cmds := []tea.Cmd{m.endJob(job, "moved "+rel+" to the Trash", false)}
+	if m.mode == modeFiles && m.fs.root == root {
 		m.filesDiff = false
-		if m.pv.absPath == abs {
+		if m.pv.absPath == filepath.Join(root, filepath.FromSlash(rel)) {
 			m.pv.clear()
 		}
 		m.fs.selected = ""
-		m.flash = "deleted " + rel
-		cmds := []tea.Cmd{m.loadFileTree(root, isGit)}
-		if isGit {
-			cmds = append(cmds, m.requestStatus(root, true))
-		}
-		return m, tea.Batch(cmds...)
-	})
-	return nil
+		cmds = append(cmds, m.loadFileTree(root, isGit))
+	}
+	if isGit {
+		cmds = append(cmds, m.requestStatus(root, true))
+	}
+	return tea.Batch(cmds...)
 }
 
 // ---- Git Worktrees (Switch / New / Remove) ----

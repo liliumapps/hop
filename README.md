@@ -125,7 +125,7 @@ Agentic workflow ergonomics:
 - **Visual selection & AI copy** — `V` selects a line range; `y` copies text, `Y` copies `path:line` / `path:start-end`, and `C` copies a fenced Markdown code block with file path & line range ready to paste back into an AI prompt.
 - **Sidebar modes** — `/` fuzzy-filters files (showing recent files while empty; `enter` reveals and focuses the file in the tree), `t` cycles **Tree → Recent (MRU + dirty + newest) → Docs**, `d` filters to docs & Markdown only.
 - **Quick Open & Persistent Search** — `^p` shows recent files immediately and fuzzy-opens any file as you type; `^f` (or tab `4 Search`) opens a persistent split-pane ripgrep / `git grep` view with live file preview at the matching line.
-- **Customizable Top Bar & On-Demand Views (`1`–`9`, `^v`, clickable)** — Default bar is `1 Changes`, `2 Files`, `3 Log`, `4 Search` (with `0` / clicking the breadcrumb back to Places). Focused built-in views (`docs`, `recent`, `configs`, `data`, `tests`, `assets`) and custom `[[view]]`s stay on demand (`^v` / `^k`) unless pinned (`bar = true`, `views = [...]`, or live via `^k` → *"Configure top bar views"*). Custom views support project scoping via `repos`, `exclude_repos`, `detect`, or repo-local `.hop.toml`.
+- **Customizable Top Bar & On-Demand Views (`1`–`9`, `^v`, clickable)** — Default bar is `1 Changes`, `2 Files`, `3 Log`, `4 Search` (with `0` / clicking the breadcrumb back to Places). Focused built-in views (`docs`, `recent`, `configs`, `data`, `tests`, `assets`) and custom `[[view]]`s stay on demand (`^v` / `^k`) unless pinned (`bar = true`, `views = [...]`, or live via `^k` → *"Choose the tabs"*). Custom views support project scoping via `repos`, `exclude_repos`, `detect`, or repo-local `.hop.toml`.
 - **Persisted state** — global viewing preferences (diff layout `v`, whole-file context `w`, soft wrap `w`, sidebar toggle `b`, global top bar) and per-project state (active view, project top bar, expanded folders, last file & scroll/raw position, MRU files, `.` ignored toggle, `p` preview toggle) persist across restarts in `~/.local/state/hop/state.json`. Reset anytime via `^k` → "Reset saved view state".
 
 ## Changes (`1`) & Log (`3`)
@@ -139,22 +139,29 @@ change on disk, and hop won't stage a diff that is out of date.
 | --- | --- |
 | `space` | stage or unstage the file |
 | `s` / `u` | stage or unstage the hunk, or just the lines selected with `V` |
+| `V` in the list | select several files; `space` `D` `x` `A` `i` then act on all of them |
+| `i` | add an untracked file, its folder, or its type to `.gitignore` |
+| `t` | in a conflict: keep ours, theirs, or both |
 | `D`, then `z` | discard the hunk, selected lines, or file, then undo it |
 | `c` | commit what is staged, or everything when nothing is |
 | `x` | mark the file reviewed (✓); the mark clears if the file changes again |
 | `L` | show only what changed since your last look |
 | `M` | mark everything as seen |
 | `w` / `v` | whole file / next layout (inline, side by side) |
-| `n` `N` / `]` `[` | next and previous hunk or match / file |
+| `n` `N` / `]` `[` | next and previous hunk, conflict, or match / file |
 | `p` | diff or rendered preview |
 | `/` | search inside the diff |
 | `y` `Y` `C` | copy the lines, `path:line`, or a Markdown snippet |
 | `e` | open your editor at the line |
+| `enter` in the diff | open the file in Files at the line |
+| `o` | open the file with its default app, in the file manager, or on the remote; its history; copy its path. On a commit in Log: restore the file, add staged files to it, cherry-pick, revert, reset, branch |
 
 ### Feedback for an agent
 
-Press `A` on a hunk, or on lines selected with `V`, and say what should change. Notes
-are saved until you clear them. `a` starts your coding agent in the repo with all of them
+Press `A` on a line in a diff or any file, on a hunk's heading, or on lines selected with `V`,
+and write what should change right under the code. In a list of files, `A` comments on the whole
+file. Comments stay in place under their lines, even as the file changes, until you delete them:
+`A` on one edits it, `X` deletes it, and `(` `)` move between them. `a` starts your coding agent in the repo with all of them
 as its prompt; `^y` copies that prompt instead. Set `agent` to pick one (`claude`, `codex`,
 `gemini`, or your own command); otherwise hop offers those installed.
 
@@ -167,20 +174,21 @@ open hop in a popup or a tab: go to any repo as a workspace, or review the focus
 
 `^k` opens the command palette everywhere (`:` in Changes/Files, `/` on an empty
 Places list). Every action is listed as `Category  Command`, searchable by either.
+It opens with the likely ones, and typing searches all of them.
 `?` shows the keys for the current screen; `esc` steps back.
 
 | Category | Commands | Keys (repo screens) |
 | --- | --- | --- |
-| **Sync** | fetch, pull (fast-forward), pull with rebase, push / push and set upstream, force push with lease (when diverged) | `f` `U` `P` |
+| **Sync** | fetch, pull (fast-forward, or with rebase when both sides have commits), push / push and set upstream, force push with lease (when diverged) | `f` `U` `P` |
 | **Branch** | switch (local and remote branches; remote ones get a tracking branch), previous branch, new, rename, merge into current, rebase onto, delete, clean up merged and gone branches, compare with base, branch & sync details | `B` `-` |
-| **Commit** | commit staged / all (full message via `^e`), amend, undo last commit; in Log: revert a commit, reset the branch to a commit (keeps changes), new branch from a commit | `c` |
-| **Resolve** | abort or continue a merge, rebase, cherry-pick, or revert in progress | |
-| **Stage / Stash** | stage or discard files, hunks, and lines; undo a discard; stash, stash staged, pop, apply, drop | `space` `s` `u` `D` `z` `S` |
+| **Commit** | commit staged / all (full message via `^e`), amend, undo last commit, cherry-pick from another branch; in Log: add staged files to a commit, fold in fixups, cherry-pick onto a branch, revert a commit, reset the branch to a commit (keeps changes), new branch from a commit | `c` |
+| **Resolve** | keep ours, theirs, or both; abort or continue a merge, rebase, cherry-pick, or revert in progress | `t` |
+| **Stage / Stash** | stage or discard files, hunks, and lines; select several files; add to `.gitignore`; undo a discard; stash, stash staged, pop, apply, drop | `space` `s` `u` `D` `z` `V` `i` `S` |
 | **Worktree** | show, new, remove | `W` |
 | **Workspace** | sync all, fetch all, pull all, switch all to a branch, search across all repos, changes across all repos | `^s` |
 
 Switching branches with local changes in the way offers to carry them over (stash, switch,
-reapply). Rebase, revert, and pull-with-rebase abort on conflicts so nothing is left half
+reapply). Rebase, revert, cherry-pick, and pull-with-rebase abort on conflicts so nothing is left half
 done; a conflicted merge stays for you to resolve, with **Resolve → Abort merge** one key away.
 
 ## Settings

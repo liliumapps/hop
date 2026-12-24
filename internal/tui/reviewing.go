@@ -105,6 +105,9 @@ func (m *model) saved(err error) {
 // toggleReviewed marks the hunks under the cursor or selection (diff focused)
 // or the whole file, then moves on to the next one to review.
 func (m *model) toggleReviewed() tea.Cmd {
+	if rows := m.marked(); len(rows) > 0 {
+		return m.markReviewed(rows)
+	}
 	r, ok := m.currentRow()
 	if !ok || !r.isFile() {
 		m.flash = "select a changed file to mark it reviewed"
@@ -379,7 +382,7 @@ func (m *model) discardOp(repo, done string, fn func(ctx context.Context) error)
 		msg := opMsg{dir: repo, what: done, job: id}
 		before, err := s.Take(ctx)
 		if err != nil {
-			msg.err = fmt.Errorf("nothing was discarded, saving a copy failed: %w", err)
+			msg.err = fmt.Errorf("nothing was changed, saving a copy failed: %w", err)
 			return msg
 		}
 		msg.err = fn(ctx)

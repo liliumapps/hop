@@ -206,12 +206,22 @@ func (m *model) actions(c *actx, withJS bool) []action {
 func (m *model) commands() []command {
 	c := m.context()
 	var out []command
+	seen := map[string]bool{}
 	for _, a := range m.actions(c, true) {
-		if a.hidden || !a.applies(c) {
+		if !a.applies(c) {
+			continue
+		}
+		if config.IsBuiltin(a.id) { // of its variants, the one a key would run
+			if seen[a.id] {
+				continue
+			}
+			seen[a.id] = !a.hidden
+		}
+		if a.hidden {
 			continue
 		}
 		a := a
-		cmd := command{cat: a.cat, name: a.name(c), key: a.key, warn: a.warn}
+		cmd := command{minor: isMinor(a.id, c.screen), cat: a.cat, name: a.name(c), key: a.key, warn: a.warn}
 		if c.screen == onList && !listKey(a.key) {
 			cmd.key = "" // typing filters the list, so plain keys do not run there
 		}

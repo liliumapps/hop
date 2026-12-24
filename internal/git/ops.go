@@ -19,7 +19,7 @@ import (
 func runIn(ctx context.Context, dir, stdin string, args ...string) (string, error) {
 	var out, errb bytes.Buffer
 	cmd := command(ctx, dir, args...)
-	cmd.Env = append(cmd.Env, "GIT_EDITOR=true", "GIT_MERGE_AUTOEDIT=no")
+	cmd.Env = append(cmd.Env, "GIT_EDITOR=true", "GIT_SEQUENCE_EDITOR=true", "GIT_MERGE_AUTOEDIT=no")
 	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {

@@ -600,7 +600,7 @@ func (m *model) searchMouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.setSearchEditing(false)
 			m.sr.focusRight = true
 			if row := e.Y - 3; row >= 0 { // topBar + topRule + preview header
-				m.pv.moveCursor(m.pv.scroll+row, h)
+				m.pv.moveCursor(m.previewCards().rowAt(m.pv.scroll, row, m.pv.len()), h)
 			}
 			return m, m.blameLater()
 		}

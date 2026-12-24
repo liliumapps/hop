@@ -37,6 +37,7 @@ type previewPane struct {
 	pendingRow    int // saved display row to restore once loaded
 	pendingScroll int // saved scroll offset to restore once loaded
 	hasPendingPos bool
+	cards         func() cards // the comments drawn between the rows
 }
 
 func newPreviewPane(wrap bool) previewPane {
@@ -96,8 +97,7 @@ func (p *previewPane) len() int {
 }
 
 func (p *previewPane) scrollTo(n, viewH int) {
-	maxScroll := max(0, p.len()-max(1, viewH))
-	p.scroll = max(0, min(n, maxScroll))
+	p.scroll = max(0, min(n, p.cards().maxScroll(p.len(), max(1, viewH))))
 }
 
 func (p *previewPane) moveCursor(n, viewH int) {
@@ -107,13 +107,7 @@ func (p *previewPane) moveCursor(n, viewH int) {
 		return
 	}
 	p.cur = max(0, min(n, total-1))
-	if p.cur < p.scroll {
-		p.scrollTo(p.cur, viewH)
-	}
-	h := max(1, viewH)
-	if p.cur >= p.scroll+h {
-		p.scrollTo(p.cur-h+1, viewH)
-	}
+	p.scroll = p.cards().reveal(p.cur, p.scroll, total, max(1, viewH))
 }
 
 func (p *previewPane) keepCursorInView(viewH int) {
@@ -122,8 +116,7 @@ func (p *previewPane) keepCursorInView(viewH int) {
 		p.cur = 0
 		return
 	}
-	h := max(1, viewH)
-	p.cur = max(p.scroll, min(p.cur, p.scroll+h-1, total-1))
+	p.cur = max(p.scroll, min(p.cur, p.cards().lastVisible(p.scroll, total, max(1, viewH))))
 }
 
 func (p *previewPane) selRange() (lo, hi int, active bool) {
@@ -393,14 +386,15 @@ func (m *model) renderPreviewPane(w, h int, focused, inChanges bool) []string {
 	right := strings.Join(rightParts, sDimmer.Render(" · "))
 
 	out := []string{joinEnds(left, right, w)}
-	if m.pv.err != nil {
-		return append(out, fit(" "+sErr.Render(m.pv.err.Error()), w))
-	}
-	if m.pv.doc == nil {
-		if m.pv.loading {
-			return append(out, fit(" "+sDim.Render("rendering…"), w))
+	viewH := max(1, h-1)
+	if m.pv.err != nil || m.pv.doc == nil {
+		switch {
+		case m.pv.err != nil:
+			out = append(out, fit(" "+sErr.Render(m.pv.err.Error()), w))
+		case m.pv.loading:
+			out = append(out, fit(" "+sDim.Render("rendering…"), w))
 		}
-		return out
+		return m.drawRows(out, w, viewH, 0, 0, m.previewCards(), nil)
 	}
 
 	st := preview.RenderState{
@@ -416,26 +410,10 @@ func (m *model) renderPreviewPane(w, h int, focused, inChanges bool) []string {
 		}
 	}
 
-	viewH := max(1, h-1)
-	total := m.pv.doc.Len()
-	hasBar := total > viewH && w > 12
-	cw := w
-	if hasBar {
-		cw = w - 2
-	}
-	for i := 0; i < viewH; i++ {
-		row := m.pv.scroll + i
-		if row >= total {
-			break
-		}
-		st.SearchHit = m.pv.hitSet[row]
-		lineStr := m.pv.doc.RenderRow(row, cw, m.pv.x, st)
-		if hasBar {
-			lineStr += " " + scrollThumbCell(i, viewH, m.pv.scroll, total)
-		}
-		out = append(out, lineStr)
-	}
-	return out
+	return m.drawRows(out, w, viewH, m.pv.scroll, m.pv.doc.Len(), m.previewCards(), func(i, cw int) string {
+		st.SearchHit = m.pv.hitSet[i]
+		return m.pv.doc.RenderRow(i, cw, m.pv.x, st)
+	})
 }
 
 // updatePreviewKeys handles navigation, visual selection, search, and toggles
@@ -475,7 +453,7 @@ func (m *model) updatePreviewKeys(k tea.KeyMsg) (bool, tea.Cmd) {
 		return true, nil
 	case "V":
 		if m.pv.toggleVisual() {
-			m.flash = "visual select: j/k extend · y copy · Y ref · C snippet · esc clear"
+			m.flash = "visual select: j/k extend · A comment · y copy · Y ref · C snippet · esc clear"
 		} else {
 			m.flash = ""
 		}
