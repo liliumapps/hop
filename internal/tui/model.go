@@ -268,9 +268,11 @@ type model struct {
 	repos     []string // repos shown (more than one for "changes across repos")
 	multiRoot string   // folder name of a multi-repo changes view
 	gits      map[string]*repoGit
+	cmp       map[string]*comparison // two refs compared in the log, per repo
 	ws        map[string]*wsInfo
 	selKey    string // selected sidebar row, kept across rebuilds
 	dfiles    []diffview.FileDiff
+	ft        fileTree // dfiles as a tree, in the log
 	dheader   []string
 	raw       string // plain diff of the selected file, for hunk staging
 	diffRow   string // row the scroll position belongs to
@@ -338,6 +340,7 @@ func newModel(env Env) *model {
 		states:      map[string]*repoState{},
 		jsRuns:      map[int]*jsRun{},
 		gits:        map[string]*repoGit{},
+		cmp:         map[string]*comparison{},
 		ws:          map[string]*wsInfo{},
 		wsJobs:      map[string]*wsJobReport{},
 		autoFetched: map[string]time.Time{},
@@ -849,7 +852,11 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		fetch := m.maybeAutoFetch(msg.repo, info.fetched)
 		if (m.mode == modeChanges || m.mode == modeLog) && m.inChanges(msg.repo) {
 			m.buildRows()
-			return m, tea.Batch(fetch, m.requestDiff())
+			var cmp tea.Cmd
+			if m.mode == modeLog {
+				cmp = m.loadComparison(msg.repo) // its refs may have moved too
+			}
+			return m, tea.Batch(fetch, cmp, m.requestDiff())
 		}
 		return m, fetch
 

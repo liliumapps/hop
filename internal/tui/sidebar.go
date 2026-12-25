@@ -45,9 +45,10 @@ type fileRow struct {
 	stash  git.Stash  // stash rows
 	commit git.Commit // history rows
 	ahead  bool       // commit not pushed yet
-	base   bool       // the "compare with base" row
-	since  bool       // the "since your last look" row
-	more   bool       // "load more history"
+	base   bool       // the row with a whole diff: against the base, or of cmp
+	cmp    *comparison
+	since  bool // the "since your last look" row
+	more   bool // "load more history"
 }
 
 func (r fileRow) selectable() bool {
@@ -184,6 +185,7 @@ func (m *model) openLogWithView(repo string, v views.View) tea.Cmd {
 	m.ccur, m.coff = 0, 0
 	m.selKey = ""
 	m.focusDiff = m.hideSide
+	m.ft.focused = false
 	m.logFiltering = false
 	m.logFilter.Blur()
 	m.logFilter.SetValue("")
@@ -204,6 +206,8 @@ func rowKey(r fileRow) string {
 		return fmt.Sprintf("%s\x00stash\x00%d", r.repo, r.stash.Index)
 	case r.since:
 		return r.repo + "\x00since"
+	case r.cmp != nil:
+		return r.repo + "\x00compare\x00" + r.cmp.key()
 	case r.base:
 		return r.repo + "\x00base"
 	case r.more:
@@ -242,7 +246,7 @@ func (m *model) buildRows() {
 		}
 	}
 	// On initial Log load, highlight the latest commit first (compare with base stays right above).
-	if idx < 0 && m.mode == modeLog && keep == "" {
+	if idx < 0 && m.mode == modeLog && keep == "" && m.cmp[m.repo] == nil {
 		for i, r := range m.rows {
 			if r.selectable() && r.sec == secHistory && !r.base && !r.more {
 				idx = i
@@ -332,17 +336,24 @@ func (m *model) appendRepoRows(repo string) {
 		return
 	}
 
-	// Log view: compare with base + branch commit history (with optional inline filter).
-	g := m.gits[repo]
-	if g == nil || !g.loaded {
+	// Log view: a comparison, or compare with base + branch commit history (with optional inline filter).
+	g, cmp := m.gits[repo], m.cmp[repo]
+	if cmp == nil && (g == nil || !g.loaded) {
 		return
+	}
+	if g == nil {
+		g = &repoGit{}
+	}
+	all, n := g.commits, g.n
+	if cmp != nil {
+		all, n = cmp.commits, cmp.n
 	}
 	q := strings.ToLower(strings.TrimSpace(m.logFilter.Value()))
 	var commits []git.Commit
 	if q == "" {
-		commits = g.commits
+		commits = all
 	} else {
-		for _, c := range g.commits {
+		for _, c := range all {
 			if strings.Contains(strings.ToLower(c.Subject), q) ||
 				strings.Contains(strings.ToLower(c.Hash), q) ||
 				strings.Contains(strings.ToLower(c.Author), q) {
@@ -351,13 +362,13 @@ func (m *model) appendRepoRows(repo string) {
 		}
 	}
 	m.rows = append(m.rows, fileRow{header: true, sec: secHistory, count: len(commits), repo: repo})
-	if g.path == "" && q == "" {
-		m.rows = append(m.rows, fileRow{sec: secHistory, base: true, repo: repo})
+	if (cmp != nil || g.path == "") && q == "" {
+		m.rows = append(m.rows, fileRow{sec: secHistory, base: true, cmp: cmp, repo: repo})
 	}
 	for _, c := range commits {
 		m.rows = append(m.rows, fileRow{sec: secHistory, commit: c, ahead: g.unpushed[c.Hash], repo: repo})
 	}
-	if q == "" && len(g.commits) >= g.n {
+	if q == "" && len(all) >= n {
 		m.rows = append(m.rows, fileRow{sec: secHistory, more: true, repo: repo})
 	}
 }
@@ -371,6 +382,7 @@ func (m *model) changesSidebarHeight() int {
 	if m.logSidebarHasFilter() {
 		h -= 2 // filter input + hairline separator
 	}
+	h -= m.fileTreeHeight()
 	return max(1, h)
 }
 
@@ -447,6 +459,10 @@ func (m *model) selectionChanged() tea.Cmd {
 		return nil
 	}
 	m.selKey = rowKey(r)
+	if c := m.cmp[r.repo]; r.more && c != nil {
+		c.n += historyPage
+		return m.loadComparison(r.repo)
+	}
 	if r.more {
 		g := m.gitInfo(r.repo)
 		g.n += historyPage
@@ -538,6 +554,16 @@ func (m *model) readDiff(again bool) tea.Cmd {
 		return m.startDiff(key, row, auto, func() diffMsg {
 			patch, err := git.StashPatch(context.Background(), repo, st.Index)
 			return diffMsg{res: git.DiffResult{Raw: patch}, err: err, multi: true}
+		})
+	case r.cmp != nil:
+		src, dst, direct := r.cmp.src, r.cmp.dst, r.cmp.direct
+		return m.startDiff(key, row, auto, func() diffMsg {
+			patch, note, err := git.CompareDiff(context.Background(), repo, src, dst, direct)
+			var hdr []string
+			if note != "" {
+				hdr = []string{note}
+			}
+			return diffMsg{res: git.DiffResult{Raw: patch}, err: err, multi: true, header: hdr}
 		})
 	case r.base:
 		return m.startDiff(key, row, auto, func() diffMsg {

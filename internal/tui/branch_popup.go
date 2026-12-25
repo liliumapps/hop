@@ -66,6 +66,12 @@ func (m *model) openBranchPopup() tea.Cmd {
 func (m *model) openCompareWithBase(repo string) tea.Cmd {
 	gi := m.gitInfo(repo)
 	gi.path = ""
+	if m.cmp[repo] != nil {
+		delete(m.cmp, repo)
+		if m.mode == modeLog {
+			m.buildRows()
+		}
+	}
 	var cmd tea.Cmd
 	if m.mode != modeLog || m.repo != repo {
 		cmd = m.openView(repo, true, "log")
@@ -147,6 +153,7 @@ func (m *model) branchPopupActions(repo string) []branchAction {
 	add("d", "Delete a branch…", true, func(m *model, r string) tea.Cmd { return m.deletePicker(r) })
 	add("x", "Clean up merged and gone branches…", true, func(m *model, r string) tea.Cmd { return m.cleanUpBranches(r) })
 	add("c", "Compare with branch base", false, func(m *model, r string) tea.Cmd { return m.openCompareWithBase(r) })
+	add("C", "Compare two refs…", false, func(m *model, r string) tea.Cmd { return m.comparePicker(r, "") })
 	add("w", "Switch worktree…", false, func(m *model, r string) tea.Cmd { return m.worktreePicker(r) })
 	return out
 }

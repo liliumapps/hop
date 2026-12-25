@@ -19,9 +19,9 @@ func init() {
 	hasFile := func(c *actx) bool { return c.m.currentFile() != "" }
 	register(
 		action{id: "file.menu", cat: "Open", key: "o", on: onRepo,
-			suggest: func(c *actx) bool { return onCommit(c) && !c.m.focusDiff },
+			suggest: func(c *actx) bool { return onCommit(c) && c.m.listFocused() },
 			name: func(c *actx) string {
-				if onCommit(c) && !c.m.focusDiff {
+				if onCommit(c) && c.m.listFocused() {
 					return "What to do with  " + c.row.commit.Hash + "…"
 				}
 				return "Open, copy, or change the file…"
@@ -69,7 +69,7 @@ func (m *model) openFileMenu() {
 	if title == "" {
 		title = filepath.Base(m.commentRepo())
 	}
-	if onCommit(c) && !m.focusDiff {
+	if onCommit(c) && m.listFocused() {
 		menu, title = commitMenu, c.row.commit.Hash+" "+c.row.commit.Subject
 	}
 	byID := map[string]command{}

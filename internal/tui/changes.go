@@ -158,6 +158,9 @@ func (m *model) cursorPath() string {
 		}
 		return m.pv.relPath
 	}
+	if m.treeFocused() && m.ft.rows[m.ft.cur].dir() {
+		return ""
+	}
 	if m.dv != nil {
 		if p := m.dv.FileAt(m.dcur); p != "" {
 			return p
@@ -443,6 +446,7 @@ func (m *model) setDiff(r diffMsg) {
 		}
 	}
 	m.relayout()
+	m.readFileTree()
 	if sameRow {
 		m.restoreDiff(at)
 	} else {
@@ -497,6 +501,10 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.focusDiff = false
 			return m, nil
 		}
+		if m.treeFocused() {
+			m.ft.focused = false
+			return m, nil
+		}
 		if len(m.marked()) > 0 {
 			m.marks = nil
 			return m, nil
@@ -508,6 +516,9 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.logFilter.Blur()
 				m.buildRows()
 				return m, m.requestDiff()
+			}
+			if m.cmp[m.rowRepo()] != nil {
+				return m, m.closeComparison(m.rowRepo())
 			}
 			if g := m.gits[m.rowRepo()]; g != nil && g.path != "" {
 				g.path, g.n = "", historyPage
@@ -523,8 +534,13 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.flash = "sidebar hidden — press b to show"
 			return m, nil
 		}
+		if m.listFocused() && m.hasFileTree() {
+			m.focusTree()
+			return m, nil
+		}
 		m.focusDiff = !m.focusDiff
 		if !m.focusDiff {
+			m.ft.focused = false
 			m.dsel = -1
 			m.pv.selStart = -1
 		}
@@ -549,6 +565,12 @@ func (m *model) updateChanges(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		return m, nil
+	}
+
+	if m.treeFocused() {
+		if cmd, handled := m.updateFileTree(key); handled {
+			return m, cmd
+		}
 	}
 
 	switch key {
@@ -723,8 +745,12 @@ func (m *model) mouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	inSide := e.X < m.sideWidth()
+	inTree := inSide && m.fileTreeHeight() > 0 && e.Y-2 >= m.fileTreeTop()
 	switch e.Button {
 	case tea.MouseButtonWheelUp:
+		if inTree {
+			return m, m.wheelFileTree(-1)
+		}
 		if inSide {
 			return m, m.selectFile(-1)
 		}
@@ -736,6 +762,9 @@ func (m *model) mouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 		m.scrollTo(m.dscroll - 3)
 		m.keepCursorInView()
 	case tea.MouseButtonWheelDown:
+		if inTree {
+			return m, m.wheelFileTree(1)
+		}
 		if inSide {
 			return m, m.selectFile(1)
 		}
@@ -761,7 +790,10 @@ func (m *model) mouse(e tea.MouseMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.blameLater()
 		}
-		m.focusDiff = false
+		if inTree {
+			return m, m.clickFileTree(e.Y - 2 - m.fileTreeTop())
+		}
+		m.focusDiff, m.ft.focused = false, false
 		m.dsel = -1
 		m.pv.selStart = -1
 		sideOff := 2 // top bar + top rule
@@ -984,7 +1016,7 @@ func (m *model) viewChangesFrame() string {
 		return m.screen(m.topBar(), []string{sErr.Render("  " + rs.st.Err.Error())}, nil, m.width)
 	}
 	h := m.bodyHeight()
-	return m.screen(m.topBar(), m.fileList(sw, h), m.underTitle(m.diffPane(m.diffWidth(), h-m.sp.gap)), sw)
+	return m.screen(m.topBar(), m.logSidebar(sw, h), m.underTitle(m.diffPane(m.diffWidth(), h-m.sp.gap)), sw)
 }
 
 func fileCode(r fileRow) byte {
@@ -1088,7 +1120,7 @@ func (m *model) fileList(w, h int) []string {
 		}
 		return append(out, fit("  "+sDim.Render("loading…"), w))
 	}
-	sideFocused := !m.focusDiff
+	sideFocused := m.listFocused()
 	hdrStyle := sideHeaderStyle(sideFocused)
 	hasFilter := m.logSidebarHasFilter()
 	hasBar := len(m.rows) > m.changesSidebarHeight() && w > 12
@@ -1125,7 +1157,12 @@ func (m *model) fileList(w, h int) []string {
 			}
 			label := fmt.Sprintf("  %s", secNames[r.sec])
 			count := fmt.Sprintf("  %d", r.count)
-			if r.sec == secHistory {
+			if cmp := m.cmp[r.repo]; r.sec == secHistory && cmp != nil {
+				if strings.TrimSpace(m.logFilter.Value()) == "" && len(cmp.commits) >= cmp.n {
+					count += "+"
+				}
+				label = ansi.Truncate("  COMPARE  "+cmp.title(), max(10, cw-lipgloss.Width(count)), "…")
+			} else if r.sec == secHistory {
 				if g := m.gits[r.repo]; g != nil {
 					if g.path != "" {
 						label += "  " + filepath.Base(g.path)
@@ -1191,6 +1228,8 @@ func (m *model) fileList(w, h int) []string {
 		case r.sec == secStash:
 			when := shortWhen(r.stash.When)
 			segs = []seg{cursor, {"≡ ", sDim}, {fit(r.stash.Message, max(4, cw-6-lipgloss.Width(when))), plain}, {" " + when, sDim}}
+		case r.cmp != nil:
+			segs = []seg{cursor, {"⎇ ", sCyan}, {"all changes", plain}}
 		case r.base:
 			segs = []seg{cursor, {"⎇ ", sCyan}, {"compare with base", plain}}
 		case r.more:
@@ -1284,6 +1323,8 @@ func (m *model) diffPane(w, h int) []string {
 		}
 	case r.since:
 		left = " " + title.Render("Since your last look") + sDim.Render("  "+m.seenWhen(r.repo))
+	case r.cmp != nil:
+		left = " " + title.Render(r.cmp.title()) + "  " + sDim.Render(r.cmp.kind())
 	case r.base:
 		left = " " + title.Render("Branch vs base")
 	case r.more:

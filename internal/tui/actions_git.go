@@ -227,14 +227,14 @@ func resolveActions() []action {
 func commitRowActions() []action {
 	hash := func(c *actx) string { return c.row.commit.Hash }
 	return []action{
-		{id: "commit.revert", cat: "Commit", on: onLog, when: onCommit,
+		{id: "commit.revert", cat: "Commit", on: onLog, when: onOwnCommit,
 			name:    func(c *actx) string { return "Revert commit  " + hash(c) + "…" },
 			confirm: func(c *actx) string { return "Add a commit that undoes " + hash(c) + " " + c.row.commit.Subject + "?" },
 			run: func(c *actx) tea.Cmd {
 				h := hash(c)
 				return gitOp("reverted "+h, func(ctx context.Context, r string) error { return git.Revert(ctx, r, h) })(c)
 			}},
-		{id: "commit.reset", cat: "Commit", on: onLog, when: onCommit,
+		{id: "commit.reset", cat: "Commit", on: onLog, when: onOwnCommit,
 			name: func(c *actx) string { return "Reset branch to  " + hash(c) + " (keep changes)…" },
 			confirm: func(c *actx) string {
 				q := fmt.Sprintf("Move %s back to %s? Changes from later commits stay in your working tree, unstaged.", c.m.branchOf(c.repo), hash(c))
@@ -453,6 +453,7 @@ func historyActions() []action {
 				gi := c.m.gitInfo(c.repo)
 				gi.path, gi.n = c.m.cursorPath(), historyPage
 				c.m.selKey = ""
+				delete(c.m.cmp, c.repo)
 				return c.m.openView(c.repo, true, "log")
 			}},
 		{id: "history.file", cat: "History", on: onFiles | onSearch, when: func(c *actx) bool { return hasRepo(c) && c.m.pv.relPath != "" },
@@ -461,6 +462,7 @@ func historyActions() []action {
 				gi := c.m.gitInfo(c.repo)
 				gi.path, gi.n = c.m.pv.relPath, historyPage
 				c.m.selKey = ""
+				delete(c.m.cmp, c.repo)
 				return c.m.openView(c.repo, true, "log")
 			}},
 		{id: "history.blame", cat: "History", on: onRepo,
@@ -496,11 +498,14 @@ func historyActions() []action {
 				return c.m.blameNow()
 			}},
 		{id: "history.full", cat: "History", on: onLog, suggest: func(*actx) bool { return true },
-			when: func(c *actx) bool { return c.gi != nil && c.gi.path != "" },
+			when: func(c *actx) bool { return comparing(c) || c.gi != nil && c.gi.path != "" },
 			name: named("Show full branch history"),
 			run: func(c *actx) tea.Cmd {
 				gi := c.m.gitInfo(c.repo)
 				gi.path, gi.n = "", historyPage
+				if comparing(c) {
+					return c.m.closeComparison(c.repo)
+				}
 				return c.m.requestGitInfo(c.repo)
 			}},
 		{id: "copy.commit-hash", cat: "Copy", on: onLog, suggest: func(*actx) bool { return true },

@@ -16,7 +16,7 @@ import (
 
 // commitMenu is what o lists on a commit, in this order.
 var commitMenu = []string{
-	"history.restore", "commit.fixup", "commit.fold-fixups", "commit.cherry-pick-to", "commit.revert", "commit.reset", "branch.new-from-commit",
+	"history.restore", "commit.fixup", "commit.fold-fixups", "commit.cherry-pick-to", "commit.revert", "commit.reset", "branch.new-from-commit", "history.compare",
 	"copy.commit-hash", "copy.commit-message", "copy.patch", "history.file", "file.show",
 }
 
@@ -70,7 +70,7 @@ func init() {
 		action{id: "commit.cherry-pick", cat: "Commit", on: onRepo, when: hasRepo, name: named("Cherry-pick from another branch…"),
 			run: func(c *actx) tea.Cmd { return c.m.cherryPicker(c.repo) }},
 		action{id: "commit.fixup", cat: "Commit", on: onLog,
-			when: func(c *actx) bool { return onCommit(c) && staged(c) > 0 },
+			when: func(c *actx) bool { return onOwnCommit(c) && staged(c) > 0 },
 			name: func(c *actx) string {
 				return fmt.Sprintf("Add %d staged file%s to  %s…", staged(c), plural(staged(c)), c.row.commit.Hash)
 			},
@@ -99,7 +99,7 @@ func init() {
 // commitPath is the file of the selected commit to act on: the one under the
 // cursor, or in a file's history that file.
 func (m *model) commitPath() string {
-	if g := m.gits[m.rowRepo()]; !m.focusDiff && g != nil && g.path != "" {
+	if g := m.gits[m.rowRepo()]; m.listFocused() && g != nil && g.path != "" {
 		return g.path
 	}
 	return m.cursorPath()

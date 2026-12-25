@@ -83,13 +83,28 @@ func (m *model) hints() hints {
 			}
 			return hints{{"n", "next hunk"}, {"enter", "open file"}, {"O", "files"}, {"V", "select"}, {"esc", "back"}}
 		}
-		back := m.backHint()
-		if g := m.gits[m.rowRepo()]; g != nil && g.path != "" {
-			back = [2]string{"esc", "full log"}
-		} else if strings.TrimSpace(m.logFilter.Value()) != "" {
-			back = [2]string{"esc", "clear filter"}
+		if m.treeFocused() {
+			enter := "diff"
+			if m.ft.rows[m.ft.cur].dir() {
+				enter = "fold"
+			}
+			return hints{{"↑↓", "select"}, {"enter", enter}, {"tab", "diff"}, {"esc", "commits"}, {"o", "actions"}}
 		}
-		return hints{{"enter", "diff"}, {"o", "actions"}, {"/", "filter"}, back}
+		back := m.backHint()
+		cmp := m.cmp[m.rowRepo()]
+		if strings.TrimSpace(m.logFilter.Value()) != "" {
+			back = [2]string{"esc", "clear filter"}
+		} else if g := m.gits[m.rowRepo()]; cmp != nil || g != nil && g.path != "" {
+			back = [2]string{"esc", "full log"}
+		}
+		if cmp != nil {
+			other := "direct diff"
+			if cmp.direct {
+				other = "since the split"
+			}
+			return hints{{"enter", "diff"}, {"s", "swap"}, {"d", other}, back, {"o", "actions"}, {"/", "filter"}}
+		}
+		return hints{{"enter", "diff"}, {"tab", "files"}, {"o", "actions"}, {"/", "filter"}, back}
 	case modeFiles:
 		return m.filesHints()
 	case modeSearch:

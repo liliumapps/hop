@@ -23,7 +23,7 @@ var minorActions = map[string]screen{
 
 	// In the commit menu.
 	"branch.new-from-commit": onAny, "commit.reset": onAny, "commit.revert": onAny, "commit.cherry-pick-to": onAny,
-	"copy.commit-message": onAny, "history.restore": onAny,
+	"copy.commit-message": onAny, "history.restore": onAny, "history.compare": onAny,
 
 	"branch.previous": onAny, "branch.rename": onAny, "branch.delete": onAny, "branch.clean-up": onAny,
 	"branch.details": onAny, "copy.branch": onAny,

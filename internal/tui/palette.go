@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -44,6 +45,9 @@ type palette struct {
 
 	more    int  // commands left out until something is typed
 	grouped bool // ordered by category while nothing is typed
+
+	typed func(text string) command // a row for the typed text itself (pickers)
+	note  string                    // why the typed text was refused
 
 	onCancel func(m *model) (tea.Model, tea.Cmd) // esc, when set (pickers)
 }
@@ -347,6 +351,14 @@ func (m *model) filterPalette() {
 			return catRank(a.cat) < catRank(b.cat)
 		})
 	}
+	if text := strings.TrimSpace(m.pal.input.Value()); text != "" && m.pal.typed != nil {
+		if i := slices.IndexFunc(m.pal.shown, func(c command) bool { return c.name == text }); i >= 0 {
+			c := m.pal.shown[i]
+			m.pal.shown = slices.Insert(slices.Delete(m.pal.shown, i, i+1), 0, c)
+		} else {
+			m.pal.shown = append(m.pal.shown, m.pal.typed(text))
+		}
+	}
 	m.pal.cur = max(0, min(m.pal.cur, len(m.pal.shown)-1))
 	m.keepPaletteInView()
 }
@@ -438,7 +450,7 @@ func (m *model) updatePalette(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.pal.input, cmd = m.pal.input.Update(k)
 	if m.pal.input.Value() != before {
-		m.pal.cur, m.pal.off = 0, 0
+		m.pal.cur, m.pal.off, m.pal.note = 0, 0, ""
 		m.filterPalette()
 	}
 	return m, cmd
@@ -517,7 +529,11 @@ func (m *model) paletteBox(w, maxH int) []string {
 	if m.pal.more > 0 {
 		hint = fmt.Sprintf("  %d items, type to search %d more  ·  ↑↓ move  ·  enter select  ·  esc close", n, m.pal.more)
 	}
-	out = append(out, side+fit(sDim.Render(hint), inner)+side)
+	foot := sDim.Render(hint)
+	if m.pal.note != "" {
+		foot = sRed.Render("  " + m.pal.note)
+	}
+	out = append(out, side+fit(foot, inner)+side)
 	out = append(out, border.Render("╰"+strings.Repeat("─", inner)+"╯"))
 	return out
 }

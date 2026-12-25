@@ -64,7 +64,8 @@ func (m *model) helpKeys() (string, []keyGroup) {
 	case m.mode == modeLog:
 		return "Log", []keyGroup{
 			{"Move", []keyHelp{{"↑↓  j k", "select a commit"}, {"enter", "to the diff"}, {"o", "what to do with a commit"}, {"/", "filter commits, find in diff"}, {"n N", "next / previous hunk"},
-				{"{ }", "previous / next file"}, {"O", "files in the diff"}, {"esc", "back"}}},
+				{"{ }", "previous / next file"}, {"tab", "commits, files, diff"}, {"enter", "on a folder: fold it"}, {"O", "files in the diff"}, {"esc", "back"}}},
+			{"Compare two refs", []keyHelp{{"^k", "Compare two refs…"}, {"s", "swap the two"}, {"d", "since they split / direct"}, {"esc", "full log"}}},
 			{"Show", []keyHelp{{"v", "layout"}, {"w", "whole file"}, {"e", "edit here"}, {"o", "open with…"}, {"r", "refresh"}}},
 			copyKeys, git, views,
 		}

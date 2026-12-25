@@ -135,6 +135,17 @@ lines added and removed per file; **Log (`3`)** holds the branch's commits and
 **"Compare with base"**, with an `↑N` badge for unpushed commits. Diffs refresh as files
 change on disk, and hop won't stage a diff that is out of date.
 
+In the log, the files of the selected commit or comparison show as a tree below the list.
+`tab` moves through commits, files, and diff; a file selected in the tree scrolls the diff to
+it, and the tree follows as you scroll. `enter` on a folder folds it. The tree hides on a
+short terminal, where `O` still lists the files.
+
+**Compare two refs…** (`^k`, `C` in the branch popup, or `o` on a commit) asks for a source
+and a destination, each a branch, tag, commit, or anything git can resolve, such as
+`HEAD~3`. The log then holds the commits only the source has and one row with the whole
+diff. `s` swaps the two, `d` switches between what the source added since they split and
+every difference, and `esc` returns to the full log.
+
 | Key | Does |
 | --- | --- |
 | `space` | stage or unstage the file |
@@ -180,7 +191,7 @@ It opens with the likely ones, and typing searches all of them.
 | Category | Commands | Keys (repo screens) |
 | --- | --- | --- |
 | **Sync** | fetch, pull (fast-forward, or with rebase when both sides have commits), push / push and set upstream, force push with lease (when diverged) | `f` `U` `P` |
-| **Branch** | switch (local and remote branches; remote ones get a tracking branch), previous branch, new, rename, merge into current, rebase onto, delete, clean up merged and gone branches, compare with base, branch & sync details | `B` `-` |
+| **Branch** | switch (local and remote branches; remote ones get a tracking branch), previous branch, new, rename, merge into current, rebase onto, delete, clean up merged and gone branches, compare with base, compare two refs, branch & sync details | `B` `-` |
 | **Commit** | commit staged / all (full message via `^e`), amend, undo last commit, cherry-pick from another branch; in Log: add staged files to a commit, fold in fixups, cherry-pick onto a branch, revert a commit, reset the branch to a commit (keeps changes), new branch from a commit | `c` |
 | **Resolve** | keep ours, theirs, or both; abort or continue a merge, rebase, cherry-pick, or revert in progress | `t` |
 | **Stage / Stash** | stage or discard files, hunks, and lines; select several files; add to `.gitignore`; undo a discard; stash, stash staged, pop, apply, drop | `space` `s` `u` `D` `z` `V` `i` `S` |
