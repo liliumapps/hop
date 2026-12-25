@@ -4,6 +4,9 @@ Jump between git repos and workspace folders, browse files with rich terminal
 previews, and review, stage, and commit git changes — from one full-screen TUI
 built for terminal-first, agentic workflows. Runs on macOS and Linux.
 
+<a href="https://hop.liliumapps.com"><img src="docs/badges/website.svg" alt="Website and guide: hop.liliumapps.com" height="44" align="middle"></a>
+<a href="https://buymeacoffee.com/liliumapps"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy us a coffee" height="44" align="middle"></a>
+
 ![Reviewing changes in hop](docs/screenshots/changes.png)
 
 ## Install
@@ -308,6 +311,13 @@ export default (hop) => {
 A repo can carry `[[command]]` and `[[view]]` blocks in `.hop.toml`. Their ids start with
 `project.`, and they never take a key that hop or you already use. hop asks before it runs one, and
 asks again when the file changes. Trust covers `.hop.toml` itself, not the scripts it calls.
+
+## Support hop
+
+hop is free and open source. If it is useful to you, you can buy us a coffee, once or monthly.
+It helps fund development.
+
+<a href="https://buymeacoffee.com/liliumapps"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy us a coffee" height="50"></a>
 
 ## License
 
